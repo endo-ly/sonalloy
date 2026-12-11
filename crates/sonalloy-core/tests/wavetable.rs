@@ -58,6 +58,33 @@ fn write_stereo_pcm16_wav(path: &PathBuf, left: &[i16], right: &[i16]) {
     std::fs::write(path, bytes).expect("fixture WAV writes");
 }
 
+#[allow(clippy::cast_possible_truncation)]
+fn inverted_stereo_table(directory: &Path) -> String {
+    let path = directory.join("stereo.wav");
+    let left = (0..64)
+        .map(|index| {
+            let phase = std::f32::consts::TAU
+                * 3.0
+                * f32::from(u16::try_from(index).expect("frame index fits"))
+                / 64.0;
+            (phase.sin() * 30_000.0) as i16
+        })
+        .collect::<Vec<_>>();
+    let right = left
+        .iter()
+        .map(|sample| (f32::from(*sample) * -0.5) as i16)
+        .collect::<Vec<_>>();
+    write_stereo_pcm16_wav(&path, &left, &right);
+    path.file_name().unwrap().to_str().unwrap().to_owned()
+}
+
+fn context(base_dir: &Path, block_size: usize) -> CompileContext {
+    CompileContext {
+        definition_base_dir: base_dir.to_path_buf(),
+        process_spec: ProcessSpec::new(48_000.0, block_size, 0, 2).expect("valid process spec"),
+    }
+}
+
 fn table_samples() -> Vec<i16> {
     (0..3)
         .flat_map(|frame| {
@@ -128,13 +155,7 @@ fn compile(
     base_dir: &Path,
     block_size: usize,
 ) -> Arc<sonalloy_core::CompiledInstrument> {
-    let result = compile_instrument(
-        definition,
-        &CompileContext {
-            definition_base_dir: base_dir.to_path_buf(),
-            process_spec: ProcessSpec::new(48_000.0, block_size, 0, 2).expect("valid process spec"),
-        },
-    );
+    let result = compile_instrument(definition, &context(base_dir, block_size));
     result.instrument.expect("Wavetable compiles")
 }
 
@@ -264,16 +285,15 @@ fn wavetable_compiles_band_tables_and_renders_at_the_correct_pitch() {
     assert!((estimated_frequency - 261.6256).abs() < 2.0);
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn harmonic_amplitude(guarded_samples: &[f32], frame_length: usize, harmonic: usize) -> f32 {
     let samples = &guarded_samples[1..=frame_length];
-    #[allow(clippy::cast_precision_loss)]
     let frame_length_f32 = frame_length as f32;
     let (real, imaginary) =
         samples
             .iter()
             .enumerate()
             .fold((0.0, 0.0), |(real, imaginary), (index, sample)| {
-                #[allow(clippy::cast_precision_loss)]
                 let angle =
                     std::f32::consts::TAU * harmonic as f32 * index as f32 / frame_length_f32;
                 (
@@ -434,30 +454,10 @@ fn wavetable_preparation_is_shared_for_identical_asset_references() {
 }
 
 #[test]
-#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 fn wavetable_channel_mode_selects_stereo_side_and_warns_on_inverted_mid() {
     let directory = fixture_directory();
-    let path = directory.path().join("stereo.wav");
-    let left = (0..64)
-        .map(|index| {
-            #[allow(clippy::cast_precision_loss)]
-            let phase = std::f32::consts::TAU * 3.0 * index as f32 / 64.0;
-            #[allow(clippy::cast_possible_truncation)]
-            let sample = (phase.sin() * 30_000.0) as i16;
-            sample
-        })
-        .collect::<Vec<_>>();
-    let right = left
-        .iter()
-        .map(|sample| {
-            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-            let sample = (f32::from(*sample) * -0.5) as i16;
-            sample
-        })
-        .collect::<Vec<_>>();
-    write_stereo_pcm16_wav(&path, &left, &right);
+    let file_name = inverted_stereo_table(directory.path());
     let base_dir = directory.path();
-    let file_name = path.file_name().unwrap().to_str().unwrap().to_owned();
     let with_mode = |mode| {
         let mut definition = definition(file_name.clone(), None);
         if let GeneratorDefinition::Wavetable(wavetable) = &mut definition.layers[0].generator {
@@ -466,27 +466,10 @@ fn wavetable_channel_mode_selects_stereo_side_and_warns_on_inverted_mid() {
         definition
     };
 
-    let mid = compile_instrument(
-        &with_mode(MonoChannelMode::Mid),
-        &CompileContext {
-            definition_base_dir: base_dir.to_path_buf(),
-            process_spec: ProcessSpec::new(48_000.0, 257, 0, 2).expect("valid process spec"),
-        },
-    );
-    let left_side = compile_instrument(
-        &with_mode(MonoChannelMode::Left),
-        &CompileContext {
-            definition_base_dir: base_dir.to_path_buf(),
-            process_spec: ProcessSpec::new(48_000.0, 257, 0, 2).expect("valid process spec"),
-        },
-    );
-    let right_side = compile_instrument(
-        &with_mode(MonoChannelMode::Right),
-        &CompileContext {
-            definition_base_dir: base_dir.to_path_buf(),
-            process_spec: ProcessSpec::new(48_000.0, 257, 0, 2).expect("valid process spec"),
-        },
-    );
+    let mid = compile_instrument(&with_mode(MonoChannelMode::Mid), &context(base_dir, 257));
+    let left_side = compile_instrument(&with_mode(MonoChannelMode::Left), &context(base_dir, 257));
+    let right_side =
+        compile_instrument(&with_mode(MonoChannelMode::Right), &context(base_dir, 257));
 
     assert!(mid.instrument.is_some());
     assert!(
@@ -494,26 +477,6 @@ fn wavetable_channel_mode_selects_stereo_side_and_warns_on_inverted_mid() {
             .iter()
             .any(|diagnostic| diagnostic.code == DiagnosticCode::AssetPhaseCancellation)
     );
-    let mut duplicated = with_mode(MonoChannelMode::Mid);
-    let mut second = duplicated.layers[0].clone();
-    second.id = "second".to_owned();
-    duplicated.layers.push(second);
-    let duplicated = compile_instrument(
-        &duplicated,
-        &CompileContext {
-            definition_base_dir: base_dir.to_path_buf(),
-            process_spec: ProcessSpec::new(48_000.0, 257, 0, 2).expect("valid process spec"),
-        },
-    );
-    assert_eq!(
-        duplicated
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.code == DiagnosticCode::AssetPhaseCancellation)
-            .count(),
-        2
-    );
-
     assert!(left_side.instrument.is_some());
     assert!(right_side.instrument.is_some());
     assert!(
@@ -532,27 +495,33 @@ fn wavetable_channel_mode_selects_stereo_side_and_warns_on_inverted_mid() {
             .flatten()
             .any(|sample| sample.abs() > 0.01)
     );
-    let left_samples = &left_audio.channels[0];
-    let right_samples = &right_audio.channels[0];
-    let left_mean = left_samples
-        .iter()
-        .map(|sample| f64::from(*sample))
-        .sum::<f64>()
-        / left_samples.len() as f64;
-    let right_mean = right_samples
-        .iter()
-        .map(|sample| f64::from(*sample))
-        .sum::<f64>()
-        / right_samples.len() as f64;
-    let (mut numerator, mut left_energy, mut right_energy) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for (left, right) in left_samples.iter().zip(right_samples) {
-        let left = f64::from(*left) - left_mean;
-        let right = f64::from(*right) - right_mean;
-        numerator += left * right;
-        left_energy += left * left;
-        right_energy += right * right;
-    }
-    assert!(numerator / (left_energy * right_energy).sqrt() < -0.999);
+    assert!(
+        left_audio.channels[0]
+            .iter()
+            .zip(&right_audio.channels[0])
+            .all(|(left, right)| (right + 0.5 * left).abs() < 1.0e-4)
+    );
+}
+
+#[test]
+fn wavetable_phase_warning_is_emitted_on_cache_hit() {
+    let directory = fixture_directory();
+    let mut definition = definition(inverted_stereo_table(directory.path()), None);
+    let mut second = definition.layers[0].clone();
+    second.id = "second".to_owned();
+    definition.layers.push(second);
+
+    let result = compile_instrument(&definition, &context(directory.path(), 257));
+
+    assert!(result.instrument.is_some());
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == DiagnosticCode::AssetPhaseCancellation)
+            .count(),
+        2
+    );
 }
 
 #[test]

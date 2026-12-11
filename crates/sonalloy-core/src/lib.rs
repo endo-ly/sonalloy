@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod asset;
 pub mod compiler;
+mod correlation;
 pub mod definition;
 pub mod diagnostics;
 pub mod parameter;

@@ -4,6 +4,7 @@ use rustfft::num_complex::Complex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::correlation::zero_mean_correlation;
 use crate::render::RenderedAudio;
 
 const ACTIVITY_THRESHOLD_DBFS: f32 = -80.0;
@@ -401,10 +402,6 @@ fn duration_seconds(frames: usize, sample_rate: u32) -> f64 {
     frames as f64 / f64::from(sample_rate)
 }
 
-fn trim(value: Option<f32>) -> Option<f32> {
-    value.map(|value| value.clamp(-1.0, 1.0))
-}
-
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 fn loudness(
     audio: &RenderedAudio,
@@ -456,7 +453,6 @@ fn loudness(
         .ok()
         .filter(|value| value.is_finite())
         .map(|value| value as f32);
-    #[allow(clippy::cast_possible_truncation)]
     let true_peak = true_peak as f32;
     (true_peak, dbfs(true_peak), integrated_lufs)
 }
@@ -572,35 +568,7 @@ fn continuity(audio: &RenderedAudio) -> ContinuityAnalysis {
 
 fn stereo_correlation(audio: &RenderedAudio) -> Option<f32> {
     let (left, right) = audio.channels.first().zip(audio.channels.get(1))?;
-    let mut count = 0_usize;
-    let mut left_sum = 0.0_f64;
-    let mut right_sum = 0.0_f64;
-    for (&left_sample, &right_sample) in left.iter().zip(right) {
-        if left_sample.is_finite() && right_sample.is_finite() {
-            left_sum += f64::from(left_sample);
-            right_sum += f64::from(right_sample);
-            count += 1;
-        }
-    }
-    if count == 0 {
-        return None;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let (left_mean, right_mean) = (left_sum / count as f64, right_sum / count as f64);
-    let (mut numerator, mut left_energy, mut right_energy) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for (&left_sample, &right_sample) in left.iter().zip(right) {
-        if !left_sample.is_finite() || !right_sample.is_finite() {
-            continue;
-        }
-        let left_delta = f64::from(left_sample) - left_mean;
-        let right_delta = f64::from(right_sample) - right_mean;
-        numerator += left_delta * right_delta;
-        left_energy += left_delta * left_delta;
-        right_energy += right_delta * right_delta;
-    }
-    let denominator = (left_energy * right_energy).sqrt();
-    #[allow(clippy::cast_possible_truncation)]
-    (denominator > 0.0).then(|| (numerator / denominator) as f32)
+    zero_mean_correlation(left.len(), |index| (left[index], right[index]))
 }
 
 fn mono_compatibility_loss_db(audio: &RenderedAudio) -> Option<f32> {
@@ -1092,7 +1060,7 @@ fn distortion_metrics(
 
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 fn stereo_analysis(audio: &RenderedAudio, hann: &StftAnalysis) -> StereoAnalysis {
-    let correlation = trim(stereo_correlation(audio));
+    let correlation = stereo_correlation(audio);
     let mono_compatibility_loss_db = mono_compatibility_loss_db(audio);
     if audio.channels.len() < 2 || hann.windows == 0 {
         return StereoAnalysis {
@@ -1159,7 +1127,7 @@ fn temporal_segments(
     let mut start = first;
     while start < end {
         let stop = (start + block_frames).min(end);
-        let rms = region_rms(audio, start, stop);
+        let rms = f64::from(region_level(audio, start, stop).rms);
         maximum_rms = maximum_rms.max(rms);
         blocks.push((start, stop, rms));
         start = stop;
@@ -1184,32 +1152,13 @@ fn temporal_segments(
     })
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn region_rms(audio: &RenderedAudio, start: usize, end: usize) -> f64 {
-    let mut sum_squares = 0.0_f64;
-    let mut count = 0_usize;
-    for channel in &audio.channels {
-        for sample in &channel[start..end] {
-            if sample.is_finite() {
-                sum_squares += f64::from(*sample) * f64::from(*sample);
-                count += 1;
-            }
-        }
-    }
-    if count == 0 {
-        0.0
-    } else {
-        (sum_squares / count as f64).sqrt()
-    }
+struct RegionLevel {
+    peak: f32,
+    rms: f32,
 }
 
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-fn segment_metrics(
-    audio: &RenderedAudio,
-    start: usize,
-    end: usize,
-    fft_cap: usize,
-) -> SegmentMetrics {
+fn region_level(audio: &RenderedAudio, start: usize, end: usize) -> RegionLevel {
     let mut peak = 0.0_f32;
     let mut sum_squares = 0.0_f64;
     let mut count = 0_usize;
@@ -1228,6 +1177,17 @@ fn segment_metrics(
     } else {
         (sum_squares / count as f64).sqrt() as f32
     };
+    RegionLevel { peak, rms }
+}
+
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn segment_metrics(
+    audio: &RenderedAudio,
+    start: usize,
+    end: usize,
+    fft_cap: usize,
+) -> SegmentMetrics {
+    let RegionLevel { peak, rms } = region_level(audio, start, end);
     let length = end - start;
     let spectral_centroid_hz = largest_power_of_two(length)
         .filter(|size| *size >= 2)

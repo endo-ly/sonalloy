@@ -18,6 +18,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use thiserror::Error;
 
+use crate::correlation::zero_mean_correlation;
 use crate::definition::{AssetReference, MonoChannelMode, SampleNormalizationMeasure};
 
 const DOWNMIX_PHASE_CORRELATION_WARNING_THRESHOLD: f32 = -0.5;
@@ -131,55 +132,61 @@ pub(crate) fn measure_audio_region(
     let block_frames = (audio.sample_rate * RMS_ACTIVE_BLOCK_SECONDS)
         .round()
         .max(1.0) as usize;
-    let mut first_gate_square = 0.0_f64;
-    let mut first_gate_count = 0_usize;
-    let mut block_start = 0_usize;
-    while block_start < first.len() {
-        let block_end = (block_start + block_frames).min(first.len());
-        let (square, count) = block_power(first, second, block_start, block_end);
-        if square / count as f64 >= absolute_gate {
-            first_gate_square += square;
-            first_gate_count += count;
-        }
-        block_start = block_end;
-    }
-    if first_gate_count == 0 {
+    let blocks = block_powers(first, second, block_frames);
+    let first_gate = blocks
+        .iter()
+        .filter(|block| block.power >= absolute_gate)
+        .fold((0.0_f64, 0_usize), |(square, count), block| {
+            (square + block.square, count + block.count)
+        });
+    if first_gate.1 == 0 {
         return None;
     }
-    let relative_gate = first_gate_square / first_gate_count as f64 * relative_ratio;
-    let mut active_square = 0.0_f64;
-    let mut active_count = 0_usize;
-    block_start = 0;
-    while block_start < first.len() {
-        let block_end = (block_start + block_frames).min(first.len());
-        let (square, count) = block_power(first, second, block_start, block_end);
-        if square / count as f64 >= relative_gate {
-            active_square += square;
-            active_count += count;
-        }
-        block_start = block_end;
-    }
-    if active_count == 0 {
+    let relative_gate = first_gate.0 / first_gate.1 as f64 * relative_ratio;
+    let active = blocks
+        .iter()
+        .filter(|block| block.power >= relative_gate)
+        .fold((0.0_f64, 0_usize), |(square, count), block| {
+            (square + block.square, count + block.count)
+        });
+    if active.1 == 0 {
         return None;
     }
-    let rms = (active_square / active_count as f64).sqrt();
+    let rms = (active.0 / active.1 as f64).sqrt();
     (rms.is_finite() && rms > 0.0).then_some(rms)
 }
 
-fn block_power(first: &[f32], second: Option<&[f32]>, start: usize, end: usize) -> (f64, usize) {
-    let mut square = 0.0_f64;
-    let mut count = 0_usize;
-    for frame in start..end {
-        let first_value = f64::from(first[frame]);
-        square += first_value * first_value;
-        count += 1;
-        if let Some(channel) = second {
-            let second_value = f64::from(channel[frame]);
-            square += second_value * second_value;
-            count += 1;
-        }
-    }
-    (square, count)
+struct BlockPower {
+    power: f64,
+    square: f64,
+    count: usize,
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn block_powers(first: &[f32], second: Option<&[f32]>, block_frames: usize) -> Vec<BlockPower> {
+    (0..first.len())
+        .step_by(block_frames)
+        .map(|start| {
+            let end = (start + block_frames).min(first.len());
+            let mut square = 0.0_f64;
+            let mut count = 0_usize;
+            for frame in start..end {
+                let first_value = f64::from(first[frame]);
+                square += first_value * first_value;
+                count += 1;
+                if let Some(channel) = second {
+                    let second_value = f64::from(channel[frame]);
+                    square += second_value * second_value;
+                    count += 1;
+                }
+            }
+            BlockPower {
+                power: square / count as f64,
+                square,
+                count,
+            }
+        })
+        .collect()
 }
 
 /// Decode and prepare an external WAV file for one engine sample rate.
@@ -499,7 +506,7 @@ fn open_wav(path: &Path) -> Result<WavSource, AssetError> {
     if let Some(extension) = path.extension().and_then(|value| value.to_str()) {
         hint.with_extension(extension);
     }
-    let probe = symphonia::default::get_probe()
+    let format = symphonia::default::get_probe()
         .probe(
             &hint,
             stream,
@@ -507,7 +514,6 @@ fn open_wav(path: &Path) -> Result<WavSource, AssetError> {
             MetadataOptions::default(),
         )
         .map_err(|error| AssetError::Decode(error.to_string()))?;
-    let format = probe;
     let (track_id, codec_params, frames) = {
         let track = format
             .default_track(TrackType::Audio)
@@ -676,46 +682,15 @@ fn downmix(
                 .chunks_exact(2)
                 .map(|frame| f32::midpoint(frame[0], frame[1]))
                 .collect::<Vec<_>>();
-            let correlation = zero_mean_correlation(samples)?;
+            let correlation = zero_mean_correlation(samples.len() / 2, |index| {
+                let frame = index * 2;
+                (samples[frame], samples[frame + 1])
+            })?;
             let phase_warning = (correlation < DOWNMIX_PHASE_CORRELATION_WARNING_THRESHOLD)
                 .then_some(DownmixPhaseWarning { correlation });
             Some((mono, phase_warning))
         }
     }
-}
-
-fn zero_mean_correlation(samples: &[f32]) -> Option<f32> {
-    let mut count = 0_usize;
-    let mut left_sum = 0.0_f64;
-    let mut right_sum = 0.0_f64;
-    for frame in samples.chunks_exact(2) {
-        let (left, right) = (frame[0], frame[1]);
-        if left.is_finite() && right.is_finite() {
-            left_sum += f64::from(left);
-            right_sum += f64::from(right);
-            count += 1;
-        }
-    }
-    if count == 0 {
-        return None;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let (left_mean, right_mean) = (left_sum / count as f64, right_sum / count as f64);
-    let (mut numerator, mut left_energy, mut right_energy) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for frame in samples.chunks_exact(2) {
-        let (left, right) = (frame[0], frame[1]);
-        if !left.is_finite() || !right.is_finite() {
-            continue;
-        }
-        let left_delta = f64::from(left) - left_mean;
-        let right_delta = f64::from(right) - right_mean;
-        numerator += left_delta * right_delta;
-        left_energy += left_delta * left_delta;
-        right_energy += right_delta * right_delta;
-    }
-    let denominator = (left_energy * right_energy).sqrt();
-    #[allow(clippy::cast_possible_truncation)]
-    (denominator > 0.0).then(|| ((numerator / denominator) as f32).clamp(-1.0, 1.0))
 }
 
 #[allow(
@@ -785,25 +760,19 @@ fn resample_planar(
         .take_data();
     let available_frames = interleaved.len() / channels;
     let trim_start = resampler.output_delay() + ((pre_pad as f64) * ratio).round() as usize;
-    let mut output_channels = Vec::with_capacity(channels);
-    for channel in 0..channels {
-        let mut result = Vec::with_capacity(expected_len);
-        for frame in 0..expected_len {
-            let index = trim_start + frame;
-            if index >= available_frames {
-                break;
-            }
-            result.push(interleaved[index * channels + channel]);
-        }
-        let fill = result.last().copied().unwrap_or(0.0);
-        result.resize(expected_len, fill);
-        if !result.iter().all(|sample| sample.is_finite()) {
-            return Err(AssetError::Resample(
-                "resampled audio contains a non-finite sample".to_owned(),
-            ));
-        }
-        output_channels.push(result);
+    let trim_end = trim_start + expected_len;
+    if trim_end > available_frames {
+        return Err(AssetError::Resample(format!(
+            "resampled audio contains {available_frames} frames but {trim_end} are required"
+        )));
     }
+    let output_channels = (0..channels)
+        .map(|channel| {
+            (trim_start..trim_end)
+                .map(|frame| interleaved[frame * channels + channel])
+                .collect::<Vec<_>>()
+        })
+        .collect();
     Ok(output_channels)
 }
 
@@ -1004,7 +973,6 @@ mod tests {
     fn sine(frames: usize, frequency: f64, amplitude: f32, sample_rate: f64) -> Vec<f32> {
         (0..frames)
             .map(|frame| {
-                #[allow(clippy::cast_precision_loss)]
                 let phase = std::f64::consts::TAU * frequency * frame as f64 / sample_rate;
                 amplitude * phase.sin() as f32
             })
@@ -1017,7 +985,6 @@ mod tests {
         let mut real = 0.0_f64;
         let mut imaginary = 0.0_f64;
         for (index, sample) in samples.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
             let time = index as f64;
             let window = 0.5 - 0.5 * (std::f64::consts::TAU * time / (count - 1) as f64).cos();
             let angle = std::f64::consts::TAU * frequency * time / sample_rate;
@@ -1171,8 +1138,7 @@ mod tests {
 
     #[test]
     fn rms_active_uses_two_stage_block_gating_immune_to_spikes_and_noise_floor() {
-        let spiked = sine(48_000, 440.0, 0.5, 48_000.0);
-        let mut spiked = spiked;
+        let mut spiked = sine(48_000, 440.0, 0.5, 48_000.0);
         spiked[12_345] = 1.0;
         let spiked = stereo_audio(48_000.0, spiked.clone(), spiked);
         let mut half_silent = sine(48_000, 440.0, 0.5, 48_000.0);
