@@ -3,31 +3,47 @@
 use crate::compiler::{
     CompiledMseg, CompiledSampleHold, CompiledSmoothRandom, CompiledStep, CompiledVoiceSource,
 };
-use crate::definition::{ModulationDurationUnit, ModulationRateUnit, ModulationSegmentCurve};
+use crate::definition::{
+    LfoPhaseMode, ModulationDurationUnit, ModulationRateUnit, ModulationSegmentCurve,
+};
 use crate::process::{NoteId, ProcessError};
 
 use super::adsr::AdsrRuntime;
 use super::modulation::ValueSpan;
-use super::random::{bipolar_f32, splitmix64_finalizer};
+use super::random::{bipolar_f32, splitmix64_finalizer, unit_f32};
+use super::smoothing::ExponentialSmoother;
+
+/// Time constant used to smooth note-dependent sources across a legato transition.
+pub(crate) const LEGATO_SOURCE_SMOOTHING_TAU_SECONDS: f64 = 0.003_333_333_333_333_333_5;
+
+const LFO_PHASE_SALT: u64 = 0x4C46_4F5F_5048_4153;
 
 /// Mutable state for one compiled voice source.
 pub(crate) enum VoiceSourceRuntime {
     /// Note velocity.
-    Velocity(f32),
+    Velocity(ExponentialSmoother),
     /// MIDI key tracking.
-    KeyTracking(f32),
+    KeyTracking(ExponentialSmoother),
     /// Periodic oscillator phase.
     Lfo { phase: f32 },
     /// Note lifecycle envelope.
     Envelope(AdsrRuntime),
     /// Note-scoped fixed value.
-    Random(f32),
+    Random(ExponentialSmoother),
     /// Multi-segment envelope state.
     Mseg(MsegRuntime),
     /// Held step sequence state.
-    Step(StepRuntime),
+    Step {
+        phase: f64,
+        step_index: usize,
+        slew: ExponentialSmoother,
+    },
     /// Sample-and-hold state.
-    SampleHold(RandomStepRuntime),
+    SampleHold {
+        phase: f64,
+        step_index: u64,
+        slew: ExponentialSmoother,
+    },
     /// Smooth-random state.
     SmoothRandom(SmoothRandomRuntime),
 }
@@ -39,19 +55,6 @@ pub(crate) struct MsegRuntime {
     start_value: f32,
     value: f32,
     released: bool,
-}
-
-/// State of a held step source.
-pub(crate) struct StepRuntime {
-    index: usize,
-    position: f64,
-}
-
-/// State shared by deterministic stepped random sources.
-pub(crate) struct RandomStepRuntime {
-    index: u64,
-    position: f64,
-    value: f32,
 }
 
 /// State of an interpolated random source.
@@ -66,13 +69,13 @@ impl VoiceSourceRuntime {
     /// Build source state from an immutable compiled source.
     pub(crate) fn new(source: &CompiledVoiceSource) -> Self {
         match source {
-            CompiledVoiceSource::Velocity => Self::Velocity(0.0),
-            CompiledVoiceSource::KeyTracking => Self::KeyTracking(-1.0),
+            CompiledVoiceSource::Velocity => Self::Velocity(ExponentialSmoother::new(0.0)),
+            CompiledVoiceSource::KeyTracking => Self::KeyTracking(ExponentialSmoother::new(-1.0)),
             CompiledVoiceSource::Lfo(value) => Self::Lfo { phase: value.phase },
             CompiledVoiceSource::Envelope(value) => {
                 Self::Envelope(AdsrRuntime::new(value.envelope))
             }
-            CompiledVoiceSource::Random(_) => Self::Random(0.0),
+            CompiledVoiceSource::Random(_) => Self::Random(ExponentialSmoother::new(0.0)),
             CompiledVoiceSource::Mseg(value) => Self::Mseg(MsegRuntime {
                 segment: 0,
                 position: 0.0,
@@ -80,15 +83,16 @@ impl VoiceSourceRuntime {
                 value: value.initial_value,
                 released: false,
             }),
-            CompiledVoiceSource::Step(_) => Self::Step(StepRuntime {
-                index: 0,
-                position: 0.0,
-            }),
-            CompiledVoiceSource::SampleHold(_) => Self::SampleHold(RandomStepRuntime {
-                index: 0,
-                position: 0.0,
-                value: 0.0,
-            }),
+            CompiledVoiceSource::Step(value) => Self::Step {
+                phase: 0.0,
+                step_index: 0,
+                slew: ExponentialSmoother::new(value.values.first().copied().unwrap_or_default()),
+            },
+            CompiledVoiceSource::SampleHold(_) => Self::SampleHold {
+                phase: 0.0,
+                step_index: 0,
+                slew: ExponentialSmoother::new(0.0),
+            },
             CompiledVoiceSource::SmoothRandom(_) => Self::SmoothRandom(SmoothRandomRuntime {
                 index: 0,
                 position: 0.0,
@@ -103,6 +107,30 @@ impl VoiceSourceRuntime {
         *self = Self::new(source);
     }
 
+    /// Restart note lifecycle sources for a connected note without resetting free-running state.
+    pub(crate) fn retrigger(&mut self, source: &CompiledVoiceSource, note: NoteId) {
+        match (source, self) {
+            (CompiledVoiceSource::Envelope(_), Self::Envelope(envelope)) => envelope.retrigger(),
+            (CompiledVoiceSource::Lfo(value), Self::Lfo { phase }) => match value.phase_mode {
+                LfoPhaseMode::Reset => *phase = value.phase,
+                LfoPhaseMode::FreeRun => {}
+                LfoPhaseMode::RandomDeterministic => {
+                    *phase = unit_f32(splitmix64_finalizer(
+                        note ^ value.source_hash ^ LFO_PHASE_SALT,
+                    ));
+                }
+            },
+            _ => {}
+        }
+    }
+
+    /// Adopt the instrument-wide phase of a free-running LFO.
+    pub(crate) fn set_lfo_phase(&mut self, phase: f32) {
+        if let Self::Lfo { phase: current } = self {
+            *current = phase;
+        }
+    }
+
     /// Apply a fresh note transition.
     pub(crate) fn note_on(
         &mut self,
@@ -113,15 +141,23 @@ impl VoiceSourceRuntime {
     ) {
         match (source, self) {
             (CompiledVoiceSource::Velocity, Self::Velocity(value)) => {
-                *value = f32::from(velocity) / 127.0;
+                value.reset(f32::from(velocity) / 127.0);
             }
             (CompiledVoiceSource::KeyTracking, Self::KeyTracking(value)) => {
-                *value = f32::from(note_number) / 127.0 * 2.0 - 1.0;
+                value.reset(f32::from(note_number) / 127.0 * 2.0 - 1.0);
             }
-            (CompiledVoiceSource::Lfo(value), Self::Lfo { phase }) => *phase = value.phase,
+            (CompiledVoiceSource::Lfo(value), Self::Lfo { phase }) => match value.phase_mode {
+                LfoPhaseMode::Reset => *phase = value.phase,
+                LfoPhaseMode::FreeRun => {}
+                LfoPhaseMode::RandomDeterministic => {
+                    *phase = unit_f32(splitmix64_finalizer(
+                        note ^ value.source_hash ^ LFO_PHASE_SALT,
+                    ));
+                }
+            },
             (CompiledVoiceSource::Envelope(_), Self::Envelope(envelope)) => envelope.note_on(),
             (CompiledVoiceSource::Random(value), Self::Random(random)) => {
-                *random = deterministic_random(value.seed, note, value.source_hash, 0);
+                random.reset(deterministic_random(value.seed, note, value.source_hash, 0));
             }
             (CompiledVoiceSource::Mseg(value), Self::Mseg(state)) => {
                 state.segment = 0;
@@ -130,14 +166,29 @@ impl VoiceSourceRuntime {
                 state.value = value.initial_value;
                 state.released = false;
             }
-            (CompiledVoiceSource::Step(_), Self::Step(state)) => {
-                state.index = 0;
-                state.position = 0.0;
+            (
+                CompiledVoiceSource::Step(value),
+                Self::Step {
+                    phase,
+                    step_index,
+                    slew,
+                },
+            ) => {
+                *phase = 0.0;
+                *step_index = 0;
+                slew.reset(value.values.first().copied().unwrap_or_default());
             }
-            (CompiledVoiceSource::SampleHold(value), Self::SampleHold(state)) => {
-                state.index = 0;
-                state.position = 0.0;
-                state.value = deterministic_random(value.seed, note, value.source_hash, 0);
+            (
+                CompiledVoiceSource::SampleHold(value),
+                Self::SampleHold {
+                    phase,
+                    step_index,
+                    slew,
+                },
+            ) => {
+                *phase = 0.0;
+                *step_index = 0;
+                slew.reset(deterministic_random(value.seed, note, value.source_hash, 0));
             }
             (CompiledVoiceSource::SmoothRandom(value), Self::SmoothRandom(state)) => {
                 state.index = 0;
@@ -156,17 +207,24 @@ impl VoiceSourceRuntime {
         note: NoteId,
         note_number: u8,
         velocity: u8,
+        sample_rate: f64,
     ) {
         match (source, self) {
-            (CompiledVoiceSource::Velocity, Self::Velocity(value)) => {
-                *value = f32::from(velocity) / 127.0;
-            }
-            (CompiledVoiceSource::KeyTracking, Self::KeyTracking(value)) => {
-                *value = f32::from(note_number) / 127.0 * 2.0 - 1.0;
-            }
-            (CompiledVoiceSource::Random(value), Self::Random(random)) => {
-                *random = deterministic_random(value.seed, note, value.source_hash, 0);
-            }
+            (CompiledVoiceSource::Velocity, Self::Velocity(value)) => value.set_target_tau(
+                f32::from(velocity) / 127.0,
+                LEGATO_SOURCE_SMOOTHING_TAU_SECONDS,
+                sample_rate,
+            ),
+            (CompiledVoiceSource::KeyTracking, Self::KeyTracking(value)) => value.set_target_tau(
+                f32::from(note_number) / 127.0 * 2.0 - 1.0,
+                LEGATO_SOURCE_SMOOTHING_TAU_SECONDS,
+                sample_rate,
+            ),
+            (CompiledVoiceSource::Random(value), Self::Random(random)) => random.set_target_tau(
+                deterministic_random(value.seed, note, value.source_hash, 0),
+                LEGATO_SOURCE_SMOOTHING_TAU_SECONDS,
+                sample_rate,
+            ),
             _ => {}
         }
     }
@@ -186,7 +244,7 @@ impl VoiceSourceRuntime {
         match (source, self) {
             (CompiledVoiceSource::Velocity, Self::Velocity(value))
             | (CompiledVoiceSource::KeyTracking, Self::KeyTracking(value))
-            | (CompiledVoiceSource::Random(_), Self::Random(value)) => Some(*value),
+            | (CompiledVoiceSource::Random(_), Self::Random(value)) => Some(value.current()),
             (CompiledVoiceSource::Lfo(value), Self::Lfo { phase }) => {
                 Some(lfo_value(value.waveform, *phase))
             }
@@ -194,12 +252,22 @@ impl VoiceSourceRuntime {
                 Some(envelope.current_value())
             }
             (CompiledVoiceSource::Mseg(_), Self::Mseg(state)) => Some(state.value),
-            (CompiledVoiceSource::Step(value), Self::Step(state)) => {
-                value.values.get(state.index).copied()
+            (CompiledVoiceSource::Step(_), Self::Step { slew, .. })
+            | (CompiledVoiceSource::SampleHold(_), Self::SampleHold { slew, .. }) => {
+                Some(slew.current())
             }
-            (CompiledVoiceSource::SampleHold(_), Self::SampleHold(state)) => Some(state.value),
             (CompiledVoiceSource::SmoothRandom(_), Self::SmoothRandom(state)) => {
                 Some(smooth_value(state.current, state.next, state.position))
+            }
+            _ => None,
+        }
+    }
+
+    /// Return the duration of the active envelope segment, in frames.
+    pub(crate) fn current_segment_samples(&self, source: &CompiledVoiceSource) -> Option<usize> {
+        match (source, self) {
+            (CompiledVoiceSource::Envelope(_), Self::Envelope(envelope)) => {
+                envelope.current_segment_samples()
             }
             _ => None,
         }
@@ -238,18 +306,18 @@ impl VoiceSourceRuntime {
                     )
                 })
             }
-            (CompiledVoiceSource::Step(value), Self::Step(state)) => {
+            (CompiledVoiceSource::Step(value), Self::Step { phase, .. }) => {
                 let seconds_per_step =
                     1.0 / rate_per_second(value.rate, value.rate_unit, tempo_bpm);
                 Some(ceil_boundary_frames(
-                    (1.0 - state.position) * seconds_per_step * sample_rate,
+                    (1.0 - *phase) * seconds_per_step * sample_rate,
                 ))
             }
-            (CompiledVoiceSource::SampleHold(value), Self::SampleHold(state)) => {
+            (CompiledVoiceSource::SampleHold(value), Self::SampleHold { phase, .. }) => {
                 let seconds_per_step =
                     1.0 / rate_per_second(value.rate, value.rate_unit, tempo_bpm);
                 Some(ceil_boundary_frames(
-                    (1.0 - state.position) * seconds_per_step * sample_rate,
+                    (1.0 - *phase) * seconds_per_step * sample_rate,
                 ))
             }
             (CompiledVoiceSource::SmoothRandom(value), Self::SmoothRandom(state)) => {
@@ -286,7 +354,7 @@ impl VoiceSourceRuntime {
         let end = match (source, self) {
             (CompiledVoiceSource::Velocity, Self::Velocity(value))
             | (CompiledVoiceSource::KeyTracking, Self::KeyTracking(value))
-            | (CompiledVoiceSource::Random(_), Self::Random(value)) => *value,
+            | (CompiledVoiceSource::Random(_), Self::Random(value)) => value.span(frames).1,
             (CompiledVoiceSource::Lfo(value), Self::Lfo { phase }) => {
                 let increment = rate_per_second(value.rate, value.rate_unit, tempo_bpm)
                     * frames_as_f64(frames)
@@ -303,20 +371,39 @@ impl VoiceSourceRuntime {
             (CompiledVoiceSource::Mseg(value), Self::Mseg(state)) => {
                 state.advance(value, frames, sample_rate, tempo_bpm)
             }
-            (CompiledVoiceSource::Step(value), Self::Step(state)) => {
-                let changed_at_endpoint = state.advance(value, frames, sample_rate, tempo_bpm);
-                let end = value.values.get(state.index).copied().unwrap_or(0.0);
-                if changed_at_endpoint { start } else { end }
-            }
-            (CompiledVoiceSource::SampleHold(value), Self::SampleHold(state)) => {
-                let changed_at_endpoint =
-                    state.advance(value, frames, sample_rate, tempo_bpm, note);
-                if changed_at_endpoint {
-                    start
-                } else {
-                    state.value
-                }
-            }
+            (
+                CompiledVoiceSource::Step(value),
+                Self::Step {
+                    phase,
+                    step_index,
+                    slew,
+                },
+            ) => advance_step(
+                value,
+                phase,
+                step_index,
+                slew,
+                frames,
+                sample_rate,
+                tempo_bpm,
+            ),
+            (
+                CompiledVoiceSource::SampleHold(value),
+                Self::SampleHold {
+                    phase,
+                    step_index,
+                    slew,
+                },
+            ) => advance_sample_hold(
+                value,
+                phase,
+                step_index,
+                slew,
+                frames,
+                sample_rate,
+                tempo_bpm,
+                note,
+            ),
             (CompiledVoiceSource::SmoothRandom(value), Self::SmoothRandom(state)) => {
                 state.advance(value, frames, sample_rate, tempo_bpm, note);
                 smooth_value(state.current, state.next, state.position)
@@ -386,43 +473,98 @@ impl MsegRuntime {
     }
 }
 
-impl StepRuntime {
-    fn advance(
-        &mut self,
-        source: &CompiledStep,
-        frames: usize,
-        sample_rate: f64,
-        tempo_bpm: f64,
-    ) -> bool {
-        let rate = rate_per_second(source.rate, source.rate_unit, tempo_bpm);
-        let total = self.position + frames_as_f64(frames) * rate / sample_rate;
-        let steps = whole_steps_as_usize(total + 1.0e-12);
-        self.position = normalized_step_position(total, steps_as_f64(steps));
-        if !source.values.is_empty() {
-            self.index = (self.index + steps) % source.values.len();
-        }
-        steps > 0 && self.position <= 1.0e-9
+fn advance_step(
+    source: &CompiledStep,
+    phase: &mut f64,
+    step_index: &mut usize,
+    slew: &mut ExponentialSmoother,
+    frames: usize,
+    sample_rate: f64,
+    tempo_bpm: f64,
+) -> f32 {
+    let increment = rate_per_second(source.rate, source.rate_unit, tempo_bpm) / sample_rate;
+    if source.values.is_empty() || increment <= 0.0 || !increment.is_finite() {
+        return slew.current();
     }
+    let mut remaining = frames;
+    while remaining > 0 {
+        let to_boundary = frames_to_boundary(*phase, increment);
+        let chunk = to_boundary.min(remaining);
+        slew.span(chunk);
+        remaining -= chunk;
+        if chunk == to_boundary {
+            let total = *phase + frames_as_f64(chunk) * increment;
+            let steps = whole_steps_as_usize(total + 1.0e-9).max(1);
+            let rest = total - steps_as_f64(steps);
+            *phase = if rest.abs() < 1.0e-9 {
+                0.0
+            } else {
+                rest.clamp(0.0, 1.0 - f64::EPSILON)
+            };
+            *step_index = (*step_index + steps) % source.values.len();
+            let next = source.values[*step_index];
+            set_step_target(slew, next, source.slew_seconds, sample_rate);
+        } else {
+            *phase += frames_as_f64(chunk) * increment;
+        }
+    }
+    slew.current()
 }
 
-impl RandomStepRuntime {
-    fn advance(
-        &mut self,
-        source: &CompiledSampleHold,
-        frames: usize,
-        sample_rate: f64,
-        tempo_bpm: f64,
-        note: NoteId,
-    ) -> bool {
-        let rate = rate_per_second(source.rate, source.rate_unit, tempo_bpm);
-        let total = self.position + frames_as_f64(frames) * rate / sample_rate;
-        let steps = whole_steps_as_u64(total + 1.0e-12);
-        self.position = normalized_step_position(total, steps_as_f64_u64(steps));
-        self.index = self.index.saturating_add(steps);
-        if steps > 0 {
-            self.value = deterministic_random(source.seed, note, source.source_hash, self.index);
+#[allow(clippy::too_many_arguments)]
+fn advance_sample_hold(
+    source: &CompiledSampleHold,
+    phase: &mut f64,
+    step_index: &mut u64,
+    slew: &mut ExponentialSmoother,
+    frames: usize,
+    sample_rate: f64,
+    tempo_bpm: f64,
+    note: NoteId,
+) -> f32 {
+    let increment = rate_per_second(source.rate, source.rate_unit, tempo_bpm) / sample_rate;
+    if increment <= 0.0 || !increment.is_finite() {
+        return slew.current();
+    }
+    let mut remaining = frames;
+    while remaining > 0 {
+        let to_boundary = frames_to_boundary(*phase, increment);
+        let chunk = to_boundary.min(remaining);
+        slew.span(chunk);
+        remaining -= chunk;
+        if chunk == to_boundary {
+            let total = *phase + frames_as_f64(chunk) * increment;
+            let steps = whole_steps_as_u64(total + 1.0e-9).max(1);
+            let rest = total - steps_as_f64_u64(steps);
+            *phase = if rest.abs() < 1.0e-9 {
+                0.0
+            } else {
+                rest.clamp(0.0, 1.0 - f64::EPSILON)
+            };
+            *step_index = step_index.saturating_add(steps);
+            let next = deterministic_random(source.seed, note, source.source_hash, *step_index);
+            set_step_target(slew, next, source.slew_seconds, sample_rate);
+        } else {
+            *phase += frames_as_f64(chunk) * increment;
         }
-        steps > 0 && self.position <= 1.0e-9
+    }
+    slew.current()
+}
+
+fn frames_to_boundary(phase: f64, increment: f64) -> usize {
+    ceil_boundary_frames((1.0 - phase).max(f64::EPSILON) / increment).max(1)
+}
+
+fn set_step_target(
+    slew: &mut ExponentialSmoother,
+    value: f32,
+    slew_seconds: f32,
+    sample_rate: f64,
+) {
+    if slew_seconds <= 0.0 {
+        slew.reset(value);
+    } else {
+        slew.set_target_tau(value, f64::from(slew_seconds) / 3.0, sample_rate);
     }
 }
 
@@ -447,7 +589,7 @@ impl SmoothRandomRuntime {
     }
 }
 
-fn rate_per_second(rate: f32, unit: ModulationRateUnit, tempo_bpm: f64) -> f64 {
+pub(super) fn rate_per_second(rate: f32, unit: ModulationRateUnit, tempo_bpm: f64) -> f64 {
     match unit {
         ModulationRateUnit::PerSecond => f64::from(rate),
         ModulationRateUnit::PerBeat => f64::from(rate) * tempo_bpm / 60.0,
@@ -565,11 +707,12 @@ pub(super) fn deterministic_random(seed: u64, note_id: NoteId, source_hash: u64,
 mod tests {
     use super::{VoiceSourceRuntime, deterministic_random};
     use crate::compiler::{
-        CompiledLfo, CompiledMseg, CompiledMsegSegment, CompiledSampleHold, CompiledSmoothRandom,
-        CompiledStep, CompiledVoiceSource,
+        CompiledLfo, CompiledMseg, CompiledMsegSegment, CompiledRandom, CompiledSampleHold,
+        CompiledSmoothRandom, CompiledStep, CompiledVoiceSource,
     };
     use crate::definition::{
-        LfoWaveform, ModulationDurationUnit, ModulationRateUnit, ModulationSegmentCurve,
+        LfoPhaseMode, LfoWaveform, ModulationDurationUnit, ModulationRateUnit,
+        ModulationSegmentCurve,
     };
 
     #[test]
@@ -578,6 +721,7 @@ mod tests {
             values: vec![-1.0, 1.0].into_boxed_slice(),
             rate: 1.0,
             rate_unit: ModulationRateUnit::PerSecond,
+            slew_seconds: 0.0,
         });
         let mut runtime = VoiceSourceRuntime::new(&source);
         runtime.note_on(&source, 1, 60, 100);
@@ -596,7 +740,7 @@ mod tests {
             .advance(&source, 1, 10.0, 120.0, 1)
             .expect("second step span");
         assert!((second_span.start + 1.0).abs() < f32::EPSILON);
-        assert!((second_span.end + 1.0).abs() < f32::EPSILON);
+        assert!((second_span.end - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -605,6 +749,7 @@ mod tests {
             values: vec![-1.0, 1.0].into_boxed_slice(),
             rate: 8.0,
             rate_unit: ModulationRateUnit::PerSecond,
+            slew_seconds: 0.0,
         });
         let mut runtime = VoiceSourceRuntime::new(&source);
         runtime.note_on(&source, 1, 60, 100);
@@ -628,6 +773,8 @@ mod tests {
             rate: 1.0,
             rate_unit: ModulationRateUnit::PerBeat,
             phase: 0.0,
+            phase_mode: LfoPhaseMode::Reset,
+            source_hash: 0,
         });
         let mut runtime = VoiceSourceRuntime::new(&source);
         runtime.note_on(&source, 1, 60, 100);
@@ -793,6 +940,7 @@ mod tests {
             source_hash: 11,
             rate: 2.0,
             rate_unit: ModulationRateUnit::PerSecond,
+            slew_seconds: 0.0,
         });
         let mut runtime = VoiceSourceRuntime::new(&source);
         runtime.note_on(&source, 42, 60, 100);
@@ -804,8 +952,95 @@ mod tests {
         let next = deterministic_random(7, 42, 11, 1);
 
         assert!((span.start - initial).abs() <= f32::EPSILON);
-        assert!((span.end - initial).abs() <= f32::EPSILON);
+        assert!((span.end - next).abs() <= f32::EPSILON);
         assert_eq!(runtime.current_value(&source), Some(next));
+    }
+
+    #[test]
+    fn legato_transition_smooths_velocity_key_tracking_and_random() {
+        let velocity = CompiledVoiceSource::Velocity;
+        let key_tracking = CompiledVoiceSource::KeyTracking;
+        let random = CompiledVoiceSource::Random(CompiledRandom {
+            seed: 17,
+            source_hash: 23,
+        });
+        for (source, target) in [
+            (velocity, 20.0 / 127.0),
+            (key_tracking, 72.0 / 127.0 * 2.0 - 1.0),
+            (random, deterministic_random(17, 2, 23, 0)),
+        ] {
+            let mut runtime = VoiceSourceRuntime::new(&source);
+            runtime.note_on(&source, 1, 60, 100);
+            let before = runtime.current_value(&source).expect("initial value");
+            runtime.transition_note(&source, 2, 72, 20, 48_000.0);
+            assert_eq!(runtime.current_value(&source).expect("held value"), before);
+            let span = runtime
+                .advance(&source, 1, 48_000.0, 120.0, 2)
+                .expect("first smoothed frame");
+            let step = target - before;
+            assert!(
+                (span.end - before).abs() < step.abs() * 0.02,
+                "first frame moved too far: {} vs {}",
+                span.end,
+                before
+            );
+            runtime
+                .advance(&source, 479, 48_000.0, 120.0, 2)
+                .expect("ten millisecond transition");
+            let after = runtime.current_value(&source).expect("settled value");
+            assert!(
+                (after - target).abs() < step.abs() * 0.06,
+                "ten milliseconds did not settle: {after} vs {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn step_and_sample_hold_slew_eliminates_step_discontinuity() {
+        let step = CompiledVoiceSource::Step(CompiledStep {
+            values: vec![-1.0, 1.0].into_boxed_slice(),
+            rate: 100.0,
+            rate_unit: ModulationRateUnit::PerSecond,
+            slew_seconds: 0.02,
+        });
+        let mut runtime = VoiceSourceRuntime::new(&step);
+        runtime.note_on(&step, 1, 60, 100);
+        let mut previous = runtime.current_value(&step).expect("initial step value");
+        let mut max_delta = 0.0_f32;
+        for _ in 0..480 {
+            let span = runtime
+                .advance(&step, 4, 48_000.0, 120.0, 1)
+                .expect("step advance");
+            let mut stepper = span.stepper(4);
+            for _ in 0..4 {
+                let value = stepper.next_value();
+                max_delta = max_delta.max((value - previous).abs());
+                previous = value;
+            }
+        }
+        assert!(max_delta < 0.05, "max delta {max_delta}");
+
+        let trajectory = |block: usize| {
+            let mut runtime = VoiceSourceRuntime::new(&step);
+            runtime.note_on(&step, 1, 60, 100);
+            let mut remaining = 960;
+            while remaining > 0 {
+                let chunk = block.min(remaining);
+                runtime
+                    .advance(&step, chunk, 48_000.0, 120.0, 1)
+                    .expect("step advance");
+                remaining -= chunk;
+            }
+            runtime.current_value(&step).expect("step value")
+        };
+        let reference = trajectory(16);
+        for block in [17, 64, 256] {
+            let candidate = trajectory(block);
+            assert!(
+                (candidate - reference).abs() <= 1.0e-6,
+                "{candidate} vs {reference}"
+            );
+        }
     }
 
     #[test]
@@ -815,6 +1050,7 @@ mod tests {
             source_hash: 11,
             rate: 2.0,
             rate_unit: ModulationRateUnit::PerSecond,
+            slew_seconds: 0.0,
         });
         let smooth_random = CompiledVoiceSource::SmoothRandom(CompiledSmoothRandom {
             seed: 13,

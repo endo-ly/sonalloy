@@ -69,11 +69,15 @@ impl PartialBankRuntime {
         })
     }
 
-    pub(super) fn start(&mut self, phase_reset: bool) {
-        if phase_reset {
+    pub(super) fn start(&mut self, reset_phases: bool) {
+        if reset_phases {
             self.reset_phases();
         }
         self.reset_controls();
+    }
+
+    pub(super) fn set_phases(&mut self, phases: &[f32; MAX_PARTIALS]) {
+        self.phases = *phases;
     }
 
     pub(super) fn reset(&mut self) {
@@ -269,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn phase_reset_and_control_ramps_use_fixed_storage() {
+    fn phase_restart_and_control_ramps_use_fixed_storage() {
         let mut initial_phases = [0.0_f32; MAX_PARTIALS];
         initial_phases[0] = 0.25;
         let mut bank = PartialBankRuntime::new(initial_phases, 1, 48_000.0, sine_table())

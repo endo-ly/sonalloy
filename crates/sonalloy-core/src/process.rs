@@ -167,14 +167,12 @@ pub enum ProcessEventKind {
         /// Target normalized value accepted by the parameter descriptor.
         normalized: f32,
     },
-    /// Move a parameter linearly in normalized coordinates over an exact frame duration.
+    /// Move a parameter linearly from its current normalized value over an exact frame duration.
     ParameterRamp {
         /// Revision of the catalog used to resolve `parameter`.
         catalog_revision: crate::parameter::ParameterCatalogRevision,
         /// Compiled parameter handle resolved by control code.
         parameter: ParameterHandle,
-        /// Normalized value applied immediately at the event frame.
-        from_normalized: f32,
         /// Normalized value reached after `duration_frames`.
         to_normalized: f32,
         /// Positive duration in engine frames.
@@ -227,15 +225,11 @@ impl ProcessEventKind {
             Self::NoteOff { .. } | Self::SustainPedal { .. } => return Ok(()),
             Self::ParameterChange { normalized, .. } => (normalized, f32::MIN, f32::MAX),
             Self::ParameterRamp {
-                from_normalized,
                 to_normalized,
                 duration_frames,
                 ..
             } => {
-                return if from_normalized.is_finite()
-                    && to_normalized.is_finite()
-                    && duration_frames > 0
-                {
+                return if to_normalized.is_finite() && duration_frames > 0 {
                     Ok(())
                 } else {
                     Err(ProcessError::InvalidEventValue)
@@ -737,12 +731,11 @@ mod tests {
     }
 
     #[test]
-    fn parameter_ramp_requires_finite_endpoints_and_a_positive_duration() {
-        for (from, to, duration) in [(f32::NAN, 1.0, 1), (0.0, f32::INFINITY, 1), (0.0, 1.0, 0)] {
+    fn parameter_ramp_requires_a_finite_target_and_a_positive_duration() {
+        for (to, duration) in [(f32::NAN, 1), (f32::INFINITY, 1), (1.0, 0)] {
             let event = ProcessEventKind::ParameterRamp {
                 catalog_revision: 0,
                 parameter: crate::parameter::ParameterHandle::new(0),
-                from_normalized: from,
                 to_normalized: to,
                 duration_frames: duration,
             };

@@ -32,7 +32,7 @@ Supported events and fields:
 - `note_off`: `note_id` identifying the note to release.
 - `sustain_pedal`: boolean `down`.
 - `parameter_change`: `parameter` (an ID in the selected Instrument's Parameter catalog) and `native_value` (a finite value in that Parameter's native unit and range).
-- `parameter_ramp`: `parameter`, native-unit `from_value` and `to_value`, and positive `duration_frames`. The ramp end must fit within `--duration-frames`.
+- `parameter_ramp`: `parameter`, native-unit `to_value`, and positive `duration_frames`. The ramp starts at the current effective value and its end must fit within `--duration-frames`.
 - `pitch_bend`: finite `value` in -1..=1.
 - `mod_wheel` and `aftertouch`: finite `value` in 0..=1.
 
@@ -237,7 +237,6 @@ enum EventSequenceKind {
     ParameterRamp {
         duration_frames: u64,
         parameter: String,
-        from_value: f32,
         to_value: f32,
     },
     PitchBend {
@@ -939,7 +938,6 @@ fn compile_event_sequence(
             EventSequenceKind::ParameterRamp {
                 duration_frames: ramp_frames,
                 parameter,
-                from_value,
                 to_value,
             } => {
                 let Some(ramp_frames) = usize::try_from(*ramp_frames)
@@ -964,7 +962,6 @@ fn compile_event_sequence(
                 match crate::performance::events::resolve_parameter_ramp(
                     compiled,
                     parameter,
-                    *from_value,
                     *to_value,
                     ramp_frames,
                     &event_path,

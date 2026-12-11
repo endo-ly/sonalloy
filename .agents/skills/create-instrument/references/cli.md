@@ -100,7 +100,7 @@ NoteやParameter変更を絶対Frame位置で処理する、`events`配列のJSO
 | `note_off` | `note_id` | 対応Noteを解放 |
 | `sustain_pedal` | `down`（Boolean） | Note Off後のReleaseをPedal Upまで保留 |
 | `parameter_change` | `parameter`、`native_value` | CatalogにあるParameterへNative Unitの値を設定 |
-| `parameter_ramp` | `parameter`、`from_value`、`to_value`、`duration_frames` | 指定値をFrame数にわたり補間 |
+| `parameter_ramp` | `parameter`、`to_value`、`duration_frames` | 現在の実効値から`to_value`へFrame数にわたり補間 |
 | `pitch_bend` | `value`（-1..=1） | Pitch Bendを送る |
 | `mod_wheel`、`aftertouch` | `value`（0..=1） | Control値を送る |
 

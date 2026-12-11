@@ -84,7 +84,7 @@ runtime_create → runtime_prepare → runtime_activate
 
 `runtime_prepare`はVoice、Processor、Scratch、外部Audio Stateを確保します。`runtime_activate`は準備済みRuntimeをAudio Streamへ接続する状態へ移します。`runtime_deactivate`はResourceを保持したままProcessを停止します。Audio ProcessはActive状態だけで実行できます。
 
-Process ContextにはAbsolute Frame、Tempo、Beat / Bar Position、Time Signature、Transport Stateを渡します。Audio BufferはPlanar形式で、出力は2 Channelです。EventはSample Offsetの昇順で渡し、Parameter Change / RampのValueはDescriptorで正規化した値です。Rampは`value`を開始値、`target_value`を終了値、`duration_frames`を正のFrame数として使います。Bounded Parameterでは`0..=1`、Linear Unboundedでは区間外の有限値も扱えます。Process中の最大Event数は1024です。1回のProcessで渡すFrame数はPrepare時の`max_block_size`以下でなければなりません。
+Process ContextにはAbsolute Frame、Tempo、Beat / Bar Position、Time Signature、Transport Stateを渡します。Audio BufferはPlanar形式で、出力は2 Channelです。EventはSample Offsetの昇順で渡し、Parameter Change / RampのValueはDescriptorで正規化した値です。Parameter Rampは現在の実効値を開始値として`target_value`へ向かい、`duration_frames`を正のFrame数として使います。Rampでは`value`を使いません。Bounded Parameterでは`0..=1`、Linear Unboundedでは区間外の有限値も扱えます。Process中の最大Event数は1024です。1回のProcessで渡すFrame数はPrepare時の`max_block_size`以下でなければなりません。
 
 入力Channel同士は同じMemoryを参照できます。出力Channel同士の範囲は重複できず、入力Channelと出力Channelの範囲も重複できません。違反したBuffer配置は`SONALLOY_INVALID_ARGUMENT`になります。
 

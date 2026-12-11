@@ -44,7 +44,7 @@
       },
       "generator": {
         "additive": {
-          "phase_reset": false,
+          "phase_mode": "free_run",
           "morph": 0,
           "spectrum_tilt_db_per_octave": 0,
           "inharmonicity": 0,
@@ -531,7 +531,7 @@
       },
       "generator": {
         "additive": {
-          "phase_reset": false,
+          "phase_mode": "free_run",
           "morph": 0,
           "spectrum_tilt_db_per_octave": 0,
           "inharmonicity": 0,
@@ -765,7 +765,7 @@
       },
       "generator": {
         "additive": {
-          "phase_reset": false,
+          "phase_mode": "free_run",
           "morph": 0,
           "spectrum_tilt_db_per_octave": 0,
           "inharmonicity": 0,

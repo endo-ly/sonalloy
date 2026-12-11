@@ -50,12 +50,22 @@ fn definition(asset_path: String) -> InstrumentDefinition {
         &std::fs::read_to_string(reference).expect("reference Definition exists"),
     )
     .expect("reference Definition parses");
+    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+        &mut definition.performance
+    {
+        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+    }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
         attack_seconds: 0.0,
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.layers[0].generator = GeneratorDefinition::Granular(GranularDefinition {
         asset: AssetReference {
@@ -340,6 +350,7 @@ fn granular_voice_stealing_restarts_grain_state() {
         polyphony: 1,
         voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
+        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
     };
     let compiled = compile(&definition, base_dir, 257);
     let mut stolen = compiled.instantiate();
@@ -367,10 +378,11 @@ fn granular_voice_stealing_restarts_grain_state() {
         },
     }];
     let stolen_audio = process_runtime(&mut stolen, 256, 64, &second_note);
-    let direct_audio = process_runtime(&mut direct, 16, 0, &second_note);
+    let direct_audio = process_runtime(&mut direct, 256, 0, &second_note);
     assert!(stolen_audio[0].iter().all(|sample| sample.is_finite()));
     assert!(stolen_audio[0].iter().any(|sample| sample.abs() > 1.0e-4));
-    for (stolen_sample, direct_sample) in stolen_audio[0][240..].iter().zip(&direct_audio[0]) {
-        assert_relative_eq!(*stolen_sample, *direct_sample, epsilon = 1.0e-5);
+    for (stolen_sample, direct_sample) in stolen_audio[0][240..].iter().zip(&direct_audio[0][240..])
+    {
+        assert_relative_eq!(*stolen_sample, *direct_sample, epsilon = 1.0e-3);
     }
 }

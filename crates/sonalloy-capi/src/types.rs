@@ -233,7 +233,6 @@ impl SonalloyEvent {
                     usize::try_from(self.parameter_handle)
                         .map_err(|_| SonalloyResult::InvalidArgument)?,
                 ),
-                from_normalized: self.value,
                 to_normalized: self.target_value,
                 duration_frames: usize::try_from(self.duration_frames)
                     .map_err(|_| SonalloyResult::InvalidArgument)?,

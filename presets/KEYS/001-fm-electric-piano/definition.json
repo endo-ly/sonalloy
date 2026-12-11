@@ -105,7 +105,7 @@
               }
             }
           ],
-          "phase_reset": true,
+          "phase_mode": "reset",
           "unison": null
         }
       },

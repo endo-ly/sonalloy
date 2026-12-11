@@ -271,7 +271,7 @@ fn score_and_frame_ramps_render_the_same_filter_sweep() {
     .expect("score");
     std::fs::write(&events, r#"{"events":[
         {"absolute_frame":0,"type":"note_on","note_id":0,"note":60,"velocity":100},
-        {"absolute_frame":12000,"type":"parameter_ramp","duration_frames":96000,"parameter":"voice.processor.tone.cutoff","from_value":1200,"to_value":8000},
+        {"absolute_frame":12000,"type":"parameter_ramp","duration_frames":96000,"parameter":"voice.processor.tone.cutoff","to_value":8000},
         {"absolute_frame":120000,"type":"note_off","note_id":0}
     ]}"#).expect("events");
     let definition = fixture_path("instruments/basic-poly-synth.json");
@@ -348,19 +348,18 @@ fn frame_ramps_reject_invalid_duration_and_parameter_endpoints() {
     let directory = tempdir().expect("directory");
     let input = directory.path().join("invalid-ramp.json");
     let output = directory.path().join("invalid.wav");
-    for (duration, parameter, from_value, to_value) in [
-        (0_u64, "layer.body.gain", -24.0, 0.0),
-        (1025, "layer.body.gain", -24.0, 0.0),
-        (u64::MAX, "layer.body.gain", -24.0, 0.0),
-        (128, "layer.missing.gain", -24.0, 0.0),
-        (128, "layer.body.gain", -1000.0, 0.0),
-        (128, "layer.body.gain", -24.0, 1000.0),
+    for (duration, parameter, to_value) in [
+        (0_u64, "layer.body.gain", 0.0),
+        (1025, "layer.body.gain", 0.0),
+        (u64::MAX, "layer.body.gain", 0.0),
+        (128, "layer.missing.gain", 0.0),
+        (128, "layer.body.gain", 1000.0),
     ] {
         std::fs::write(
             &input,
             serde_json::to_vec(&serde_json::json!({"events":[{
                 "absolute_frame":0,"type":"parameter_ramp","duration_frames":duration,
-                "parameter":parameter,"from_value":from_value,"to_value":to_value
+                "parameter":parameter,"to_value":to_value
             }]}))
             .expect("JSON"),
         )

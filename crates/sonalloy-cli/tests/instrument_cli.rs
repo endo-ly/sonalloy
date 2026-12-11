@@ -37,7 +37,7 @@ fn write_spectral_definition(directory: &std::path::Path) -> std::path::PathBuf 
             "blur_seconds": 0.0,
             "shift_hz": 0.0,
             "morph": 0.0,
-            "phase_reset": true
+            "phase_mode": "reset"
         }
     });
     value["layers"][0]["processors"] = json!([]);
@@ -112,7 +112,7 @@ fn instrument_init_validate_and_inspect_are_available() {
         .stdout(predicates::str::contains("\"envelope\""))
         .stdout(predicates::str::contains("\"parameters\""))
         .stdout(predicates::str::contains("layer.body.gain"))
-        .stdout(predicates::str::contains("\"phase_reset\":true"))
+        .stdout(predicates::str::contains("\"phase_mode\":\"reset\""))
         .stdout(predicates::str::contains("\"asset_status\""))
         .stdout(predicates::str::contains("\"mode\":\"low_pass\""))
         .stdout(predicates::str::contains("\"voice.processor.tone.cutoff\""))

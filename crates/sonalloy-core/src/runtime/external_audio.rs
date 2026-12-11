@@ -64,6 +64,14 @@ impl ExternalInputDelay {
     }
 }
 
+/// Envelope follower values observed across one render span.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EnvelopeFollowerSpanResult {
+    pub(crate) start: f32,
+    pub(crate) end: f32,
+    pub(crate) peak: f32,
+}
+
 /// One sample of a shared external amplitude follower.
 pub(crate) struct EnvelopeFollowerRuntime {
     value: f32,
@@ -78,7 +86,27 @@ impl EnvelopeFollowerRuntime {
         }
     }
 
-    pub(crate) fn next(&mut self, external: ExternalAudioBlock<'_>, index: usize) -> f32 {
+    pub(crate) fn advance_span(
+        &mut self,
+        external: ExternalAudioBlock<'_>,
+        frames: usize,
+    ) -> EnvelopeFollowerSpanResult {
+        let start = self.value;
+        let mut peak = self.value;
+        for index in 0..frames {
+            let value = self.next(external, index);
+            if value > peak {
+                peak = value;
+            }
+        }
+        EnvelopeFollowerSpanResult {
+            start,
+            end: self.value,
+            peak,
+        }
+    }
+
+    fn next(&mut self, external: ExternalAudioBlock<'_>, index: usize) -> f32 {
         let (left, right) = external.stereo_sample(index);
         let target = (left.abs().max(right.abs()) * self.compiled.input_gain_linear).min(1.0);
         let coefficient = if target > self.value {
@@ -142,6 +170,24 @@ mod tests {
 
         delayed.reset();
         assert_eq!(delayed.next(external, 0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn envelope_follower_span_reports_endpoints_and_peak() {
+        let compiled = CompiledEnvelopeFollower {
+            attack_coeff: 0.0,
+            release_coeff: 0.0,
+            input_gain_linear: 1.0,
+        };
+        let left = [0.0, 0.75, 0.0, 0.25];
+        let channels = [&left[..]];
+        let mut follower = EnvelopeFollowerRuntime::new(compiled);
+
+        let result = follower.advance_span(ExternalAudioBlock::new(&channels), left.len());
+
+        assert_eq!(result.start, 0.0);
+        assert_eq!(result.peak, 0.75);
+        assert_eq!(result.end, 0.25);
     }
 
     #[test]

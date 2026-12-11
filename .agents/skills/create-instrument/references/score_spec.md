@@ -503,7 +503,7 @@ instruments:
 - `silence`は指定区間のNote Onを抑制し、境界にまたがるNoteの音価を切断する。演奏制御とParameter Rampには作用しない。
 - `part_window`の`bars: [start, end]`は1始まりの両端を含む小節番号（`last`可、端数小節も1小節）で、半開区間`[start, end)`を表す。そのセクション内で始まるNote Onと点の演奏制御を`[start, end)`に限定し、終端を越えるNoteは境界で切断する。区間開始・終端では状態をニュートラル値または既定値へ戻し、窓をまたぐParameter Rampは許可区間へ切り詰めて補間する。複数指定時は共通部分を使う。
 - `dynamics`は`[at, at+長さ)`で始まる対象楽器の全音符（全Lane、ロール含む）に`from`〜`to`（-126〜126の整数）を線形補間した値を加算する。加算後が1〜127外ならエラー。区間はセクション内に収め、同一楽器の重複はエラー。
-- `automation`は`parameter`（正規化空間で線形補間）または`control`（`mod_wheel`・`aftertouch`: 0〜1、`pitch_bend`: −1〜1）を指定する。`at`から1/64四分音符ごとと終端に点を生成する。区間内に同一楽器・同一コントロールの別制御があればエラー。
+- `automation`は`parameter`（正規化空間で線形補間）または`control`（`mod_wheel`・`aftertouch`: 0〜1、`pitch_bend`: −1〜1）を指定する。`at`から1/64四分音符ごとと終端に点を生成する。区間内に同一楽器・同一コントロールの別制御があればエラー。音源ParameterのRampは常に現在の実効値へ連続接続し、`from_value`は小節窓・セクション境界での区間分割基準として使う。
 - 同一楽器・同時刻のロールと通常ドラム打撃が衝突すればロールが勝つ。**ロール同士**、同一Parameterへの矛盾、複数の同一楽器Overrideの重複はエラー。
 - 同時刻イベントはソース定義順を保持し、Note Off→Control→Note Onの優先順位を適用する。
 - 展開順序：パターン・旋律・配置・イベント生成 → ロール優先 → `silence`と`part_window` → `dynamics` → `timing_offset_steps`。

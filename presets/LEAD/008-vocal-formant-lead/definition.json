@@ -43,7 +43,7 @@
       },
       "generator": {
         "formant": {
-          "phase_reset": true,
+          "phase_mode": "reset",
           "partial_count": 64,
           "vowel_position": 0,
           "formant_shift_cents": 80,
@@ -177,7 +177,7 @@
           "waveform": {
             "type": "triangle"
           },
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0
         }
       },

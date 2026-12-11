@@ -8,6 +8,6 @@ mod svf;
 pub(crate) use adaa::{
     Adaa1State, Adaa2State, HardClipShaper, SinWavefolder, TanhShaper, TubeShaper,
 };
-pub(crate) use dc_blocker::DcBlocker;
+pub(crate) use dc_blocker::{DcBlocker, StereoDcBlocker};
 pub(crate) use oversampler::{MonoOversampler, OversamplingFactor};
 pub(crate) use svf::{SvfCoefficients, SvfFilter, SvfMode};

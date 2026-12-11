@@ -19,7 +19,8 @@ use crate::asset::{
     resolved_asset_path,
 };
 use crate::definition::{
-    AdsrDefinition, AssetReference, ExternalAudioChannels, InstrumentDefinition, LayerTriggerEvent,
+    AdsrDefinition, AnalogDriftDefinition, AssetReference, DEFAULT_DECLICK_FLOOR_SECONDS,
+    ExternalAudioChannels, InstrumentDefinition, LayerTriggerEvent, PolyphonyHeadroomMode,
     VectorDefinition, VoiceStealingDefinition,
 };
 use crate::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticSeverity};
@@ -140,6 +141,8 @@ pub struct CompiledInstrument {
     pub metadata: CompiledMetadata,
     /// Compiled performance settings.
     pub performance: CompiledPerformance,
+    /// Optional per-voice analog pitch and filter drift.
+    pub analog_drift: Option<CompiledAnalogDrift>,
     /// Enabled layers in Definition order.
     pub layers: Box<[CompiledLayer]>,
     /// Processors applied after the layer mix for each voice.
@@ -253,12 +256,27 @@ pub struct CompiledMetadata {
 }
 
 /// Compiled performance settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompiledPerformance {
     /// Performance mode and transition policy.
     pub mode: CompiledPerformanceMode,
     /// Number of prepared voices.
     pub voice_count: usize,
+    /// Gain applied to the summed voices before the global processors.
+    pub polyphony_headroom_gain: f32,
+}
+
+/// Compiled deterministic analog drift settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompiledAnalogDrift {
+    /// Peak pitch drift in cents.
+    pub pitch_cents: f32,
+    /// Peak filter drift in cents.
+    pub filter_cents: f32,
+    /// Drift node rate in hertz.
+    pub rate_hz: f32,
+    /// Deterministic drift seed.
+    pub seed: u64,
 }
 
 /// Compiled performance mode.
@@ -566,6 +584,7 @@ pub fn compile_instrument(
             description: definition.metadata.description.clone(),
         },
         performance,
+        analog_drift: definition.analog_drift.map(compile_analog_drift),
         layers,
         voice_processors,
         global_processors,
@@ -651,6 +670,7 @@ fn compile_performance(
             polyphony,
             voice_stealing,
             choke_groups,
+            headroom,
         } => CompiledPerformance {
             mode: CompiledPerformanceMode::Polyphonic {
                 voice_stealing: match voice_stealing {
@@ -661,6 +681,11 @@ fn compile_performance(
                 choke_groups: CompiledChokeGroups::new(choke_groups),
             },
             voice_count: usize::from(*polyphony),
+            polyphony_headroom_gain: match headroom {
+                PolyphonyHeadroomMode::Auto => 1.0 / f32::from(*polyphony).sqrt(),
+                PolyphonyHeadroomMode::None => 1.0,
+                PolyphonyHeadroomMode::FixedDb { db } => db_to_linear(*db),
+            },
         },
         crate::definition::PerformanceDefinition::Monophonic { legato, portamento } => {
             CompiledPerformance {
@@ -672,8 +697,18 @@ fn compile_performance(
                     }),
                 },
                 voice_count: 1,
+                polyphony_headroom_gain: 1.0,
             }
         }
+    }
+}
+
+fn compile_analog_drift(definition: AnalogDriftDefinition) -> CompiledAnalogDrift {
+    CompiledAnalogDrift {
+        pitch_cents: definition.pitch_cents,
+        filter_cents: definition.filter_cents,
+        rate_hz: definition.rate_hz,
+        seed: definition.seed,
     }
 }
 
@@ -843,14 +878,31 @@ fn compile_adsr(
     base_path: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledAdsr {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let floor_samples = (sample_rate * f64::from(DEFAULT_DECLICK_FLOOR_SECONDS))
+        .round()
+        .max(1.0) as usize;
+    let attack_samples = seconds_to_samples(
+        definition.attack_seconds,
+        sample_rate,
+        base_path,
+        "attack_seconds",
+        diagnostics,
+    );
+    let release_samples = seconds_to_samples(
+        definition.release_seconds,
+        sample_rate,
+        base_path,
+        "release_seconds",
+        diagnostics,
+    );
+    let curve_k = definition.decay_depth_db * std::f32::consts::LN_10 / 20.0;
     CompiledAdsr {
-        attack_samples: seconds_to_samples(
-            definition.attack_seconds,
-            sample_rate,
-            base_path,
-            "attack_seconds",
-            diagnostics,
-        ),
+        attack_samples: if definition.declick {
+            attack_samples.max(floor_samples)
+        } else {
+            attack_samples
+        },
         decay_samples: seconds_to_samples(
             definition.decay_seconds,
             sample_rate,
@@ -859,13 +911,16 @@ fn compile_adsr(
             diagnostics,
         ),
         sustain_level: definition.sustain_level,
-        release_samples: seconds_to_samples(
-            definition.release_seconds,
-            sample_rate,
-            base_path,
-            "release_seconds",
-            diagnostics,
-        ),
+        release_samples: if definition.declick {
+            release_samples.max(floor_samples)
+        } else {
+            release_samples
+        },
+        attack_curve: definition.attack_curve,
+        decay_curve: definition.decay_curve,
+        release_curve: definition.release_curve,
+        curve_k,
+        curve_norm_inv: 1.0 / (1.0 - (-curve_k).exp()),
     }
 }
 
@@ -1050,6 +1105,7 @@ pub(crate) mod tests {
                             unit: crate::definition::ModulationRateUnit::PerSecond,
                         },
                         phase: 0.0,
+                        phase_mode: crate::definition::LfoPhaseMode::Reset,
                     },
                 ),
                 crate::definition::ModulationSourceDefinition::Envelope(
@@ -1059,6 +1115,11 @@ pub(crate) mod tests {
                         decay_seconds: 0.1,
                         sustain_level: 0.5,
                         release_seconds: 0.1,
+                        attack_curve: crate::definition::AdsrCurve::Logarithmic,
+                        decay_curve: crate::definition::AdsrCurve::Exponential,
+                        release_curve: crate::definition::AdsrCurve::Exponential,
+                        decay_depth_db: 60.0,
+                        declick: true,
                     },
                 ),
                 crate::definition::ModulationSourceDefinition::Random(
@@ -1090,6 +1151,7 @@ pub(crate) mod tests {
                             value: 2.0,
                             unit: crate::definition::ModulationRateUnit::PerSecond,
                         },
+                        slew_seconds: 0.0,
                     },
                 ),
                 crate::definition::ModulationSourceDefinition::SampleHold(
@@ -1100,6 +1162,7 @@ pub(crate) mod tests {
                             value: 2.0,
                             unit: crate::definition::ModulationRateUnit::PerSecond,
                         },
+                        slew_seconds: 0.0,
                     },
                 ),
                 crate::definition::ModulationSourceDefinition::SmoothRandom(

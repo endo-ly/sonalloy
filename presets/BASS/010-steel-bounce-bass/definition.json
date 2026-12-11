@@ -44,7 +44,7 @@
           "waveform": {
             "type": "sine"
           },
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0
         }
       },
@@ -73,7 +73,7 @@
         "operator_modulation": {
           "mode": "phase",
           "algorithm": "three_modulators",
-          "phase_reset": true,
+          "phase_mode": "reset",
           "unison": null,
           "operators": [
             {

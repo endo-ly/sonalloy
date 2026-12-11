@@ -50,7 +50,7 @@
           "frame_length": 2048,
           "channel_mode": "mid",
           "position": 0.5,
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0
         }
       },

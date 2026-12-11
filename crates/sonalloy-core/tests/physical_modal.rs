@@ -28,6 +28,7 @@ fn physical_modal_definition() -> InstrumentDefinition {
         polyphony: 4,
         voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
+        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
     };
     definition.voice_processors.clear();
     definition.modulation = None;
@@ -38,6 +39,11 @@ fn physical_modal_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.05,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.layers[0].generator =
         GeneratorDefinition::PhysicalString(PhysicalStringDefinition {
@@ -666,6 +672,7 @@ fn physical_modal_generators_survive_the_existing_processor_chain() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn modulation_routes_reach_physical_modal_parameters() {
     let mut definition = physical_modal_definition();
     definition.modulation = Some(ModulationDefinition {
@@ -678,6 +685,7 @@ fn modulation_routes_reach_physical_modal_parameters() {
                     unit: sonalloy_core::ModulationRateUnit::PerSecond,
                 },
                 phase: 0.0,
+                phase_mode: sonalloy_core::LfoPhaseMode::Reset,
             }),
             ModulationSourceDefinition::Envelope(ModEnvelopeDefinition {
                 id: "physical_envelope".to_owned(),
@@ -685,6 +693,11 @@ fn modulation_routes_reach_physical_modal_parameters() {
                 decay_seconds: 0.2,
                 sustain_level: 0.5,
                 release_seconds: 0.2,
+                attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+                decay_curve: sonalloy_core::AdsrCurve::Exponential,
+                release_curve: sonalloy_core::AdsrCurve::Exponential,
+                decay_depth_db: 60.0,
+                declick: true,
             }),
         ],
         routes: vec![
@@ -777,6 +790,7 @@ fn modulation_trace_reports_final_values_for_physical_modal_targets() {
                 unit: sonalloy_core::ModulationRateUnit::PerSecond,
             },
             phase: 0.0,
+            phase_mode: sonalloy_core::LfoPhaseMode::Reset,
         })],
         routes: vec![
             ModulationRouteDefinition {
@@ -869,6 +883,7 @@ fn polyphony_stealing_and_note_off_trigger_keep_physical_layers_finite() {
         polyphony: 2,
         voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
+        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
     };
     definition.layers[1].trigger.event = sonalloy_core::LayerTriggerEvent::NoteOff;
     let instrument = compile(&definition, 48_000.0, 257);

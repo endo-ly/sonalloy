@@ -53,7 +53,7 @@
           "frame_length": 2048,
           "channel_mode": "mid",
           "position": 0.25,
-          "phase_reset": false,
+          "phase_mode": "free_run",
           "phase": 0.0,
           "unison": {
             "voices": 3,
@@ -101,7 +101,7 @@
           "frame_length": 2048,
           "channel_mode": "mid",
           "position": 0.35,
-          "phase_reset": false,
+          "phase_mode": "free_run",
           "phase": 0.0,
           "unison": {
             "voices": 3,
@@ -145,7 +145,7 @@
           "waveform": {
             "type": "sine"
           },
-          "phase_reset": false,
+          "phase_mode": "free_run",
           "phase": 0.0
         }
       },

@@ -16,6 +16,11 @@ fn base_definition() -> InstrumentDefinition {
     let mut definition: InstrumentDefinition =
         serde_json::from_str(&std::fs::read_to_string(path).expect("reference Definition exists"))
             .expect("reference Definition parses");
+    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+        &mut definition.performance
+    {
+        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+    }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].pan = 0.0;
     definition.layers[0].envelope.attack_seconds = 0.0;
@@ -53,7 +58,7 @@ fn profile(id: &str, first_frequency: f32) -> FormantProfileDefinition {
 fn formant_definition(profiles: Vec<FormantProfileDefinition>) -> InstrumentDefinition {
     let mut definition = base_definition();
     definition.layers[0].generator = GeneratorDefinition::Formant(FormantDefinition {
-        phase_reset: true,
+        phase_mode: sonalloy_core::PhaseMode::Reset,
         partial_count: 8,
         vowel_position: 0.0,
         formant_shift_cents: 0.0,
@@ -192,11 +197,28 @@ fn frequency_energy(samples: &[f32], sample_rate: f32, frequency: f32) -> f32 {
     real * real + imaginary * imaginary
 }
 
-fn positive_zero_crossings(samples: &[f32]) -> usize {
-    samples
-        .windows(2)
-        .filter(|window| window[0] <= 0.0 && window[1] > 0.0)
-        .count()
+fn fundamental_frequency(samples: &[f32], sample_rate: f64) -> f32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let min_lag = (sample_rate / 2_000.0) as usize;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let max_lag = ((sample_rate / 50.0) as usize).min(samples.len() / 2);
+    let mut best_lag = min_lag;
+    let mut best_correlation = f64::MIN;
+    for lag in min_lag..=max_lag {
+        let correlation = samples[..samples.len() - lag]
+            .iter()
+            .zip(&samples[lag..])
+            .map(|(left, right)| f64::from(*left) * f64::from(*right))
+            .sum::<f64>();
+        if correlation > best_correlation {
+            best_correlation = correlation;
+            best_lag = lag;
+        }
+    }
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    {
+        sample_rate as f32 / best_lag as f32
+    }
 }
 
 fn process_runtime(
@@ -441,8 +463,7 @@ fn formant_renders_harmonic_pitch_and_profile_morph() {
     );
     assert_finite_and_audible(&static_audio);
     let analysis = &static_audio.channels[0][4_096..12_288];
-    #[allow(clippy::cast_precision_loss)]
-    let frequency = positive_zero_crossings(analysis) as f32 * 48_000.0 / analysis.len() as f32;
+    let frequency = fundamental_frequency(analysis, 48_000.0);
     assert!(
         (frequency - 261.625_58).abs() < 5.0,
         "estimated frequency: {frequency}"
@@ -535,6 +556,7 @@ fn formant_reset_voice_stealing_and_block_sizes_are_deterministic() {
         polyphony: 1,
         voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
+        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
     };
     let compiled = compile(&definition, 48_000.0, 1_024);
     let spec = ProcessSpec::new(48_000.0, 1_024, 0, 2).expect("valid spec");

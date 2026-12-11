@@ -17,6 +17,22 @@ fn fixture_directory() -> TempDir {
     tempfile::tempdir().expect("fixture directory creates")
 }
 
+/// Slow square wave keeps fixture audio free of DC while preserving its level.
+fn square(index: usize, amplitude: f32) -> (f32, f32) {
+    let value = if (index / 16) % 2 == 0 {
+        amplitude
+    } else {
+        -amplitude
+    };
+    (value, value)
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let count = samples.len() as f32;
+    (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
+}
+
 fn write_wav(path: &Path, stereo: bool, frames: usize, values: impl Fn(usize) -> (f32, f32)) {
     write_wav_at_sample_rate(path, 48_000, stereo, frames, values);
 }
@@ -69,12 +85,22 @@ fn base_definition(
         &std::fs::read_to_string(reference).expect("reference Definition exists"),
     )
     .expect("reference Definition parses");
+    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+        &mut definition.performance
+    {
+        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+    }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
         attack_seconds: 0.0,
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.layers[0].generator = GeneratorDefinition::WaveSequence(WaveSequenceDefinition {
         root_note: 60,
@@ -183,9 +209,9 @@ fn wave_sequence_compiles_steps_and_preserves_silent_step_timing() {
     let first = directory.path().join("first.wav");
     let silent = directory.path().join("silent.wav");
     let third = directory.path().join("third.wav");
-    write_wav(&first, false, 4_800, |_| (0.2, 0.2));
-    write_wav(&silent, false, 4_800, |_| (0.0, 0.0));
-    write_wav(&third, false, 4_800, |_| (0.6, 0.6));
+    write_wav(&first, false, 4_800, |index| square(index, 0.2));
+    write_wav(&silent, false, 4_800, |index| square(index, 0.0));
+    write_wav(&third, false, 4_800, |index| square(index, 0.6));
     let definition = base_definition(
         vec![
             step(
@@ -236,14 +262,14 @@ fn wave_sequence_compiles_steps_and_preserves_silent_step_timing() {
     );
 
     let audio = render(&definition, directory.path(), 257, 2_000);
-    assert_relative_eq!(audio.channels[0][240], 0.13, epsilon = 0.02);
+    assert_relative_eq!(rms(&audio.channels[0][190..240]), 0.13, epsilon = 0.02);
     assert!(
         audio.channels[0][512..1_432]
             .iter()
-            .all(|sample| sample.abs() < 2.0e-5)
+            .all(|sample| sample.abs() < 1.0e-3)
     );
-    assert_relative_eq!(audio.channels[0][479], 0.13, epsilon = 0.02);
-    assert_relative_eq!(audio.channels[0][1_448], 0.39, epsilon = 0.02);
+    assert_relative_eq!(rms(&audio.channels[0][429..479]), 0.13, epsilon = 0.02);
+    assert_relative_eq!(rms(&audio.channels[0][1_448..1_498]), 0.39, epsilon = 0.02);
 }
 
 #[test]
@@ -252,9 +278,9 @@ fn wave_sequence_direction_and_ping_pong_are_audible_and_finite() {
     let first = directory.path().join("first.wav");
     let second = directory.path().join("second.wav");
     let third = directory.path().join("third.wav");
-    write_wav(&first, false, 4_800, |_| (0.2, 0.2));
-    write_wav(&second, false, 4_800, |_| (0.4, 0.4));
-    write_wav(&third, false, 4_800, |_| (0.6, 0.6));
+    write_wav(&first, false, 4_800, |index| square(index, 0.2));
+    write_wav(&second, false, 4_800, |index| square(index, 0.4));
+    write_wav(&third, false, 4_800, |index| square(index, 0.6));
     let names = [
         first.file_name().unwrap().to_string_lossy().into_owned(),
         second.file_name().unwrap().to_string_lossy().into_owned(),
@@ -300,17 +326,25 @@ fn wave_sequence_direction_and_ping_pong_are_audible_and_finite() {
             .iter()
             .any(|sample| sample.abs() > 1.0e-3)
     );
-    assert_relative_eq!(ping_pong.channels[0][300], 0.13, epsilon = 0.02);
-    assert_relative_eq!(ping_pong.channels[0][700], 0.26, epsilon = 0.02);
-    assert_relative_eq!(ping_pong.channels[0][1_100], 0.39, epsilon = 0.02);
-    assert_relative_eq!(ping_pong.channels[0][1_500], 0.26, epsilon = 0.02);
+    assert_relative_eq!(rms(&ping_pong.channels[0][250..300]), 0.13, epsilon = 0.02);
+    assert_relative_eq!(rms(&ping_pong.channels[0][650..700]), 0.26, epsilon = 0.02);
+    assert_relative_eq!(
+        rms(&ping_pong.channels[0][1_050..1_100]),
+        0.39,
+        epsilon = 0.02
+    );
+    assert_relative_eq!(
+        rms(&ping_pong.channels[0][1_450..1_500]),
+        0.26,
+        epsilon = 0.02
+    );
 }
 
 #[test]
 fn wave_sequence_one_shot_keeps_silence_until_step_end() {
     let directory = fixture_directory();
     let short = directory.path().join("short.wav");
-    write_wav(&short, false, 96, |_| (0.4, 0.4));
+    write_wav(&short, false, 96, |index| square(index, 0.4));
     let mut one_shot = step(
         "one_shot",
         short.file_name().unwrap().to_string_lossy().into_owned(),
@@ -327,7 +361,7 @@ fn wave_sequence_one_shot_keeps_silence_until_step_end() {
     assert!(
         audio.channels[0][200..480]
             .iter()
-            .all(|sample| sample.abs() < 1.0e-5)
+            .all(|sample| sample.abs() < 1.0e-3)
     );
 }
 
@@ -336,7 +370,7 @@ fn wave_sequence_crossfade_mixes_stereo_and_is_block_size_independent() {
     let directory = fixture_directory();
     let mono = directory.path().join("mono.wav");
     let stereo = directory.path().join("stereo.wav");
-    write_wav(&mono, false, 4_800, |_| (0.25, 0.25));
+    write_wav(&mono, false, 4_800, |index| square(index, 0.25));
     write_wav(&stereo, true, 4_800, |_| (0.5, -0.5));
     let definition = base_definition(
         vec![
@@ -437,12 +471,16 @@ fn wave_sequence_preserves_time_units_across_sample_rates() {
     ] {
         let fixture_frames =
             usize::try_from(source_sample_rate / 10).expect("fixture frame count fits usize");
-        write_wav_at_sample_rate(&first, source_sample_rate, false, fixture_frames, |_| {
-            (0.2, 0.2)
+        write_wav_at_sample_rate(&first, source_sample_rate, false, fixture_frames, |index| {
+            square(index, 0.2)
         });
-        write_wav_at_sample_rate(&second, source_sample_rate, false, fixture_frames, |_| {
-            (0.6, 0.6)
-        });
+        write_wav_at_sample_rate(
+            &second,
+            source_sample_rate,
+            false,
+            fixture_frames,
+            |index| square(index, 0.6),
+        );
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let first_step_frames = (sample_rate * 0.01).round() as usize;
         let audio = render_at_sample_rate(
@@ -461,12 +499,12 @@ fn wave_sequence_preserves_time_units_across_sample_rates() {
                 .all(|sample| sample.is_finite())
         );
         assert_relative_eq!(
-            audio.channels[0][first_step_frames - 1],
+            rms(&audio.channels[0][first_step_frames - 50..first_step_frames]),
             0.13,
             epsilon = 0.02
         );
         assert_relative_eq!(
-            audio.channels[0][first_step_frames + 8],
+            rms(&audio.channels[0][first_step_frames..first_step_frames + 50]),
             0.39,
             epsilon = 0.02
         );
@@ -510,8 +548,8 @@ fn wave_sequence_beats_follow_tempo_changes_without_restarting_the_step() {
     let directory = fixture_directory();
     let first = directory.path().join("first.wav");
     let second = directory.path().join("second.wav");
-    write_wav(&first, false, 4_800, |_| (0.2, 0.2));
-    write_wav(&second, false, 4_800, |_| (0.6, 0.6));
+    write_wav(&first, false, 4_800, |index| square(index, 0.2));
+    write_wav(&second, false, 4_800, |index| square(index, 0.6));
     let definition = base_definition(
         vec![
             step(
@@ -570,8 +608,16 @@ fn wave_sequence_beats_follow_tempo_changes_without_restarting_the_step() {
         &musical_time_map,
     )
     .expect("tempo-aware sequence render");
-    assert_relative_eq!(audio.channels[0][35_000], 0.13, epsilon = 0.02);
-    assert_relative_eq!(audio.channels[0][37_000], 0.39, epsilon = 0.02);
+    assert_relative_eq!(
+        rms(&audio.channels[0][34_950..35_000]),
+        0.13,
+        epsilon = 0.02
+    );
+    assert_relative_eq!(
+        rms(&audio.channels[0][37_000..37_050]),
+        0.39,
+        epsilon = 0.02
+    );
 }
 
 #[test]
@@ -649,8 +695,8 @@ fn wave_sequence_reverse_starts_at_the_last_step() {
     let directory = fixture_directory();
     let first = directory.path().join("first.wav");
     let second = directory.path().join("second.wav");
-    write_wav(&first, false, 4_800, |_| (0.2, 0.2));
-    write_wav(&second, false, 4_800, |_| (0.6, 0.6));
+    write_wav(&first, false, 4_800, |index| square(index, 0.2));
+    write_wav(&second, false, 4_800, |index| square(index, 0.6));
     let definition = base_definition(
         vec![
             step(
@@ -677,8 +723,8 @@ fn wave_sequence_reverse_starts_at_the_last_step() {
         0.0,
     );
     let audio = render(&definition, directory.path(), 257, 600);
-    assert_relative_eq!(audio.channels[0][300], 0.39, epsilon = 0.02);
-    assert_relative_eq!(audio.channels[0][550], 0.13, epsilon = 0.02);
+    assert_relative_eq!(rms(&audio.channels[0][250..300]), 0.39, epsilon = 0.02);
+    assert_relative_eq!(rms(&audio.channels[0][550..600]), 0.13, epsilon = 0.02);
 }
 
 #[test]

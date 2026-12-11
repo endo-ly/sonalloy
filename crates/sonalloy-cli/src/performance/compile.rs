@@ -294,7 +294,7 @@ pub(crate) fn compile_on_timeline(
                 tick,
                 duration_ticks,
                 parameter,
-                from_value,
+                from_value: _,
                 to_value,
             } => {
                 let path = format!("events[{source_index}]");
@@ -324,7 +324,6 @@ pub(crate) fn compile_on_timeline(
                     let kind = resolve_parameter_ramp(
                         instrument,
                         parameter,
-                        *from_value,
                         *to_value,
                         duration_frames,
                         &path,
@@ -419,7 +418,6 @@ fn push_control_event(
 pub(crate) fn resolve_parameter_ramp(
     instrument: &CompiledInstrument,
     parameter: &str,
-    from_value: f32,
     to_value: f32,
     duration_frames: usize,
     path: &str,
@@ -443,7 +441,6 @@ pub(crate) fn resolve_parameter_ramp(
     Ok(ProcessEventKind::ParameterRamp {
         catalog_revision: instrument.parameter_catalog_revision(),
         parameter: handle,
-        from_normalized: normalize(from_value, "from_value")?,
         to_normalized: normalize(to_value, "to_value")?,
         duration_frames,
     })
@@ -577,7 +574,6 @@ mod tests {
         assert_eq!(event.absolute_frame, 12_000);
         let ProcessEventKind::ParameterRamp {
             duration_frames,
-            from_normalized,
             to_normalized,
             parameter,
             ..
@@ -589,9 +585,6 @@ mod tests {
         let descriptor = instrument
             .parameter_descriptor(parameter)
             .expect("descriptor");
-        assert!(
-            (from_normalized - descriptor.normalize(-24.0).expect("from")).abs() < f32::EPSILON
-        );
         assert!((to_normalized - descriptor.normalize(0.0).expect("to")).abs() < f32::EPSILON);
 
         pattern.tempo_changes[0].bpm = 1.0e6;

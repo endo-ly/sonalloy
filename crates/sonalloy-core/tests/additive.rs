@@ -15,6 +15,11 @@ fn base_definition() -> InstrumentDefinition {
     let mut definition: InstrumentDefinition =
         serde_json::from_str(&std::fs::read_to_string(path).expect("reference Definition exists"))
             .expect("reference Definition parses");
+    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+        &mut definition.performance
+    {
+        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+    }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].pan = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
@@ -22,6 +27,11 @@ fn base_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.02,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.layers[0].processors.clear();
     definition.voice_processors.clear();
@@ -51,7 +61,7 @@ fn partial(
 fn additive_definition(partials: Vec<AdditivePartialDefinition>) -> InstrumentDefinition {
     let mut definition = base_definition();
     definition.layers[0].generator = GeneratorDefinition::Additive(AdditiveDefinition {
-        phase_reset: true,
+        phase_mode: sonalloy_core::PhaseMode::Reset,
         morph: 0.0,
         spectrum_tilt_db_per_octave: 0.0,
         inharmonicity: 0.0,
@@ -328,7 +338,7 @@ fn additive_validation_rejects_invalid_partial_contracts() {
     ));
 
     empty.layers[0].generator = GeneratorDefinition::Additive(AdditiveDefinition {
-        phase_reset: true,
+        phase_mode: sonalloy_core::PhaseMode::Reset,
         morph: 0.0,
         spectrum_tilt_db_per_octave: 0.0,
         inharmonicity: 0.0,
@@ -354,6 +364,11 @@ fn additive_validation_rejects_invalid_partial_contracts() {
             decay_seconds: 0.0,
             sustain_level: 1.0,
             release_seconds: 0.0,
+            attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+            decay_curve: sonalloy_core::AdsrCurve::Exponential,
+            release_curve: sonalloy_core::AdsrCurve::Exponential,
+            decay_depth_db: 60.0,
+            declick: true,
         }),
     )]);
     let GeneratorDefinition::Additive(additive) = &mut invalid.layers[0].generator else {
@@ -594,6 +609,11 @@ fn additive_partial_envelopes_note_off_reset_and_voice_stealing_are_deterministi
         decay_seconds: 0.01,
         sustain_level: 0.0,
         release_seconds: 0.01,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     let definition = additive_definition(vec![partial(
         "transient",
@@ -649,6 +669,7 @@ fn additive_partial_envelopes_note_off_reset_and_voice_stealing_are_deterministi
         polyphony: 1,
         voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
+        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
     };
     let stealing = compile(&stealing_definition, 48_000.0, 257);
     let mut stealing_runtime = stealing.instantiate();

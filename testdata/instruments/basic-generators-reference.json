@@ -35,7 +35,7 @@
           "waveform": {
             "type": "square"
           },
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0.0
         }
       },
@@ -65,7 +65,7 @@
           "waveform": {
             "type": "triangle"
           },
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0.0
         }
       },
@@ -96,7 +96,7 @@
             "type": "pulse",
             "pulse_width": 0.25
           },
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0.0
         }
       },

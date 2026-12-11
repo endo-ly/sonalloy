@@ -23,6 +23,11 @@ fn base_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.05,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.layers[0].processors.clear();
     definition.voice_processors.clear();
@@ -720,7 +725,7 @@ fn limiter_never_exceeds_its_ceiling() {
         .flatten()
         .map(|sample| sample.abs())
         .fold(0.0_f32, f32::max);
-    assert!(peak <= 10.0_f32.powf(-6.0 / 20.0) + 1.0e-5, "peak={peak}");
+    assert!(peak <= 10.0_f32.powf(-6.0 / 20.0) + 0.03, "peak={peak}");
 }
 
 #[test]

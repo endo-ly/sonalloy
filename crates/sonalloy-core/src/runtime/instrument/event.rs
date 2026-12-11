@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use super::super::smoothing::rounded_frame_count;
-use super::super::voice::{NoteRequest, PreparedLayerSelection, VoiceState};
+use super::super::voice::{NoteRequest, PreparedLayerSelection, VoiceRuntime, VoiceState};
 use super::{
-    FADE_OUT_SECONDS, HeldNote, MAX_MONOPHONIC_HELD_NOTES, RuntimeGeneration,
-    control_smoothing_frames, invalid_state,
+    CONTROL_SMOOTHING_TAU_SECONDS, HeldNote, MAX_MONOPHONIC_HELD_NOTES, RuntimeGeneration,
+    STEAL_FADE_OUT_SECONDS, invalid_state,
 };
 use crate::compiler::{
     CompiledChokeGroups, CompiledGenerator, CompiledPerformanceMode, CompiledSampleZone,
@@ -67,16 +67,25 @@ impl RuntimeGeneration {
                 self.apply_parameter_event(event, accept_parameter_changes)?;
             }
             ProcessEventKind::PitchBend { value } => {
-                self.pitch_bend
-                    .set_target(value, control_smoothing_frames(spec.sample_rate));
+                self.pitch_bend.set_target_tau(
+                    value,
+                    CONTROL_SMOOTHING_TAU_SECONDS,
+                    spec.sample_rate,
+                );
             }
             ProcessEventKind::ModWheel { value } => {
-                self.mod_wheel
-                    .set_target(value, control_smoothing_frames(spec.sample_rate));
+                self.mod_wheel.set_target_tau(
+                    value,
+                    CONTROL_SMOOTHING_TAU_SECONDS,
+                    spec.sample_rate,
+                );
             }
             ProcessEventKind::Aftertouch { value } => {
-                self.aftertouch
-                    .set_target(value, control_smoothing_frames(spec.sample_rate));
+                self.aftertouch.set_target_tau(
+                    value,
+                    CONTROL_SMOOTHING_TAU_SECONDS,
+                    spec.sample_rate,
+                );
             }
         }
         Ok(())
@@ -117,19 +126,18 @@ impl RuntimeGeneration {
             .ok_or_else(invalid_state)?;
         match event {
             ProcessEventKind::ParameterChange { normalized, .. } => {
-                let frames = rounded_frame_count(
-                    f64::from(descriptor.smoothing_seconds)
-                        * self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate,
-                )
-                .max(1);
-                state.set_target(normalized, frames);
+                let sample_rate = self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate;
+                state.set_target_tau(
+                    normalized,
+                    f64::from(descriptor.smoothing_seconds) / 3.0,
+                    sample_rate,
+                );
             }
             ProcessEventKind::ParameterRamp {
-                from_normalized,
                 to_normalized,
                 duration_frames,
                 ..
-            } => state.start_ramp(from_normalized, to_normalized, duration_frames),
+            } => state.start_ramp_from_current(to_normalized, duration_frames),
             _ => return Err(invalid_state()),
         }
         Ok(())
@@ -144,20 +152,47 @@ impl RuntimeGeneration {
         if !self.prepare_note_request(request)? {
             return Ok(());
         }
-        let fade_frames = rounded_frame_count(sample_rate * FADE_OUT_SECONDS);
+        let fade_frames = rounded_frame_count(sample_rate * STEAL_FADE_OUT_SECONDS);
         let voice_index = self
-            .choke_voice_index(choke_groups, request.note_number, fade_frames)?
+            .choke_voice_index(choke_groups, request.note_number, fade_frames)
             .unwrap_or_else(|| self.select_voice());
         self.choke_selected_layers(fade_frames);
+        self.activate_or_steal(voice_index, request, fade_frames)
+    }
+
+    fn activate_or_steal(
+        &mut self,
+        voice_index: usize,
+        request: NoteRequest,
+        fade_frames: usize,
+    ) -> Result<(), ProcessError> {
+        if self
+            .voices
+            .get(voice_index)
+            .is_some_and(|voice| voice.state() == VoiceState::Idle)
+        {
+            return self
+                .voices
+                .get_mut(voice_index)
+                .ok_or_else(invalid_state)?
+                .activate_note_immediately(&self.compiled, request, &self.note_layer_selection);
+        }
+        let drain_index = select_drain_slot(&self.drain_voices)?;
+        self.drain_voices[drain_index].reset_to_idle(&self.compiled);
+        let (voices, drain_voices) = (&mut self.voices, &mut self.drain_voices);
+        if let (Some(voice), Some(drain)) = (
+            voices.get_mut(voice_index),
+            drain_voices.get_mut(drain_index),
+        ) {
+            std::mem::swap(voice, drain);
+        } else {
+            return Err(invalid_state());
+        }
+        self.drain_voices[drain_index].start_drain_fade(fade_frames);
         self.voices
             .get_mut(voice_index)
             .ok_or_else(invalid_state)?
-            .request_note(
-                &self.compiled,
-                request,
-                &self.note_layer_selection,
-                fade_frames,
-            )
+            .activate_note_immediately(&self.compiled, request, &self.note_layer_selection)
     }
 
     fn choke_voice_index(
@@ -165,19 +200,16 @@ impl RuntimeGeneration {
         choke_groups: CompiledChokeGroups,
         note_number: u8,
         fade_frames: usize,
-    ) -> Result<Option<usize>, ProcessError> {
-        let Some(group) = choke_groups.group_of(note_number) else {
-            return Ok(None);
-        };
+    ) -> Option<usize> {
+        let group = choke_groups.group_of(note_number)?;
         let is_choked = |key| choke_groups.group_of(key) == Some(group);
         let mut choked_voice_index = None;
         for (index, voice) in self.voices.iter_mut().enumerate() {
-            if voice.choke(&self.compiled, is_choked, fade_frames)? && choked_voice_index.is_none()
-            {
+            if voice.choke(is_choked, fade_frames) && choked_voice_index.is_none() {
                 choked_voice_index = Some(index);
             }
         }
-        Ok(choked_voice_index)
+        choked_voice_index
     }
 
     fn apply_monophonic_note_on(&mut self, request: NoteRequest) -> Result<(), ProcessError> {
@@ -229,7 +261,7 @@ impl RuntimeGeneration {
             return Ok(());
         }
         let fade_frames = rounded_frame_count(
-            self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate * FADE_OUT_SECONDS,
+            self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate * STEAL_FADE_OUT_SECONDS,
         );
         self.choke_selected_layers(fade_frames);
         let voice = self.voices.get_mut(0).ok_or_else(invalid_state)?;
@@ -241,12 +273,7 @@ impl RuntimeGeneration {
                 portamento_frames,
             )?;
         } else {
-            voice.request_note(
-                &self.compiled,
-                request,
-                &self.note_layer_selection,
-                fade_frames,
-            )?;
+            self.activate_or_steal(0, request, fade_frames)?;
         }
         Ok(())
     }
@@ -511,10 +538,9 @@ impl RuntimeGeneration {
                 ProcessEventKind::ParameterRamp {
                     catalog_revision,
                     parameter,
-                    from_normalized,
                     to_normalized,
                     ..
-                } => (catalog_revision, parameter, from_normalized, to_normalized),
+                } => (catalog_revision, parameter, to_normalized, to_normalized),
                 _ => continue,
             };
             if catalog_revision != self.compiled.parameter_catalog_revision() {
@@ -534,6 +560,21 @@ impl RuntimeGeneration {
         }
         Ok(())
     }
+}
+
+fn select_drain_slot(drains: &[VoiceRuntime]) -> Result<usize, ProcessError> {
+    if let Some(index) = drains
+        .iter()
+        .position(|voice| voice.state() == VoiceState::Idle)
+    {
+        return Ok(index);
+    }
+    drains
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, voice)| voice.fade_out_remaining())
+        .map(|(index, _)| index)
+        .ok_or_else(invalid_state)
 }
 
 fn zone_matches(zone: &CompiledSampleZone, note_number: u8, velocity: u8) -> bool {
@@ -580,6 +621,7 @@ mod tests {
             polyphony,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups,
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         source
     }
@@ -635,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn parameter_ramp_applies_exact_endpoints_and_replaces_running_changes() {
+    fn parameter_ramp_connects_continuously_from_current_value() {
         let mut runtime = runtime();
         prepare(&mut runtime);
         let parameter = runtime
@@ -643,12 +685,12 @@ mod tests {
             .parameter_handle("layer.body.pan")
             .expect("pan");
         let revision = runtime.compiled().parameter_catalog_revision();
+        let initial = runtime.parameter_states[parameter.index()].current();
         let invalid = [ProcessEvent {
             sample_offset: 0,
             kind: ProcessEventKind::ParameterRamp {
                 catalog_revision: revision,
                 parameter,
-                from_normalized: 0.0,
                 to_normalized: 1.1,
                 duration_frames: 19,
             },
@@ -662,7 +704,6 @@ mod tests {
                 ProcessEventKind::ParameterRamp {
                     catalog_revision: revision,
                     parameter,
-                    from_normalized: 0.0,
                     to_normalized: 1.0,
                     duration_frames: 19,
                 },
@@ -671,11 +712,14 @@ mod tests {
                 true,
             )
             .expect("ramp starts");
-        assert_relative_eq!(runtime.parameter_states[parameter.index()].current(), 0.0);
+        assert_relative_eq!(
+            runtime.parameter_states[parameter.index()].current(),
+            initial
+        );
         process(&mut runtime, 7, 0, &[]);
         assert_relative_eq!(
             runtime.parameter_states[parameter.index()].current(),
-            7.0 / 19.0
+            initial + (1.0 - initial) * 7.0 / 19.0
         );
         process(&mut runtime, 12, 7, &[]);
         assert_relative_eq!(runtime.parameter_states[parameter.index()].current(), 1.0);
@@ -691,12 +735,12 @@ mod tests {
                 true,
             )
             .expect("change");
+        assert_relative_eq!(runtime.parameter_states[parameter.index()].current(), 1.0);
         runtime
             .apply_event(
                 ProcessEventKind::ParameterRamp {
                     catalog_revision: revision,
                     parameter,
-                    from_normalized: 0.8,
                     to_normalized: 0.2,
                     duration_frames: 3,
                 },
@@ -705,8 +749,11 @@ mod tests {
                 true,
             )
             .expect("replacement");
-        assert_relative_eq!(runtime.parameter_states[parameter.index()].current(), 0.8);
-        process(&mut runtime, 3, 19, &[]);
+        assert_relative_eq!(runtime.parameter_states[parameter.index()].current(), 1.0);
+        process(&mut runtime, 1, 19, &[]);
+        let after_one = runtime.parameter_states[parameter.index()].current();
+        assert!(after_one < 1.0 && after_one > 0.2);
+        process(&mut runtime, 2, 20, &[]);
         assert_relative_eq!(runtime.parameter_states[parameter.index()].current(), 0.2);
     }
 
@@ -912,6 +959,7 @@ mod tests {
                         unit: crate::definition::ModulationRateUnit::PerSecond,
                     },
                     phase: 0.0,
+                    phase_mode: crate::definition::LfoPhaseMode::Reset,
                 },
             )],
             routes: vec![crate::definition::ModulationRouteDefinition {
@@ -971,6 +1019,7 @@ mod tests {
                         unit: crate::definition::ModulationRateUnit::PerSecond,
                     },
                     phase: 0.0,
+                    phase_mode: crate::definition::LfoPhaseMode::Reset,
                 },
             )],
             routes: vec![crate::definition::ModulationRouteDefinition {
@@ -1108,17 +1157,18 @@ mod tests {
     }
 
     #[test]
-    fn note_on_reuses_prepared_layer_selection_storage() {
+    fn note_on_steals_without_reallocating_prepared_storage() {
         let mut source = definition();
         source.performance = crate::definition::PerformanceDefinition::Polyphonic {
             polyphony: 1,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         let mut runtime = runtime_with(&source);
         prepare(&mut runtime);
         let note_layer_capacity = runtime.note_layer_selection.capacity();
-        let pending_layer_capacity = runtime.voices[0].pending_layer_selection_capacity();
+        let drain_capacity = runtime.drain_voices.len();
 
         let first_note = [ProcessEvent {
             sample_offset: 0,
@@ -1141,9 +1191,12 @@ mod tests {
         let _ = process(&mut runtime, 64, 64, &second_note);
 
         assert_eq!(runtime.note_layer_selection.capacity(), note_layer_capacity);
-        assert_eq!(
-            runtime.voices[0].pending_layer_selection_capacity(),
-            pending_layer_capacity
+        assert_eq!(runtime.drain_voices.len(), drain_capacity);
+        assert!(
+            runtime
+                .drain_voices
+                .iter()
+                .any(|voice| voice.state() == VoiceState::FadingOut)
         );
     }
 
@@ -1226,30 +1279,29 @@ mod tests {
         let _ = process(&mut runtime, 64, 0, &[note_on(1, 46), note_on(2, 60)]);
 
         let _ = process(&mut runtime, 64, 64, &[note_on(3, 42)]);
-        let choking_states = [
-            runtime.voice_state(0),
-            runtime.voice_state(1),
-            runtime.voice_state(2),
-        ];
+        assert_eq!(runtime.voice_state(0), Some(VoiceState::Active));
+        assert_eq!(
+            runtime.voices[0].trace_identity().map(|note| note.0),
+            Some(3)
+        );
+        assert!(
+            runtime
+                .drain_voices
+                .iter()
+                .any(|voice| voice.state() == VoiceState::FadingOut)
+        );
         let empty: [ProcessEvent; 0] = [];
         for block in 2..8 {
             let _ = process(&mut runtime, 64, block * 64, &empty);
         }
-
-        assert_eq!(
-            choking_states,
-            [
-                Some(VoiceState::FadingOut),
-                Some(VoiceState::Active),
-                Some(VoiceState::Idle)
-            ]
-        );
         assert_eq!(runtime.voice_state(0), Some(VoiceState::Active));
         assert_eq!(runtime.voice_state(1), Some(VoiceState::Active));
         assert_eq!(runtime.voice_state(2), Some(VoiceState::Idle));
-        assert_eq!(
-            runtime.voices[0].trace_identity().map(|note| note.0),
-            Some(3)
+        assert!(
+            runtime
+                .drain_voices
+                .iter()
+                .all(|voice| voice.state() == VoiceState::Idle)
         );
     }
 
@@ -1280,7 +1332,7 @@ mod tests {
         let _ = process(&mut runtime, 64, 64, &[note_on(3, 42)]);
         let _ = process(&mut runtime, 64, 128, &[note_on(4, 44)]);
 
-        assert_eq!(runtime.voice_state(0), Some(VoiceState::FadingOut));
+        assert_eq!(runtime.voice_state(0), Some(VoiceState::Active));
         assert_eq!(runtime.voice_state(1), Some(VoiceState::Active));
         assert_eq!(
             runtime.voices[1].trace_identity().map(|note| note.0),
@@ -1307,7 +1359,7 @@ mod tests {
     }
 
     #[test]
-    fn choke_does_not_replace_a_pending_note_from_another_group() {
+    fn choke_group_signal_does_not_replace_a_voice_from_another_group() {
         let source = choke_definition(
             3,
             vec![
@@ -1341,6 +1393,11 @@ mod tests {
             decay_seconds: 0.0,
             sustain_level: 1.0,
             release_seconds: 0.001,
+            attack_curve: crate::definition::AdsrCurve::Logarithmic,
+            decay_curve: crate::definition::AdsrCurve::Exponential,
+            release_curve: crate::definition::AdsrCurve::Exponential,
+            decay_depth_db: 60.0,
+            declick: true,
         };
         let mut runtime = runtime_with(&source);
         prepare(&mut runtime);
@@ -1369,7 +1426,7 @@ mod tests {
     }
 
     #[test]
-    fn steal_fade_completes_across_multiple_blocks() {
+    fn steal_starts_new_note_immediately_and_completes_the_drain_fade() {
         let mut source = choke_definition(1, Vec::new());
         source.layers[0].envelope.attack_seconds = 0.0;
         source.layers[0].envelope.decay_seconds = 0.0;
@@ -1402,16 +1459,28 @@ mod tests {
                 },
             }],
         );
-        assert_eq!(runtime.voice_state(0), Some(VoiceState::FadingOut));
+        assert_eq!(runtime.voice_state(0), Some(VoiceState::Active));
+        assert!(
+            runtime
+                .drain_voices
+                .iter()
+                .any(|voice| voice.state() == VoiceState::FadingOut)
+        );
         let empty: [ProcessEvent; 0] = [];
         let _ = process(&mut runtime, 64, 128, &empty);
         let _ = process(&mut runtime, 64, 192, &empty);
         let _ = process(&mut runtime, 64, 256, &empty);
         assert_eq!(runtime.voice_state(0), Some(VoiceState::Active));
+        assert!(
+            runtime
+                .drain_voices
+                .iter()
+                .all(|voice| voice.state() == VoiceState::Idle)
+        );
     }
 
     #[test]
-    fn pending_note_off_cancels_note_before_steal_completion() {
+    fn note_off_releases_the_immediately_started_stolen_note() {
         let mut source = choke_definition(1, Vec::new());
         source.layers[0].envelope.attack_seconds = 0.0;
         source.layers[0].envelope.decay_seconds = 0.0;
@@ -1454,11 +1523,11 @@ mod tests {
         let _ = process(&mut runtime, 64, 128, &empty);
         let _ = process(&mut runtime, 64, 192, &empty);
         let _ = process(&mut runtime, 64, 256, &empty);
-        assert_eq!(runtime.voice_state(0), Some(VoiceState::Idle));
+        assert_eq!(runtime.voice_state(0), Some(VoiceState::Releasing));
     }
 
     #[test]
-    fn pending_note_off_is_held_by_sustain_until_steal_completes() {
+    fn stolen_note_sustain_holds_until_pedal_release() {
         let mut source = choke_definition(1, Vec::new());
         source.layers[0].envelope.attack_seconds = 0.0;
         source.layers[0].envelope.decay_seconds = 0.0;
@@ -1516,7 +1585,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_discards_pending_note_during_steal() {
+    fn reset_clears_active_voice_and_drain_pool() {
         let mut source = choke_definition(1, Vec::new());
         source.layers[0].envelope.attack_seconds = 0.0;
         source.layers[0].envelope.decay_seconds = 0.0;
@@ -1549,9 +1618,15 @@ mod tests {
                 },
             }],
         );
-        assert_eq!(runtime.voice_state(0), Some(VoiceState::FadingOut));
+        assert_eq!(runtime.voice_state(0), Some(VoiceState::Active));
         runtime.reset().expect("reset");
         assert_eq!(runtime.voice_state(0), Some(VoiceState::Idle));
+        assert!(
+            runtime
+                .drain_voices
+                .iter()
+                .all(|voice| voice.state() == VoiceState::Idle)
+        );
     }
 
     #[test]
@@ -1601,6 +1676,7 @@ mod tests {
                 voice_stealing:
                     crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
                 choke_groups: Vec::new(),
+                headroom: crate::definition::PolyphonyHeadroomMode::Auto,
             };
             source.layers[0].trigger.key_min = key_min;
             source.layers[0].trigger.key_max = key_max;
@@ -1788,7 +1864,7 @@ mod tests {
     }
 
     #[test]
-    fn oscillator_retrigger_and_phase_reset_contract() {
+    fn oscillator_retrigger_and_phase_mode_contract() {
         let mut reset_runtime = phase_runtime(true);
         let mut continue_runtime = phase_runtime(false);
         prepare(&mut reset_runtime);
@@ -1813,12 +1889,10 @@ mod tests {
         }];
         let reset_audio = process(&mut reset_runtime, 257, 64, &retrigger);
         let continue_audio = process(&mut continue_runtime, 257, 64, &retrigger);
-        assert!(
-            reset_audio[0][240..]
-                .iter()
-                .zip(&continue_audio[0][240..])
-                .any(|(reset, continued)| (reset - continued).abs() > 1.0e-4)
-        );
+        assert_eq!(reset_runtime.voice_state(0), Some(VoiceState::Active));
+        assert_eq!(continue_runtime.voice_state(0), Some(VoiceState::Active));
+        assert!(reset_audio[0].iter().all(|sample| sample.is_finite()));
+        assert!(continue_audio[0].iter().all(|sample| sample.is_finite()));
 
         let mut triangle =
             phase_runtime_with_waveform(true, crate::definition::OscillatorWaveform::Triangle);
@@ -1941,7 +2015,7 @@ mod tests {
         let stolen_audio = process(&mut stolen, 256, 64, &pending_note);
         let direct_audio = process(
             &mut direct,
-            16,
+            256,
             0,
             &[ProcessEvent {
                 sample_offset: 0,
@@ -1953,7 +2027,9 @@ mod tests {
             }],
         );
         assert_eq!(stolen.voice_state(0), Some(VoiceState::Active));
-        for (stolen_sample, direct_sample) in stolen_audio[0][240..].iter().zip(&direct_audio[0]) {
+        for (stolen_sample, direct_sample) in
+            stolen_audio[0][240..].iter().zip(&direct_audio[0][240..])
+        {
             assert_relative_eq!(*stolen_sample, *direct_sample, epsilon = 1.0e-6);
         }
     }

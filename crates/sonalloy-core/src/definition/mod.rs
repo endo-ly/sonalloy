@@ -63,6 +63,43 @@ pub struct InstrumentDefinition {
     /// Constant-power layer vector controls.
     #[serde(default)]
     pub vectors: Vec<VectorDefinition>,
+    /// Optional per-voice analog pitch and filter drift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analog_drift: Option<AnalogDriftDefinition>,
+}
+
+/// Per-voice deterministic analog-style pitch and filter drift.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnalogDriftDefinition {
+    /// Peak pitch drift in cents.
+    #[serde(default = "default_analog_drift_pitch_cents")]
+    pub pitch_cents: f32,
+    /// Peak filter drift in cents.
+    #[serde(default = "default_analog_drift_filter_cents")]
+    pub filter_cents: f32,
+    /// Drift node rate in hertz.
+    #[serde(default = "default_analog_drift_rate_hz")]
+    pub rate_hz: f32,
+    /// Deterministic drift seed.
+    #[serde(default = "default_analog_drift_seed")]
+    pub seed: u64,
+}
+
+const fn default_analog_drift_pitch_cents() -> f32 {
+    3.0
+}
+
+const fn default_analog_drift_filter_cents() -> f32 {
+    15.0
+}
+
+const fn default_analog_drift_rate_hz() -> f32 {
+    0.18
+}
+
+const fn default_analog_drift_seed() -> u64 {
+    0x414E_414C_4F47_4452
 }
 
 /// External audio channel layout required by an instrument.
@@ -107,6 +144,9 @@ pub enum PerformanceDefinition {
         /// Key groups whose notes cut off one another.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         choke_groups: Vec<ChokeGroupDefinition>,
+        /// Output gain applied to the summed voices.
+        #[serde(default)]
+        headroom: PolyphonyHeadroomMode,
     },
     /// A single last-note-priority voice.
     Monophonic {
@@ -125,7 +165,6 @@ pub struct PortamentoDefinition {
     /// Glide duration in seconds.
     pub time_seconds: f32,
 }
-
 /// MIDI keys whose notes stop every sounding note of the same group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,6 +179,22 @@ pub struct ChokeGroupDefinition {
 pub enum VoiceStealingDefinition {
     /// Prefer the quietest releasing voice, then the oldest active voice.
     QuietestReleasingThenOldest,
+}
+
+/// Output gain applied to the polyphonic voice sum.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PolyphonyHeadroomMode {
+    /// Scale by the inverse square root of the configured polyphony.
+    #[default]
+    Auto,
+    /// Leave the summed voices unscaled.
+    None,
+    /// Apply a fixed gain in decibels.
+    FixedDb {
+        /// Gain in decibels.
+        db: f32,
+    },
 }
 
 /// A source layer and its trigger/mix settings.
@@ -280,6 +335,7 @@ impl InstrumentDefinition {
             PerformanceDefinition::Polyphonic {
                 polyphony,
                 choke_groups,
+                headroom,
                 ..
             } => {
                 if !(1..=64).contains(polyphony) {
@@ -292,6 +348,15 @@ impl InstrumentDefinition {
                     );
                 }
                 validate_choke_groups(&mut diagnostics, choke_groups);
+                if let PolyphonyHeadroomMode::FixedDb { db } = headroom {
+                    validate_range(
+                        &mut diagnostics,
+                        "performance.headroom.db".to_owned(),
+                        *db,
+                        -24.0..=0.0,
+                        "headroom db must be finite and between -24 and 0 dB",
+                    );
+                }
             }
             PerformanceDefinition::Monophonic { portamento, .. } => {
                 if let Some(portamento) = portamento {
@@ -434,6 +499,29 @@ impl InstrumentDefinition {
         validate_processor_resource_limits(&mut diagnostics, &self.global_processors);
         if let Some(modulation) = &self.modulation {
             validate_modulation(&mut diagnostics, modulation);
+        }
+        if let Some(analog_drift) = &self.analog_drift {
+            validate_range(
+                &mut diagnostics,
+                "analog_drift.pitch_cents".to_owned(),
+                analog_drift.pitch_cents,
+                0.0..=25.0,
+                "analog_drift pitch_cents must be finite and between 0 and 25 cents",
+            );
+            validate_range(
+                &mut diagnostics,
+                "analog_drift.filter_cents".to_owned(),
+                analog_drift.filter_cents,
+                0.0..=100.0,
+                "analog_drift filter_cents must be finite and between 0 and 100 cents",
+            );
+            validate_range(
+                &mut diagnostics,
+                "analog_drift.rate_hz".to_owned(),
+                analog_drift.rate_hz,
+                0.02..=2.0,
+                "analog_drift rate_hz must be finite and between 0.02 and 2 Hz",
+            );
         }
         validate_external_audio_usage(&mut diagnostics, self);
         validate_macros(&mut diagnostics, &self.macros);
@@ -632,6 +720,7 @@ pub(crate) mod tests {
                 polyphony: 4,
                 voice_stealing: VoiceStealingDefinition::QuietestReleasingThenOldest,
                 choke_groups: Vec::new(),
+                headroom: crate::definition::PolyphonyHeadroomMode::Auto,
             },
             layers: vec![LayerDefinition {
                 id: "body".to_owned(),
@@ -652,10 +741,15 @@ pub(crate) mod tests {
                     decay_seconds: 0.2,
                     sustain_level: 0.7,
                     release_seconds: 0.3,
+                    attack_curve: crate::definition::AdsrCurve::Logarithmic,
+                    decay_curve: crate::definition::AdsrCurve::Exponential,
+                    release_curve: crate::definition::AdsrCurve::Exponential,
+                    decay_depth_db: 60.0,
+                    declick: true,
                 },
                 generator: GeneratorDefinition::Oscillator(OscillatorDefinition {
                     waveform: OscillatorWaveform::Sine,
-                    phase_reset: true,
+                    phase_mode: crate::definition::PhaseMode::Reset,
                     phase: 0.0,
                     hard_sync: None,
                     waveshaping: None,
@@ -672,6 +766,7 @@ pub(crate) mod tests {
             modulation: None,
             macros: Vec::new(),
             vectors: Vec::new(),
+            analog_drift: None,
         }
     }
 
@@ -795,6 +890,7 @@ pub(crate) mod tests {
                     keys: vec![46, 128],
                 },
             ],
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
 
         let diagnostics = value.validate();

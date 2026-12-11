@@ -29,7 +29,7 @@ AssetのPath、Hash、共通の準備・失敗規則とGeneratorごとのSample 
 "generator": {
   "oscillator": {
     "waveform": { "type": "saw" },
-    "phase_reset": true,
+    "phase_mode": "reset",
     "phase": 0.0
   }
 }
@@ -39,7 +39,7 @@ AssetのPath、Hash、共通の準備・失敗規則とGeneratorごとのSample 
 |---|---|---|---|
 | `waveform.type` | `sine` / `saw` / `square` / `triangle` / `pulse` | No | 波形 |
 | `waveform.pulse_width` | 0.05〜0.95 | Yes | Pulseのデューティ比（Pulseのみ） |
-| `phase_reset` | Boolean | No | Note Onで初期位相へ戻すか |
+| `phase_mode` | `reset` / `free_run` / `random_deterministic` | No | Note On時の位相。`reset`は初期位相、`free_run`は継続、`random_deterministic`はNoteごとの決定論的な位相 |
 | `phase` | 0〜1 | No | 初期位相 |
 
 Dynamic Parameter：`pulse_width`
@@ -50,13 +50,13 @@ Dynamic Parameter：`pulse_width`
 "generator": {
   "oscillator": {
     "waveform": { "type": "sine" },
-    "phase_reset": true, "phase": 0.0,
+    "phase_mode": "reset", "phase": 0.0,
     "hard_sync": { "ratio": 3.0 },
     "waveshaping": { "amount": 0.25 },
     "phase_distortion": { "amount": 0.55 },
     "wavefold": { "amount": 0.25 },
     "feedback": { "amount": 0.3 },
-    "unison": { "voices": 5, "detune_cents": 18.0, "stereo_spread": 0.85, "phase_spread": 0.25 },
+    "unison": { "voices": 5, "detune_cents": 18.0, "detune_curve": "super_saw", "stereo_spread": 0.85, "phase_spread": 0.25 },
     "nonlinear_scope": "per_voice"
   }
 }
@@ -71,6 +71,7 @@ Dynamic Parameter：`pulse_width`
 | `feedback.amount` | 0〜1 | Yes | 直前Sampleを入力側へ戻す量。0で無効 |
 | `unison.voices` | 2〜8 | No | UnisonのVoice数 |
 | `unison.detune_cents` | 有限の非負値 | Yes | 各VoiceのDetune幅。正負両側のPitch比率が有限かつ正であること |
+| `unison.detune_curve` | `super_saw` / `linear` | No | Detuneの間隔。`super_saw`は中央を密に、`linear`は均等に配置する。左右のPanはDetune極性と独立して交互に割り当てる |
 | `unison.stereo_spread` | 0〜1 | Yes | 左右への配置幅 |
 | `unison.phase_spread` | 0〜1 | No | 各Voiceの位相ばらつき |
 | `nonlinear_scope` | `post_mix` / `per_voice` | No | WaveshapingとWavefoldをUnison加算後に1回適用するか、各Voiceへ個別適用するか。省略時`post_mix` |
@@ -182,7 +183,7 @@ Note Frequencyを基準にした1〜64個のPartialのSineを加算します。�
 ```json
 "generator": {
   "additive": {
-    "phase_reset": true,
+    "phase_mode": "reset",
     "morph": 0.0,
     "spectrum_tilt_db_per_octave": -3.0,
     "inharmonicity": 0.0,
@@ -221,7 +222,7 @@ Dynamic Parameter：`additive_morph`、`additive_spectrum_tilt`、`additive_inha
 ```json
 "generator": {
   "formant": {
-    "phase_reset": true,
+    "phase_mode": "reset",
     "partial_count": 48,
     "vowel_position": 0.0,
     "formant_shift_cents": 0.0,
@@ -270,8 +271,8 @@ Dynamic Parameter：`formant_vowel_position`、`formant_shift`、`formant_throat
     "frame_length": 2048,
     "channel_mode": "mid",
     "position": 0.25,
-    "phase_reset": true, "phase": 0.0,
-    "unison": { "voices": 5, "detune_cents": 14.0, "stereo_spread": 0.75, "phase_spread": 0.5 }
+    "phase_mode": "reset", "phase": 0.0,
+    "unison": { "voices": 5, "detune_cents": 14.0, "detune_curve": "super_saw", "stereo_spread": 0.75, "phase_spread": 0.5 }
   }
 }
 ```
@@ -282,7 +283,7 @@ Dynamic Parameter：`formant_vowel_position`、`formant_shift`、`formant_throat
 | `frame_length` | 64〜4096（2の冪） | No | 1周期FrameのSample数 |
 | `channel_mode` | `mid` / `left` / `right` | No | Stereo WAVからMonoを取り出す方法。`mid`は`(L + R) / 2`で、`mid`の相関が-0.5未満なら`ASSET_PHASE_CANCELLATION` Warningを出す |
 | `position` | 0〜1 | Yes | 最初のFrameから最後のFrameへの位置 |
-| `phase_reset` / `phase` | — | No | Oscillatorと同じ |
+| `phase_mode` / `phase` | — | No | Oscillatorと同じ |
 | `unison` | — | 一部Yes | Oscillatorと同じ |
 
 - WAV全体のSample数は`frame_length`で割り切れ、Frame数が1〜256である必要があります
@@ -304,7 +305,7 @@ WAVをSTFT解析して再構成します。`asset_a`を必須の一次Sourceと�
     "root_note": 60,
     "fft_size": 2048,
     "position": 0.0, "freeze": 0.0, "blur_seconds": 0.0, "shift_hz": 0.0, "morph": 0.0,
-    "phase_reset": true
+    "phase_mode": "reset"
   }
 }
 ```
@@ -320,7 +321,7 @@ WAVをSTFT解析して再構成します。`asset_a`を必須の一次Sourceと�
 | `blur_seconds` | 0〜1秒 | Yes | 時間方向のBlur |
 | `shift_hz` | -12000〜12000 Hz | Yes | 周波数をHzで移動 |
 | `morph` | 0〜1 | Yes | A/BのMorph。`asset_b`なしで0以外はValidation Error |
-| `phase_reset` | Boolean | No | Note Onで位相を初期状態へ戻すか |
+| `phase_mode` | `reset` / `free_run` / `random_deterministic` | No | Note On時の位相。`reset`は初期位相、`free_run`は継続、`random_deterministic`はNoteごとの決定論的な位相 |
 
 - MIDI NoteとLayer TuningはRoot Noteに対する周波数比として適用され、Source Durationは変わりません
 - 報告Latencyは他Layerへ補償されるため、Transientの時間位置はHybrid全体で確認します
@@ -350,7 +351,7 @@ A/BのChannel数不一致はCompile Errorです。
       { "ratio": 5.0, "detune_cents": 0.0, "level": 0.0, "modulation_amount": 2.0, "feedback": 0.25, "phase": 0.0,
         "envelope": { "attack_seconds": 0.0, "decay_seconds": 0.04, "sustain_level": 1.0, "release_seconds": 0.04 } }
     ],
-    "phase_reset": true,
+    "phase_mode": "reset",
     "unison": null,
     "oversampling": "2x"
   }

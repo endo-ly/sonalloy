@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use crate::compiler::{
     CompiledGenerator, CompiledInstrument, CompiledInstrumentSourceKind, CompiledProcessor,
-    CompiledProcessorKind,
+    CompiledProcessorKind, CompiledVoiceSource,
 };
+use crate::definition::LfoPhaseMode;
 use crate::parameter::{ParameterHandle, ParameterOwner};
 use crate::process::{
     InstrumentProcessor, ProcessBlock, ProcessContext, ProcessError, ProcessSpec, TransportState,
@@ -17,8 +18,8 @@ use super::modulation::{
     ParameterSpanValue, SharedParameterSpan, ValueSpan, evaluate_parameter_span, route_domain_delta,
 };
 use super::processor::{ProcessorTargetSpan, StereoProcessorChain};
-use super::smoothing::{Smoother, rounded_frame_count};
-use super::source::ceil_boundary_frames;
+use super::smoothing::{ExponentialSmoother, ParameterSmoother};
+use super::source::{ceil_boundary_frames, lfo_value, rate_per_second};
 use super::voice::{PreparedLayerSelection, VoiceRuntime, VoiceState};
 mod event;
 mod lifecycle;
@@ -30,9 +31,12 @@ pub use lifecycle::{
     ReclaimableRuntimeResource, ReclaimableRuntimeResourceKind, RuntimeState,
 };
 
-const CONTROL_SMOOTHING_SECONDS: f64 = 0.005;
-const FADE_OUT_SECONDS: f64 = 0.005;
-const QUANTUM_FRAMES: usize = 32;
+pub(crate) const CONTROL_SMOOTHING_TAU_SECONDS: f64 = 0.004;
+pub(crate) const QUANTUM_FRAMES: usize = 32;
+pub(crate) const SUB_QUANTUM_FRAMES: usize = 4;
+const HIGH_RATE_LFO_THRESHOLD_HZ: f64 = 20.0;
+const FAST_MOD_ENV_THRESHOLD_SECONDS: f64 = 0.010;
+pub(crate) const STEAL_FADE_OUT_SECONDS: f64 = 0.005;
 const MAX_MONOPHONIC_HELD_NOTES: usize = 128;
 
 #[allow(clippy::cast_possible_truncation)]
@@ -76,12 +80,15 @@ pub(crate) struct RuntimeGeneration {
     id: GenerationId,
     compiled: Arc<CompiledInstrument>,
     voices: Vec<VoiceRuntime>,
+    drain_voices: Vec<VoiceRuntime>,
     scratch: RuntimeScratch,
     note_layer_selection: Vec<PreparedLayerSelection>,
-    parameter_states: Vec<Smoother>,
-    pitch_bend: Smoother,
-    mod_wheel: Smoother,
-    aftertouch: Smoother,
+    parameter_states: Vec<ParameterSmoother>,
+    pitch_bend: ExponentialSmoother,
+    mod_wheel: ExponentialSmoother,
+    aftertouch: ExponentialSmoother,
+    free_run_lfo_phases: Vec<f64>,
+    free_run_lfo_spans: Vec<Option<ValueSpan>>,
     sustain_down: bool,
     held_notes: Vec<HeldNote>,
     global_processors: Option<StereoProcessorChain>,
@@ -98,6 +105,7 @@ impl RuntimeGeneration {
             && self
                 .voices
                 .iter()
+                .chain(&self.drain_voices)
                 .all(|voice| voice.state() == VoiceState::Idle)
     }
 
@@ -129,6 +137,7 @@ impl RuntimeGeneration {
             id: GenerationId::initial(),
             compiled,
             voices: Vec::new(),
+            drain_voices: Vec::new(),
             scratch: RuntimeScratch {
                 layer_mono: Vec::new(),
                 layer_left: Vec::new(),
@@ -140,9 +149,11 @@ impl RuntimeGeneration {
             },
             note_layer_selection: Vec::new(),
             parameter_states: Vec::new(),
-            pitch_bend: Smoother::new(0.0),
-            mod_wheel: Smoother::new(0.0),
-            aftertouch: Smoother::new(0.0),
+            pitch_bend: ExponentialSmoother::new(0.0),
+            mod_wheel: ExponentialSmoother::new(0.0),
+            aftertouch: ExponentialSmoother::new(0.0),
+            free_run_lfo_phases: Vec::new(),
+            free_run_lfo_spans: Vec::new(),
             sustain_down: false,
             held_notes: Vec::new(),
             global_processors: None,
@@ -176,6 +187,7 @@ impl RuntimeGeneration {
             || self
                 .voices
                 .iter()
+                .chain(&self.drain_voices)
                 .any(|voice| voice.contains_note_id(note_id))
     }
 
@@ -250,7 +262,7 @@ impl RuntimeGeneration {
                 ));
                 continue;
             }
-            for (voice_index, voice) in self.voices.iter().enumerate() {
+            for (voice_index, voice) in self.voices.iter().chain(&self.drain_voices).enumerate() {
                 let Some((note_id, note_number, velocity, state)) = voice.trace_identity() else {
                     continue;
                 };
@@ -289,8 +301,10 @@ impl RuntimeGeneration {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_range(
         voices: &mut [VoiceRuntime],
+        drain_voices: &mut [VoiceRuntime],
         compiled: &CompiledInstrument,
         layer_mono: &mut [f32],
         layer_left: &mut [f32],
@@ -302,6 +316,7 @@ impl RuntimeGeneration {
         end: usize,
         sample_rate: f64,
         tempo_bpm: f64,
+        free_run_lfo_spans: &[Option<ValueSpan>],
         shared: SharedParameterSpan<'_>,
     ) -> Result<(), ProcessError> {
         if start >= end {
@@ -320,47 +335,41 @@ impl RuntimeGeneration {
             .first_mut()
             .and_then(|channel| channel.get_mut(start..end))
             .ok_or_else(invalid_state)?;
-        for voice in voices {
-            if voice.state() == VoiceState::Idle {
-                continue;
+        let mut render_voices = |voices: &mut [VoiceRuntime]| -> Result<(), ProcessError> {
+            for voice in voices {
+                if voice.state() == VoiceState::Idle {
+                    continue;
+                }
+                voice.render_span(
+                    frames,
+                    sample_rate,
+                    tempo_bpm,
+                    compiled,
+                    shared,
+                    free_run_lfo_spans,
+                    &mut layer_mono[..frames],
+                    &mut layer_left[..frames],
+                    &mut layer_right[..frames],
+                    &mut voice_left[..frames],
+                    &mut voice_right[..frames],
+                )?;
+                for index in 0..frames {
+                    left[index] += voice_left[index];
+                    right[index] += voice_right[index];
+                }
             }
-            voice.render_span(
-                frames,
-                sample_rate,
-                tempo_bpm,
-                compiled,
-                shared,
-                &mut layer_mono[..frames],
-                &mut layer_left[..frames],
-                &mut layer_right[..frames],
-                &mut voice_left[..frames],
-                &mut voice_right[..frames],
-            )?;
+            Ok(())
+        };
+        render_voices(voices)?;
+        render_voices(drain_voices)?;
+        let headroom = compiled.performance.polyphony_headroom_gain;
+        if headroom.total_cmp(&1.0).is_ne() {
             for index in 0..frames {
-                left[index] += voice_left[index];
-                right[index] += voice_right[index];
+                left[index] *= headroom;
+                right[index] *= headroom;
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn shared_target_remaining(&self) -> Option<usize> {
-        let mut remaining = self
-            .parameter_states
-            .iter()
-            .filter_map(Smoother::frames_until_target)
-            .min();
-        for control in [
-            self.pitch_bend.frames_until_target(),
-            self.mod_wheel.frames_until_target(),
-            self.aftertouch.frames_until_target(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            remaining = Some(remaining.map_or(control, |value| value.min(control)));
-        }
-        remaining
     }
 
     pub(crate) fn validate_process_block(
@@ -396,10 +405,20 @@ impl RuntimeGeneration {
             .absolute_frame
             .checked_add(cursor as u64)
             .ok_or(ProcessError::FrameOverflow)?;
-        let absolute_frame = usize::try_from(absolute).map_err(|_| ProcessError::FrameOverflow)?;
-        let quantum = QUANTUM_FRAMES - (absolute_frame % QUANTUM_FRAMES);
-        end = end.min(cursor + quantum);
-        if let Some(remaining) = self.shared_target_remaining() {
+        let quantum = self.active_quantum_frames(
+            block.context.tempo_bpm,
+            spec.sample_rate,
+            !block.input.is_empty(),
+        ) as u64;
+        let remaining_in_quantum = usize::try_from(quantum - (absolute % quantum))
+            .map_err(|_| ProcessError::FrameOverflow)?;
+        end = end.min(cursor + remaining_in_quantum);
+        if let Some(remaining) = self
+            .parameter_states
+            .iter()
+            .filter_map(ParameterSmoother::frames_until_target)
+            .min()
+        {
             end = end.min(cursor + remaining);
         }
         if let Some(remaining) = self.transport_boundary_remaining(
@@ -433,6 +452,103 @@ impl RuntimeGeneration {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn active_quantum_frames(
+        &self,
+        tempo_bpm: f64,
+        sample_rate: f64,
+        has_external_input: bool,
+    ) -> usize {
+        let used = |index: usize| self.compiled.used_voice_sources[index];
+        if self
+            .parameter_states
+            .iter()
+            .any(ParameterSmoother::needs_sub_quantum)
+            || self.pitch_bend.is_active()
+            || self.mod_wheel.is_active()
+            || self.aftertouch.is_active()
+        {
+            return SUB_QUANTUM_FRAMES;
+        }
+        let has_high_rate_lfo = self
+            .compiled
+            .sources
+            .iter()
+            .enumerate()
+            .any(|(index, source)| {
+                used(index)
+                    && matches!(&source.source, CompiledVoiceSource::Lfo(lfo)
+                    if rate_per_second(lfo.rate, lfo.rate_unit, tempo_bpm)
+                        >= HIGH_RATE_LFO_THRESHOLD_HZ)
+            });
+        if has_high_rate_lfo {
+            return SUB_QUANTUM_FRAMES;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let fast_segment_frames = (sample_rate * FAST_MOD_ENV_THRESHOLD_SECONDS)
+            .round()
+            .max(1.0) as usize;
+        if self
+            .voices
+            .iter()
+            .chain(&self.drain_voices)
+            .any(|voice| voice.has_fast_mod_envelope(&self.compiled, fast_segment_frames))
+        {
+            return SUB_QUANTUM_FRAMES;
+        }
+        let has_follower =
+            self.compiled
+                .instrument_sources
+                .iter()
+                .enumerate()
+                .any(|(index, source)| {
+                    matches!(
+                        source.source,
+                        CompiledInstrumentSourceKind::EnvelopeFollower(_)
+                    ) && self.compiled.routes.iter().any(|route| {
+                        matches!(
+                            route.source,
+                            crate::compiler::CompiledSourceRef::Instrument(handle)
+                                if handle.index() == index
+                        )
+                    })
+                });
+        if has_follower && has_external_input {
+            return SUB_QUANTUM_FRAMES;
+        }
+        let fast_step = self
+            .compiled
+            .sources
+            .iter()
+            .enumerate()
+            .any(|(index, source)| {
+                if !used(index) {
+                    return false;
+                }
+                let rate = match &source.source {
+                    CompiledVoiceSource::Step(value) => {
+                        rate_per_second(value.rate, value.rate_unit, tempo_bpm)
+                    }
+                    CompiledVoiceSource::SampleHold(value) => {
+                        rate_per_second(value.rate, value.rate_unit, tempo_bpm)
+                    }
+                    _ => return false,
+                };
+                if rate <= 0.0 {
+                    return false;
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let step_frames = sample_rate / rate;
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    step_frames <= QUANTUM_FRAMES as f64
+                }
+            });
+        if fast_step {
+            return SUB_QUANTUM_FRAMES;
+        }
+        QUANTUM_FRAMES
     }
 
     pub(crate) fn render_voice_span(
@@ -471,6 +587,7 @@ impl RuntimeGeneration {
                 SharedParameterSpan::new(&*parameter_spans, &*instrument_source_spans, frames);
             Self::render_range(
                 &mut self.voices,
+                &mut self.drain_voices,
                 &self.compiled,
                 layer_mono,
                 layer_left,
@@ -482,6 +599,7 @@ impl RuntimeGeneration {
                 end,
                 spec.sample_rate,
                 context.tempo_bpm,
+                &self.free_run_lfo_spans,
                 shared,
             )?;
             self.absolute_frame = context
@@ -581,6 +699,7 @@ impl RuntimeGeneration {
             let (start, end) = state.span(frames);
             *span = ParameterSpanValue { start, end };
         }
+
         let (pitch_start, pitch_end) = self.pitch_bend.span(frames);
         let (wheel_start, wheel_end) = self.mod_wheel.span(frames);
         let (touch_start, touch_end) = self.aftertouch.span(frames);
@@ -610,13 +729,37 @@ impl RuntimeGeneration {
             .zip(&mut self.scratch.instrument_source_spans)
         {
             if let Some(state) = state {
-                let start = state.value();
-                for index in 0..frames {
-                    state.next(external, index);
-                }
-                let end = state.value();
-                *span = ParameterSpanValue { start, end };
+                let result = state.advance_span(external, frames);
+                *span = ParameterSpanValue {
+                    start: result.start,
+                    end: result.end,
+                };
             }
+        }
+        for (index, source) in self.compiled.sources.iter().enumerate() {
+            let CompiledVoiceSource::Lfo(lfo) = &source.source else {
+                self.free_run_lfo_spans[index] = None;
+                continue;
+            };
+            if lfo.phase_mode != LfoPhaseMode::FreeRun {
+                self.free_run_lfo_spans[index] = None;
+                continue;
+            }
+            let phase = self.free_run_lfo_phases[index];
+            let increment = rate_per_second(lfo.rate, lfo.rate_unit, context.tempo_bpm)
+                * frames as f64
+                / sample_rate;
+            if !increment.is_finite() {
+                return Err(ProcessError::InvalidMusicalTime);
+            }
+            let next_phase = (phase + increment).fract();
+            #[allow(clippy::cast_possible_truncation)]
+            let span = ValueSpan::linear(
+                lfo_value(lfo.waveform, phase as f32),
+                lfo_value(lfo.waveform, next_phase as f32),
+            );
+            self.free_run_lfo_phases[index] = next_phase;
+            self.free_run_lfo_spans[index] = Some(span);
         }
         for (source, span) in self
             .compiled
@@ -939,6 +1082,7 @@ impl RuntimeGeneration {
     pub(crate) fn reset_for_prepare(&mut self) {
         self.spec = None;
         self.voices.clear();
+        self.drain_voices.clear();
         self.scratch.layer_mono.clear();
         self.scratch.layer_left.clear();
         self.scratch.layer_right.clear();
@@ -951,6 +1095,8 @@ impl RuntimeGeneration {
         self.pitch_bend.reset(0.0);
         self.mod_wheel.reset(0.0);
         self.aftertouch.reset(0.0);
+        self.free_run_lfo_phases.clear();
+        self.free_run_lfo_spans.clear();
         self.sustain_down = false;
         self.held_notes.clear();
         if self.held_notes.capacity() < MAX_MONOPHONIC_HELD_NOTES {
@@ -964,6 +1110,7 @@ impl RuntimeGeneration {
         self.instrument_source_states.clear();
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn prepare_inner(&mut self, spec: ProcessSpec) -> Result<(), ProcessError> {
         self.reset_for_prepare();
 
@@ -1013,7 +1160,7 @@ impl RuntimeGeneration {
             .map(|descriptor| {
                 descriptor
                     .normalize(descriptor.default)
-                    .map(Smoother::new)
+                    .map(ParameterSmoother::new)
                     .map_err(|_| ProcessError::InvalidCompiledParameterDefault)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1048,11 +1195,38 @@ impl RuntimeGeneration {
             })
             .collect();
         let mut voices = Vec::with_capacity(self.compiled.performance.voice_count);
-        for _ in 0..self.compiled.performance.voice_count {
-            voices.push(VoiceRuntime::new(&self.compiled, spec)?);
+        for slot in 0..self.compiled.performance.voice_count {
+            voices.push(VoiceRuntime::new(&self.compiled, spec, slot)?);
         }
+        let drain_capacity = match self.compiled.performance.mode {
+            crate::compiler::CompiledPerformanceMode::Polyphonic { .. } => self
+                .compiled
+                .performance
+                .voice_count
+                .min(super::voice::MAX_DRAIN_VOICES),
+            crate::compiler::CompiledPerformanceMode::Monophonic { .. } => 1,
+        };
+        let mut drain_voices = Vec::with_capacity(drain_capacity);
+        for slot in 0..drain_capacity {
+            drain_voices.push(VoiceRuntime::new(
+                &self.compiled,
+                spec,
+                self.compiled.performance.voice_count + slot,
+            )?);
+        }
+        self.free_run_lfo_phases = self
+            .compiled
+            .sources
+            .iter()
+            .map(|source| match &source.source {
+                CompiledVoiceSource::Lfo(lfo) => f64::from(lfo.phase),
+                _ => 0.0,
+            })
+            .collect();
+        self.free_run_lfo_spans = vec![None; self.compiled.sources.len()];
         let global_processors = StereoProcessorChain::new(&self.compiled.global_processors, spec)?;
         self.voices = voices;
+        self.drain_voices = drain_voices;
         self.global_targets = self
             .compiled
             .global_processors
@@ -1210,7 +1384,7 @@ impl InstrumentProcessor for RuntimeGeneration {
         if self.spec.is_none() {
             return Err(ProcessError::NotPrepared);
         }
-        for voice in &mut self.voices {
+        for voice in self.voices.iter_mut().chain(&mut self.drain_voices) {
             if let Err(error) = voice.reset(&self.compiled) {
                 self.spec = None;
                 return Err(error);
@@ -1238,6 +1412,17 @@ impl InstrumentProcessor for RuntimeGeneration {
         self.pitch_bend.reset(0.0);
         self.mod_wheel.reset(0.0);
         self.aftertouch.reset(0.0);
+        for (state, source) in self
+            .free_run_lfo_phases
+            .iter_mut()
+            .zip(&self.compiled.sources)
+        {
+            *state = match &source.source {
+                CompiledVoiceSource::Lfo(lfo) => f64::from(lfo.phase),
+                _ => 0.0,
+            };
+        }
+        self.free_run_lfo_spans.fill(None);
         self.sustain_down = false;
         self.held_notes.clear();
         self.scratch.layer_mono.fill(0.0);
@@ -1273,10 +1458,6 @@ impl InstrumentProcessor for RuntimeGeneration {
     }
 }
 
-fn control_smoothing_frames(sample_rate: f64) -> usize {
-    rounded_frame_count(sample_rate * CONTROL_SMOOTHING_SECONDS).max(1)
-}
-
 fn invalid_state() -> ProcessError {
     ProcessError::ProcessorFailure {
         kind: crate::process::ProcessorFailureKind::InvalidState,
@@ -1290,6 +1471,7 @@ pub(crate) mod tests {
     use std::sync::Arc;
 
     use super::RuntimeGeneration as InstrumentRuntime;
+    use super::{QUANTUM_FRAMES, SUB_QUANTUM_FRAMES};
     use crate::compiler::{CompileContext, CompiledInstrument, compile_instrument};
     use crate::definition::tests::definition;
     use crate::process::{
@@ -1305,6 +1487,7 @@ pub(crate) mod tests {
             polyphony,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         compile_instrument(
             &definition,
@@ -1617,6 +1800,7 @@ pub(crate) mod tests {
             polyphony: 1,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         source.layers[0].generator =
             crate::definition::GeneratorDefinition::Sample(crate::definition::SampleDefinition {
@@ -1714,6 +1898,7 @@ pub(crate) mod tests {
             polyphony: 1,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         let mut runtime = runtime_with(&source);
         prepare(&mut runtime);
@@ -1761,6 +1946,7 @@ pub(crate) mod tests {
             polyphony: 1,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         source.layers[0].processors = vec![
             crate::definition::ProcessorDefinition::Eq(crate::definition::EqProcessorDefinition {
@@ -2052,6 +2238,7 @@ pub(crate) mod tests {
             polyphony: 1,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         source.layers[0].generator = crate::definition::GeneratorDefinition::Wavetable(
             crate::definition::WavetableDefinition {
@@ -2062,7 +2249,7 @@ pub(crate) mod tests {
                 frame_length: 64,
                 channel_mode: crate::definition::MonoChannelMode::Mid,
                 position: 0.0,
-                phase_reset: true,
+                phase_mode: crate::definition::PhaseMode::Reset,
                 phase: 0.0,
                 unison: None,
             },
@@ -2124,12 +2311,18 @@ pub(crate) mod tests {
             polyphony: 1,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         let envelope = crate::definition::AdsrDefinition {
             attack_seconds: 0.0,
             decay_seconds: 0.1,
             sustain_level: 1.0,
             release_seconds: 0.01,
+            attack_curve: crate::definition::AdsrCurve::Logarithmic,
+            decay_curve: crate::definition::AdsrCurve::Exponential,
+            release_curve: crate::definition::AdsrCurve::Exponential,
+            decay_depth_db: 60.0,
+            declick: true,
         };
         source.layers[0].generator = crate::definition::GeneratorDefinition::OperatorModulation(
             crate::definition::OperatorModulationDefinition {
@@ -2173,7 +2366,7 @@ pub(crate) mod tests {
                         envelope,
                     },
                 ],
-                phase_reset: true,
+                phase_mode: crate::definition::PhaseMode::Reset,
                 unison: None,
                 oversampling: crate::definition::OversamplingModeDefinition::X2,
             },
@@ -2208,11 +2401,12 @@ pub(crate) mod tests {
             polyphony: 1,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         source.layers[0].generator = crate::definition::GeneratorDefinition::Oscillator(
             crate::definition::OscillatorDefinition {
                 waveform: crate::definition::OscillatorWaveform::Sine,
-                phase_reset: true,
+                phase_mode: crate::definition::PhaseMode::Reset,
                 phase: 0.0,
                 hard_sync: None,
                 waveshaping: None,
@@ -2255,10 +2449,11 @@ pub(crate) mod tests {
             polyphony: 16,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         source.layers[0].generator = crate::definition::GeneratorDefinition::Additive(
             crate::definition::AdditiveDefinition {
-                phase_reset: true,
+                phase_mode: crate::definition::PhaseMode::Reset,
                 morph: 0.0,
                 spectrum_tilt_db_per_octave: -3.0,
                 inharmonicity: 0.25,
@@ -2319,10 +2514,11 @@ pub(crate) mod tests {
             polyphony: 16,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         source.layers[0].generator =
             crate::definition::GeneratorDefinition::Formant(crate::definition::FormantDefinition {
-                phase_reset: true,
+                phase_mode: crate::definition::PhaseMode::Reset,
                 partial_count: 64,
                 vowel_position: 0.0,
                 formant_shift_cents: 0.0,
@@ -2456,6 +2652,7 @@ pub(crate) mod tests {
             polyphony: 16,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         let mut runtime = runtime_with(&source);
         prepare(&mut runtime);
@@ -2532,7 +2729,6 @@ pub(crate) mod tests {
                 kind: ProcessEventKind::ParameterRamp {
                     catalog_revision: runtime.compiled().parameter_catalog_revision(),
                     parameter,
-                    from_normalized: 0.0,
                     to_normalized: 1.0,
                     duration_frames: 301,
                 },
@@ -2560,6 +2756,90 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn adaptive_sub_quantum_tracks_high_rate_lfo_and_envelope_follower() {
+        let modulation = |rate_hz: f32| crate::definition::ModulationDefinition {
+            sources: vec![crate::definition::ModulationSourceDefinition::Lfo(
+                crate::definition::LfoDefinition {
+                    id: "fast_lfo".to_owned(),
+                    waveform: crate::definition::LfoWaveform::Sine,
+                    rate: crate::definition::ModulationRateDefinition {
+                        value: rate_hz,
+                        unit: crate::definition::ModulationRateUnit::PerSecond,
+                    },
+                    phase: 0.0,
+                    phase_mode: crate::definition::LfoPhaseMode::Reset,
+                },
+            )],
+            routes: vec![crate::definition::ModulationRouteDefinition {
+                source: "fast_lfo".to_owned(),
+                target: "layer.body.gain".to_owned(),
+                depth: crate::definition::ModulationDepthDefinition {
+                    value: 6.0,
+                    unit: crate::parameter::ModulationUnit::Decibels,
+                },
+                curve: crate::definition::ModulationCurve::Linear,
+                depth_control: None,
+            }],
+        };
+        let mut fast = definition();
+        fast.modulation = Some(modulation(40.0));
+        let mut fast_runtime = runtime_with(&fast);
+        prepare(&mut fast_runtime);
+        assert_eq!(
+            fast_runtime.active_quantum_frames(120.0, 48_000.0, false),
+            SUB_QUANTUM_FRAMES
+        );
+
+        let mut slow = definition();
+        slow.modulation = Some(modulation(1.0));
+        let mut slow_runtime = runtime_with(&slow);
+        prepare(&mut slow_runtime);
+        assert_eq!(
+            slow_runtime.active_quantum_frames(120.0, 48_000.0, false),
+            QUANTUM_FRAMES
+        );
+
+        let mut follower = definition();
+        follower.external_audio = Some(crate::definition::ExternalAudioInputDefinition {
+            channels: crate::definition::ExternalAudioChannels::Stereo,
+        });
+        follower.modulation = Some(crate::definition::ModulationDefinition {
+            sources: vec![
+                crate::definition::ModulationSourceDefinition::EnvelopeFollower(
+                    crate::definition::EnvelopeFollowerDefinition {
+                        id: "follower".to_owned(),
+                        attack_ms: 1.0,
+                        release_ms: 20.0,
+                        input_gain_db: 0.0,
+                    },
+                ),
+            ],
+            routes: vec![crate::definition::ModulationRouteDefinition {
+                source: "follower".to_owned(),
+                target: "layer.body.gain".to_owned(),
+                depth: crate::definition::ModulationDepthDefinition {
+                    value: 6.0,
+                    unit: crate::parameter::ModulationUnit::Decibels,
+                },
+                curve: crate::definition::ModulationCurve::Linear,
+                depth_control: None,
+            }],
+        });
+        let mut follower_runtime = external_runtime_with(&follower);
+        follower_runtime
+            .prepare(ProcessSpec::new(48_000.0, 257, 2, 2).expect("external spec"))
+            .expect("external runtime prepares");
+        assert_eq!(
+            follower_runtime.active_quantum_frames(120.0, 48_000.0, true),
+            SUB_QUANTUM_FRAMES
+        );
+        assert_eq!(
+            follower_runtime.active_quantum_frames(120.0, 48_000.0, false),
+            QUANTUM_FRAMES
+        );
+    }
+
+    #[test]
     fn a_running_ramp_keeps_normal_multi_frame_spans() {
         let mut runtime = runtime();
         prepare(&mut runtime);
@@ -2572,7 +2852,6 @@ pub(crate) mod tests {
                 ProcessEventKind::ParameterRamp {
                     catalog_revision: runtime.compiled().parameter_catalog_revision(),
                     parameter,
-                    from_normalized: 0.0,
                     to_normalized: 1.0,
                     duration_frames: 500,
                 },
@@ -2858,7 +3137,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn phase_runtime_with_waveform(
-        phase_reset: bool,
+        reset_phase: bool,
         waveform: crate::definition::OscillatorWaveform,
     ) -> InstrumentRuntime {
         let mut source = definition();
@@ -2866,6 +3145,7 @@ pub(crate) mod tests {
             polyphony: 1,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         source.layers[0].envelope.attack_seconds = 0.0;
         source.layers[0].envelope.decay_seconds = 0.0;
@@ -2873,7 +3153,11 @@ pub(crate) mod tests {
         source.layers[0].envelope.release_seconds = 0.001;
         match &mut source.layers[0].generator {
             crate::definition::GeneratorDefinition::Oscillator(oscillator) => {
-                oscillator.phase_reset = phase_reset;
+                oscillator.phase_mode = if reset_phase {
+                    crate::definition::PhaseMode::Reset
+                } else {
+                    crate::definition::PhaseMode::FreeRun
+                };
                 oscillator.waveform = waveform;
             }
             crate::definition::GeneratorDefinition::Sample(_)
@@ -2893,8 +3177,8 @@ pub(crate) mod tests {
         runtime_with(&source)
     }
 
-    pub(crate) fn phase_runtime(phase_reset: bool) -> InstrumentRuntime {
-        phase_runtime_with_waveform(phase_reset, crate::definition::OscillatorWaveform::Sine)
+    pub(crate) fn phase_runtime(reset_phase: bool) -> InstrumentRuntime {
+        phase_runtime_with_waveform(reset_phase, crate::definition::OscillatorWaveform::Sine)
     }
 
     pub(crate) fn modulated_steal_definition() -> crate::definition::InstrumentDefinition {
@@ -2903,6 +3187,7 @@ pub(crate) mod tests {
             polyphony: 1,
             voice_stealing: crate::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: crate::definition::PolyphonyHeadroomMode::Auto,
         };
         source.layers[0].envelope.attack_seconds = 0.0;
         source.layers[0].envelope.decay_seconds = 0.0;
@@ -2929,6 +3214,7 @@ pub(crate) mod tests {
                             unit: crate::definition::ModulationRateUnit::PerSecond,
                         },
                         phase: 0.0,
+                        phase_mode: crate::definition::LfoPhaseMode::Reset,
                     },
                 ),
                 crate::definition::ModulationSourceDefinition::Envelope(
@@ -2938,6 +3224,11 @@ pub(crate) mod tests {
                         decay_seconds: 0.03,
                         sustain_level: 0.4,
                         release_seconds: 0.1,
+                        attack_curve: crate::definition::AdsrCurve::Logarithmic,
+                        decay_curve: crate::definition::AdsrCurve::Exponential,
+                        release_curve: crate::definition::AdsrCurve::Exponential,
+                        decay_depth_db: 60.0,
+                        declick: true,
                     },
                 ),
             ],

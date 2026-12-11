@@ -17,6 +17,7 @@ use crate::parameter::generator::GeneratorParameterSpec;
 use crate::process::{NoteId, ProcessError, ProcessSpec, ProcessorFailureKind};
 
 use super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
+use super::random::{splitmix64_finalizer, unit_f32};
 use super::sample::{SampleRuntime, playback_ratio};
 
 use additive::AdditiveRuntime;
@@ -81,6 +82,18 @@ pub(super) fn ensure_finite(samples: &[f32]) -> Result<(), ProcessError> {
 
 pub(super) fn initial_phase(base: f32, offset: f32) -> f32 {
     (base + offset).rem_euclid(1.0)
+}
+
+const PHASE_SEED_SALT: u64 = 0x5048_4153_455F_5345;
+
+pub(super) fn deterministic_phase(note_id: NoteId, layer_index: usize, sub_index: usize) -> f32 {
+    let hash = splitmix64_finalizer(
+        note_id
+            ^ (layer_index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (sub_index as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            ^ PHASE_SEED_SALT,
+    );
+    unit_f32(hash)
 }
 
 pub(super) fn invalid_state() -> ProcessError {
@@ -156,11 +169,12 @@ impl GeneratorRuntime {
     pub(crate) fn start(
         &mut self,
         note_id: NoteId,
+        layer_index: usize,
         sample_zone: Option<usize>,
         compiled: &CompiledGenerator,
     ) -> Result<(), ProcessError> {
         match self {
-            Self::Oscillator(oscillator) => oscillator.start(),
+            Self::Oscillator(oscillator) => oscillator.start(note_id, layer_index),
             Self::Noise(noise) => {
                 noise.start(note_id);
                 Ok(())
@@ -171,11 +185,11 @@ impl GeneratorRuntime {
             }
             Self::Modal(modal) => modal.start(note_id),
             Self::Additive(additive) => {
-                additive.start();
+                additive.start(note_id, layer_index);
                 Ok(())
             }
             Self::Formant(formant) => {
-                formant.start();
+                formant.start(note_id, layer_index);
                 Ok(())
             }
             Self::Sample { sample } => {
@@ -196,10 +210,10 @@ impl GeneratorRuntime {
             }
             Self::Granular(granular) => granular.start(note_id),
             Self::WaveSequence(sequence) => sequence.start(note_id),
-            Self::Wavetable(wavetable) => wavetable.start(),
-            Self::Spectral(spectral) => spectral.start(),
+            Self::Wavetable(wavetable) => wavetable.start(note_id, layer_index),
+            Self::Spectral(spectral) => spectral.start(note_id, layer_index),
             Self::OperatorModulation(operator) => {
-                operator.start();
+                operator.start(note_id, layer_index);
                 Ok(())
             }
         }
