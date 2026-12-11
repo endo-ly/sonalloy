@@ -6,9 +6,9 @@ use sonalloy_core::{
     AdsrDefinition, CompileContext, GeneratorDefinition, InstrumentDefinition, InstrumentProcessor,
     LfoDefinition, LfoWaveform, ModulationCurve, ModulationDefinition, ModulationDepthDefinition,
     ModulationRouteDefinition, ModulationSourceDefinition, OperatorAlgorithm, OperatorDefinition,
-    OperatorModulationDefinition, OperatorModulationMode, ProcessEvent, ProcessEventKind,
-    ProcessSpec, RenderRequest, ScheduledEvent, UnisonDefinition, compile_instrument,
-    render_instrument,
+    OperatorModulationDefinition, OperatorModulationMode, OversamplingModeDefinition, ProcessEvent,
+    ProcessEventKind, ProcessSpec, RenderRequest, ScheduledEvent, UnisonDefinition,
+    compile_instrument, render_instrument,
 };
 
 fn base_definition() -> InstrumentDefinition {
@@ -85,6 +85,7 @@ fn operator_definition(
             operators,
             phase_reset: true,
             unison,
+            oversampling: OversamplingModeDefinition::X2,
         });
     definition
 }
@@ -559,4 +560,104 @@ fn negative_instantaneous_frequency_is_clamped_without_failure() {
     }
     let audio = render(&definition, 257, 2_048, &[note_on()]);
     assert_finite_and_audible(&audio);
+}
+
+#[test]
+fn oversampling_modes_are_bit_deterministic_and_block_size_independent() {
+    for oversampling in [
+        OversamplingModeDefinition::None,
+        OversamplingModeDefinition::X2,
+        OversamplingModeDefinition::X4,
+    ] {
+        let mut definition = operator_definition(
+            OperatorModulationMode::Frequency,
+            OperatorAlgorithm::Stack4,
+            None,
+        );
+        if let GeneratorDefinition::OperatorModulation(operator) =
+            &mut definition.layers[0].generator
+        {
+            operator.oversampling = oversampling;
+            for operator in &mut operator.operators {
+                operator.feedback = 1.0;
+            }
+        }
+        let reference = render(&definition, 32, 2_048, &[note_on()]);
+        let repeated = render(&definition, 32, 2_048, &[note_on()]);
+        let blocked = render(&definition, 257, 2_048, &[note_on()]);
+        assert_finite_and_audible(&reference);
+        for (expected, actual) in reference.channels.iter().zip(&repeated.channels) {
+            assert_eq!(expected, actual, "{oversampling:?} is not deterministic");
+        }
+        for (expected, actual) in reference.channels.iter().zip(&blocked.channels) {
+            assert_eq!(expected, actual, "{oversampling:?} depends on host blocks");
+        }
+    }
+}
+
+#[test]
+fn oversampling_reduces_folded_sidebands() {
+    let mut definition = operator_definition(
+        OperatorModulationMode::Phase,
+        OperatorAlgorithm::Stack4,
+        None,
+    );
+    if let GeneratorDefinition::OperatorModulation(operator) = &mut definition.layers[0].generator {
+        operator.operators[0].ratio = 7.645;
+        operator.operators[0].feedback = 0.0;
+        operator.operators[1].ratio = 7.455;
+        operator.operators[1].modulation_amount = 8.0;
+        operator.operators[2].modulation_amount = 0.0;
+        operator.operators[3].modulation_amount = 0.0;
+        operator.operators[1].feedback = 0.0;
+        operator.operators[2].feedback = 0.0;
+        operator.operators[3].feedback = 0.0;
+        operator.oversampling = OversamplingModeDefinition::None;
+    }
+    let mut oversampled = definition.clone();
+    if let GeneratorDefinition::OperatorModulation(operator) = &mut oversampled.layers[0].generator
+    {
+        operator.oversampling = OversamplingModeDefinition::X2;
+    }
+
+    let alias_frequencies = [8_942.0_f64, 10_892.0, 12_843.0, 14_793.0];
+    let renders = [definition, oversampled].map(|value| {
+        let audio = render(&value, 257, 16_384, &[note_on()]);
+        assert_finite_and_audible(&audio);
+        audio.channels[0][2_048..].to_vec()
+    });
+    let alias_energy: Vec<f64> = renders
+        .iter()
+        .map(|samples| {
+            alias_frequencies
+                .iter()
+                .map(|frequency| {
+                    let amplitude = amplitude_at(samples, *frequency);
+                    amplitude * amplitude
+                })
+                .sum()
+        })
+        .collect();
+    assert!(
+        alias_energy[1] * 1.0e6 < alias_energy[0],
+        "alias energy {alias_energy:?}"
+    );
+}
+
+fn amplitude_at(samples: &[f32], frequency: f64) -> f64 {
+    let mut real = 0.0_f64;
+    let mut imaginary = 0.0_f64;
+    let mut window_sum = 0.0_f64;
+    #[allow(clippy::cast_precision_loss)]
+    let last = samples.len().saturating_sub(1).max(1) as f64;
+    for (index, sample) in samples.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let position = index as f64;
+        let window = 0.5 - 0.5 * (std::f64::consts::TAU * position / last).cos();
+        let phase = std::f64::consts::TAU * frequency * position / 48_000.0;
+        real += window * f64::from(*sample) * phase.cos();
+        imaginary -= window * f64::from(*sample) * phase.sin();
+        window_sum += window;
+    }
+    2.0 * real.hypot(imaginary) / window_sum
 }

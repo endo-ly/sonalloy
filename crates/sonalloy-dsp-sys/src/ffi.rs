@@ -11,16 +11,6 @@ pub(crate) struct DspVariableOscillator {
 }
 
 #[repr(C)]
-pub(crate) struct DspFilter {
-    _private: [u8; 0],
-}
-
-#[repr(C)]
-pub(crate) struct DspWavefolder {
-    _private: [u8; 0],
-}
-
-#[repr(C)]
 pub(crate) struct DspModalResonator {
     _private: [u8; 0],
 }
@@ -42,10 +32,6 @@ pub(crate) const WAVEFORM_SAW: c_int = 1;
 pub(crate) const WAVEFORM_TRIANGLE: c_int = 2;
 pub(crate) const WAVEFORM_SQUARE: c_int = 3;
 pub(crate) const WAVEFORM_PULSE: c_int = 4;
-pub(crate) const FILTER_LOW_PASS: c_int = 0;
-pub(crate) const FILTER_HIGH_PASS: c_int = 1;
-pub(crate) const FILTER_BAND_PASS: c_int = 2;
-pub(crate) const FILTER_NOTCH: c_int = 3;
 pub(crate) const CAPABILITY_SINE: c_uint = 1 << 0;
 pub(crate) const CAPABILITY_SAW: c_uint = 1 << 1;
 pub(crate) const CAPABILITY_TRIANGLE: c_uint = 1 << 2;
@@ -130,65 +116,6 @@ unsafe extern "C" {
         start_pulse_width: c_float,
         end_pulse_width: c_float,
         output: *mut c_float,
-        frames: c_uint,
-    ) -> c_int;
-
-    pub(crate) fn sonalloy_dsp_filter_create() -> *mut DspFilter;
-    pub(crate) fn sonalloy_dsp_filter_destroy(handle: *mut DspFilter);
-    pub(crate) fn sonalloy_dsp_filter_prepare(
-        handle: *mut DspFilter,
-        sample_rate: c_double,
-    ) -> c_int;
-    pub(crate) fn sonalloy_dsp_filter_reset(handle: *mut DspFilter) -> c_int;
-    pub(crate) fn sonalloy_dsp_filter_process(
-        handle: *mut DspFilter,
-        mode: c_int,
-        cutoff_hz: c_float,
-        resonance: c_float,
-        buffer: *mut c_float,
-        frames: c_uint,
-    ) -> c_int;
-    pub(crate) fn sonalloy_dsp_filter_process_ramp(
-        handle: *mut DspFilter,
-        mode: c_int,
-        start_cutoff_hz: c_float,
-        end_cutoff_hz: c_float,
-        resonance: c_float,
-        buffer: *mut c_float,
-        frames: c_uint,
-    ) -> c_int;
-    pub(crate) fn sonalloy_dsp_filter_process_ramp_with_resonance(
-        handle: *mut DspFilter,
-        mode: c_int,
-        start_cutoff_hz: c_float,
-        end_cutoff_hz: c_float,
-        start_resonance: c_float,
-        end_resonance: c_float,
-        buffer: *mut c_float,
-        frames: c_uint,
-    ) -> c_int;
-
-    pub(crate) fn sonalloy_dsp_wavefolder_create() -> *mut DspWavefolder;
-    pub(crate) fn sonalloy_dsp_wavefolder_destroy(handle: *mut DspWavefolder);
-    pub(crate) fn sonalloy_dsp_wavefolder_prepare(
-        handle: *mut DspWavefolder,
-        sample_rate: c_double,
-    ) -> c_int;
-    pub(crate) fn sonalloy_dsp_wavefolder_reset(handle: *mut DspWavefolder) -> c_int;
-    pub(crate) fn sonalloy_dsp_wavefolder_process(
-        handle: *mut DspWavefolder,
-        drive: c_float,
-        mix: c_float,
-        buffer: *mut c_float,
-        frames: c_uint,
-    ) -> c_int;
-    pub(crate) fn sonalloy_dsp_wavefolder_process_ramp(
-        handle: *mut DspWavefolder,
-        start_drive: c_float,
-        end_drive: c_float,
-        start_mix: c_float,
-        end_mix: c_float,
-        buffer: *mut c_float,
         frames: c_uint,
     ) -> c_int;
 

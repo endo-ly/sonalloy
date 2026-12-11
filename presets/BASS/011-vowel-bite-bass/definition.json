@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "metadata": {
     "name": "Vowel Bite Bass",
     "description": "Sine波のサブにデチューンした複数のSaw波を重ね、Formant共鳴で母音のような中域を作るベース。発音直後は低域の芯と粗いアタックが立ち、中域の共鳴が時間とともに開いてから落ち着く。短い発音では噛みつく輪郭が現れ、長音では母音の変化と低域の持続が分かれて聞こえる。",

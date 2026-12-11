@@ -245,7 +245,7 @@ impl LayerRuntime {
 
     fn reset(&mut self) -> Result<(), ProcessError> {
         self.generator.reset()?;
-        self.processors.reset()?;
+        self.processors.reset();
         self.delay.reset();
         self.envelope.reset();
         self.active = false;
@@ -256,8 +256,8 @@ impl LayerRuntime {
         Ok(())
     }
 
-    fn reset_state(&mut self) -> Result<(), ProcessError> {
-        self.processors.reset()?;
+    fn reset_state(&mut self) {
+        self.processors.reset();
         self.delay.reset();
         self.envelope.reset();
         self.active = false;
@@ -265,7 +265,6 @@ impl LayerRuntime {
         self.armed_sample_zone = None;
         self.choke_gain.reset(1.0);
         self.choking = false;
-        Ok(())
     }
 }
 
@@ -512,7 +511,7 @@ impl VoiceRuntime {
         } else {
             f32::from(request.note_number) * 100.0
         };
-        self.reset_note_state(compiled)?;
+        self.reset_note_state(compiled);
         self.activate_note(compiled, request, layer_selection, true, false)?;
         let target_offset = current_pitch - f32::from(request.note_number) * 100.0;
         self.pitch_glide.reset(target_offset);
@@ -711,7 +710,7 @@ impl VoiceRuntime {
                 if self.state == VoiceState::FadingOut {
                     self.complete_fade_out(compiled)?;
                 } else {
-                    self.reset_to_idle(compiled)?;
+                    self.reset_to_idle(compiled);
                 }
             } else if self.state == VoiceState::FadingOut && self.fade_out_remaining == 0 {
                 self.complete_fade_out(compiled)?;
@@ -725,7 +724,7 @@ impl VoiceRuntime {
         for layer in &mut self.layers {
             layer.reset()?;
         }
-        self.processors.reset()?;
+        self.processors.reset();
         self.clear_assignment_state(compiled);
         Ok(())
     }
@@ -742,7 +741,7 @@ impl VoiceRuntime {
         request: NoteRequest,
         layer_selection: &[PreparedLayerSelection],
     ) -> Result<(), ProcessError> {
-        self.reset_note_state(compiled)?;
+        self.reset_note_state(compiled);
         self.activate_note(compiled, request, layer_selection, true, false)
     }
 
@@ -775,7 +774,7 @@ impl VoiceRuntime {
         }
         self.initialize_source_state(compiled, note);
         if !self.has_active_layer() {
-            self.reset_to_idle(compiled)?;
+            self.reset_to_idle(compiled);
             return Ok(());
         }
         self.state = VoiceState::Active;
@@ -792,7 +791,7 @@ impl VoiceRuntime {
         if let Some(pending) = pending {
             self.activate_pending_note(compiled, pending)?;
         } else {
-            self.reset_to_idle(compiled)?;
+            self.reset_to_idle(compiled);
         }
         Ok(())
     }
@@ -803,16 +802,14 @@ impl VoiceRuntime {
         pending: PendingNote,
     ) -> Result<(), ProcessError> {
         let pending_layer_selection = std::mem::take(&mut self.pending_layer_selection);
-        let result = (|| {
-            self.reset_note_state(compiled)?;
-            self.activate_note(
-                compiled,
-                pending.request,
-                &pending_layer_selection,
-                pending.key_down,
-                pending.sustain_held,
-            )
-        })();
+        self.reset_note_state(compiled);
+        let result = self.activate_note(
+            compiled,
+            pending.request,
+            &pending_layer_selection,
+            pending.key_down,
+            pending.sustain_held,
+        );
         self.pending_layer_selection = pending_layer_selection;
         result
     }
@@ -929,13 +926,12 @@ impl VoiceRuntime {
         Ok(())
     }
 
-    fn reset_to_idle(&mut self, compiled: &CompiledInstrument) -> Result<(), ProcessError> {
+    fn reset_to_idle(&mut self, compiled: &CompiledInstrument) {
         for layer in &mut self.layers {
-            layer.reset_state()?;
+            layer.reset_state();
         }
-        self.processors.reset()?;
+        self.processors.reset();
         self.clear_assignment_state(compiled);
-        Ok(())
     }
 
     fn clear_assignment_state(&mut self, compiled: &CompiledInstrument) {
@@ -954,18 +950,17 @@ impl VoiceRuntime {
         self.reset_source_state(compiled);
     }
 
-    fn reset_note_state(&mut self, compiled: &CompiledInstrument) -> Result<(), ProcessError> {
+    fn reset_note_state(&mut self, compiled: &CompiledInstrument) {
         for layer in &mut self.layers {
-            layer.reset_state()?;
+            layer.reset_state();
         }
-        self.processors.reset()?;
+        self.processors.reset();
         self.pending = None;
         self.fade_out_total = 0;
         self.fade_out_remaining = 0;
         self.reset_source_state(compiled);
         self.pitch_glide.reset(0.0);
         self.pitch_glide_span = ValueSpan::linear(0.0, 0.0);
-        Ok(())
     }
 
     fn initialize_source_state(&mut self, compiled: &CompiledInstrument, note: NoteRequest) {

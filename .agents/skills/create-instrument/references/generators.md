@@ -64,9 +64,9 @@ Dynamic Parameter：`pulse_width`
 | Field | Range | Dynamic | 意味 |
 |---|---|---|---|
 | `hard_sync.ratio` | 1〜16 | Yes | Masterに対するSlaveの周波数比。Log2 |
-| `waveshaping.amount` | 0〜1 | Yes | Saturationの深さ。0で原形、大きいほど強く歪む。Dry / Wetを`amount`でCrossfadeする |
+| `waveshaping.amount` | 0〜1 | Yes | Saturationの深さ。0で無歪み、大きいほど強く歪む。Dry / Wetを`amount`でCrossfadeする |
 | `phase_distortion.amount` | 0〜1 | Yes | 位相曲線の歪み。0で原形、1で最大 |
-| `wavefold.amount` | 0〜1 | Yes | 波形の折り返し量。0で原形、大きいほど折り返しが増える |
+| `wavefold.amount` | 0〜1 | Yes | 波形の折り返し量。0で折り返しなし、大きいほど折り返しが増える |
 | `feedback.amount` | 0〜1 | Yes | 直前Sampleを入力側へ戻す量。0で無効 |
 | `unison.voices` | 2〜8 | No | UnisonのVoice数 |
 | `unison.detune_cents` | 有限の非負値 | Yes | 各VoiceのDetune幅。正負両側のPitch比率が有限かつ正であること |
@@ -350,7 +350,8 @@ A/BのChannel数不一致はCompile Errorです。
         "envelope": { "attack_seconds": 0.0, "decay_seconds": 0.04, "sustain_level": 1.0, "release_seconds": 0.04 } }
     ],
     "phase_reset": true,
-    "unison": null
+    "unison": null,
+    "oversampling": "2x"
   }
 }
 ```
@@ -363,10 +364,11 @@ A/BのChannel数不一致はCompile Errorです。
 | `operators[].detune_cents` | 有限値 | Yes | 周波数のPitch Offset。有限で正のPitch比率が必要 |
 | `operators[].level` | 0〜1 | Yes | Carrierの出力音量（Carrierのみ） |
 | `operators[].modulation_amount` | Mode依存 | Yes | Phase / Frequencyは0〜8、Amplitude / Ringは0〜1 |
-| `operators[].feedback` | 0〜1 | Yes | 直前Sampleで自己変調する量（Phase / Frequencyのみ） |
+| `operators[].feedback` | 0〜1 | Yes | 直前2 Sampleの平均で自己変調する量（Phase / Frequencyのみ） |
 | `operators[].phase` | 0〜1 | No | 初期位相 |
 | `operators[].envelope` | ADSR | No | Operator個別のADSR |
 | `unison.voices` | 1〜4 | No | UnisonのVoice数 |
+| `oversampling` | `none` / `2x` / `4x` | No | Operator Engineのオーバーサンプリング倍率（既定`2x`） |
 
 制約：
 

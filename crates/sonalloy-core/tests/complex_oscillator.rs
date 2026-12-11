@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use approx::assert_relative_eq;
 use sonalloy_core::{
-    AdsrDefinition, CompileContext, GeneratorDefinition, HardSyncDefinition, InstrumentDefinition,
-    InstrumentProcessor, OscillatorDefinition, OscillatorFeedbackDefinition, OscillatorWaveform,
-    PhaseDistortionDefinition, ProcessSpec, RenderRequest, ScheduledEvent, UnisonDefinition,
-    WavefoldDefinition, WaveshapingDefinition, compile_instrument, render_instrument,
+    AdsrDefinition, AudioAnalysisOptions, CompileContext, GeneratorDefinition, HardSyncDefinition,
+    InstrumentDefinition, InstrumentProcessor, OscillatorDefinition, OscillatorFeedbackDefinition,
+    OscillatorWaveform, PhaseDistortionDefinition, ProcessSpec, RenderRequest, RenderedAudio,
+    ScheduledEvent, UnisonDefinition, WavefoldDefinition, WaveshapingDefinition,
+    analyze_rendered_audio, compile_instrument, render_instrument,
 };
 
 fn definition() -> InstrumentDefinition {
@@ -359,34 +360,87 @@ fn complex_runtime_is_finite_stereo_and_parameter_sweeps_render() {
 }
 
 #[test]
-fn zero_waveshaping_is_an_exact_identity() {
-    let mut baseline = definition();
-    baseline.layers[0].generator = GeneratorDefinition::Oscillator(oscillator(
-        OscillatorWaveform::Saw,
-        None,
-        None,
-        None,
-        None,
-    ));
-    let mut identity = baseline.clone();
-    if let GeneratorDefinition::Oscillator(oscillator) = &mut identity.layers[0].generator {
-        oscillator.waveshaping = Some(WaveshapingDefinition { amount: 0.0 });
+fn nonlinear_amount_changes_are_continuous_across_zero_and_host_blocks() {
+    let mut definition = definition();
+    let mut oscillator = oscillator(OscillatorWaveform::Saw, None, Some(0.0), None, None);
+    oscillator.waveshaping = Some(WaveshapingDefinition { amount: 0.0 });
+    definition.layers[0].generator = GeneratorDefinition::Oscillator(oscillator);
+    let mut small_definition = definition.clone();
+    if let GeneratorDefinition::Oscillator(oscillator) = &mut small_definition.layers[0].generator {
+        oscillator.wavefold = Some(WavefoldDefinition { amount: 1.0e-3 });
+        oscillator.waveshaping = Some(WaveshapingDefinition { amount: 1.0e-3 });
     }
 
-    let baseline_audio = render(&baseline, 257, 2_048, &[note_on()]);
-    let identity_audio = render(&identity, 257, 2_048, &[note_on()]);
-    for (baseline, identity) in baseline_audio.channels.iter().zip(&identity_audio.channels) {
-        assert_eq!(
-            baseline
-                .iter()
-                .map(|sample| sample.to_bits())
-                .collect::<Vec<_>>(),
-            identity
-                .iter()
-                .map(|sample| sample.to_bits())
-                .collect::<Vec<_>>()
-        );
+    let compile = |value: &InstrumentDefinition| {
+        compile_instrument(
+            value,
+            &CompileContext {
+                definition_base_dir: PathBuf::from("."),
+                process_spec: ProcessSpec::new(48_000.0, 32, 0, 2).expect("valid process spec"),
+            },
+        )
+        .instrument
+        .expect("oscillator compiles")
+    };
+    let events = |compiled: &sonalloy_core::CompiledInstrument| {
+        let mut events = vec![note_on()];
+        for id in [
+            "layer.body.generator.wavefold",
+            "layer.body.generator.waveshape",
+        ] {
+            let parameter = compiled
+                .parameter_handle(id)
+                .expect("nonlinear amount handle");
+            let descriptor = compiled
+                .parameter_descriptor(parameter)
+                .expect("nonlinear amount descriptor");
+            events.push(ScheduledEvent {
+                absolute_frame: 33,
+                kind: sonalloy_core::ProcessEventKind::ParameterRamp {
+                    catalog_revision: compiled.parameter_catalog_revision(),
+                    parameter,
+                    from_normalized: descriptor.normalize(0.0).expect("zero normalizes"),
+                    to_normalized: descriptor.normalize(0.8).expect("maximum normalizes"),
+                    duration_frames: 512,
+                },
+            });
+        }
+        events
+    };
+    let zero_events = events(&compile(&definition));
+    let small_events = events(&compile(&small_definition));
+    let zero = render(&definition, 32, 2_048, &zero_events);
+    let small = render(&small_definition, 32, 2_048, &small_events);
+
+    let mut difference = Vec::with_capacity(zero.channels.len());
+    let mut maximum = 0.0_f32;
+    for (zero, small) in zero.channels.iter().zip(&small.channels) {
+        let channel: Vec<f32> = zero
+            .iter()
+            .zip(small)
+            .map(|(zero, small)| {
+                let value = zero - small;
+                maximum = maximum.max(value.abs());
+                value
+            })
+            .collect();
+        difference.push(channel);
     }
+    let analysis = analyze_rendered_audio(
+        &RenderedAudio {
+            sample_rate: zero.sample_rate,
+            channels: difference,
+        },
+        AudioAnalysisOptions::default(),
+    )
+    .expect("difference analyzes");
+    assert!(maximum > 0.0, "reference amount did not reach the state");
+    assert!(maximum < 1.0e-2, "difference amplitude {maximum}");
+    assert_eq!(
+        analysis.continuity.discontinuity_count, 0,
+        "difference discontinuities at {:?}",
+        analysis.continuity.first_discontinuity_frames
+    );
 }
 
 #[test]

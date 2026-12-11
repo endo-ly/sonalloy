@@ -89,6 +89,26 @@ impl ProcessorDefinition {
     }
 }
 
+/// Oversampling applied by a nonlinear processor or generator stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OversamplingModeDefinition {
+    /// Use the engine sample rate.
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    /// Use twice the engine sample rate.
+    #[serde(rename = "2x")]
+    X2,
+    /// Use four times the engine sample rate.
+    #[serde(rename = "4x")]
+    X4,
+}
+
+pub(crate) fn default_oversampling_2x() -> OversamplingModeDefinition {
+    OversamplingModeDefinition::X2
+}
+
 /// Output mode selected from the state-variable filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

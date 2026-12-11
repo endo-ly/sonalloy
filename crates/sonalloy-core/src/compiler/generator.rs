@@ -21,12 +21,12 @@ use crate::asset::{
 use crate::definition::{
     AdditiveDefinition, AssetReference, FormantDefinition, GeneratorDefinition, GranularDefinition,
     ModalDefinition, MonoChannelMode, NoiseColor, OperatorAlgorithm, OperatorModulationDefinition,
-    OperatorModulationMode, OscillatorDefinition, OscillatorWaveform, PhysicalExciterDefinition,
-    PhysicalStringDefinition, SampleNormalizationDefinition, SampleNormalizationMeasure,
-    SampleNormalizationScope, SampleNoteOffBehavior, SamplePlaybackDirection, SampleTimeDefinition,
-    SampleZoneDefinition, SpectralDefinition, UnisonDefinition, WaveSequenceDefinition,
-    WaveSequenceDirection, WaveSequenceDurationDefinition, WaveSequenceStepPlayback,
-    WavetableDefinition,
+    OperatorModulationMode, OscillatorDefinition, OscillatorWaveform, OversamplingModeDefinition,
+    PhysicalExciterDefinition, PhysicalStringDefinition, SampleNormalizationDefinition,
+    SampleNormalizationMeasure, SampleNormalizationScope, SampleNoteOffBehavior,
+    SamplePlaybackDirection, SampleTimeDefinition, SampleZoneDefinition, SpectralDefinition,
+    UnisonDefinition, WaveSequenceDefinition, WaveSequenceDirection,
+    WaveSequenceDurationDefinition, WaveSequenceStepPlayback, WavetableDefinition,
 };
 use crate::diagnostics::{Diagnostic, DiagnosticCode};
 use crate::parameter::generator::{
@@ -796,6 +796,8 @@ pub struct CompiledOperatorModulation {
     pub unison: Arc<CompiledUnison>,
     /// Safe operator frequency limit for this process sample rate.
     pub effective_max_frequency: f32,
+    /// Oversampling factor applied to the operator engine.
+    pub oversampling: OversamplingModeDefinition,
 }
 
 impl CompiledSampleZone {
@@ -1598,6 +1600,7 @@ fn compile_operator_modulation(
         unison_spread,
         unison: Arc::new(compile_unison(operator_modulation.unison)),
         effective_max_frequency,
+        oversampling: operator_modulation.oversampling,
     }
 }
 

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::processor::{OversamplingModeDefinition, default_oversampling_2x};
 use super::range_message;
 use super::{LayerTriggerDefinition, LayerTriggerEvent, validate_range};
 use crate::diagnostics::{Diagnostic, DiagnosticCode};
@@ -531,6 +532,9 @@ pub struct OperatorModulationDefinition {
     /// Optional operator-engine unison configuration.
     #[serde(default)]
     pub unison: Option<UnisonDefinition>,
+    /// Oversampling factor applied to the operator engine.
+    #[serde(default = "default_oversampling_2x")]
+    pub oversampling: OversamplingModeDefinition,
 }
 
 /// Audio-rate interaction mode used by an operator modulation generator.
@@ -2465,11 +2469,12 @@ mod tests {
         AdsrDefinition, AssetReference, GeneratorDefinition, InstrumentDefinition,
         LayerTriggerDefinition, LayerTriggerEvent, MonoChannelMode, NoiseColor, NoiseDefinition,
         OperatorAlgorithm, OperatorDefinition, OperatorModulationDefinition,
-        OperatorModulationMode, OscillatorDefinition, OscillatorWaveform, SampleDefinition,
-        SampleInterpolation, SampleLoopDefinition, SampleNormalizationDefinition,
-        SampleNormalizationMeasure, SampleNormalizationScope, SampleNoteOffBehavior,
-        SamplePlaybackDirection, SampleRegionDefinition, SampleTimeDefinition,
-        SampleZoneDefinition, SampleZonePlaybackDefinition, UnisonDefinition, WavetableDefinition,
+        OperatorModulationMode, OscillatorDefinition, OscillatorWaveform,
+        OversamplingModeDefinition, SampleDefinition, SampleInterpolation, SampleLoopDefinition,
+        SampleNormalizationDefinition, SampleNormalizationMeasure, SampleNormalizationScope,
+        SampleNoteOffBehavior, SamplePlaybackDirection, SampleRegionDefinition,
+        SampleTimeDefinition, SampleZoneDefinition, SampleZonePlaybackDefinition, UnisonDefinition,
+        WavetableDefinition,
     };
     use crate::diagnostics::DiagnosticCode;
     use crate::{
@@ -2691,6 +2696,7 @@ mod tests {
             ],
             phase_reset: true,
             unison: None,
+            oversampling: OversamplingModeDefinition::X2,
         }
     }
 

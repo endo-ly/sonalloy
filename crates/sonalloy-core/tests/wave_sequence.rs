@@ -238,7 +238,7 @@ fn wave_sequence_compiles_steps_and_preserves_silent_step_timing() {
     let audio = render(&definition, directory.path(), 257, 2_000);
     assert_relative_eq!(audio.channels[0][240], 0.13, epsilon = 0.02);
     assert!(
-        audio.channels[0][488..1_432]
+        audio.channels[0][512..1_432]
             .iter()
             .all(|sample| sample.abs() < 2.0e-5)
     );

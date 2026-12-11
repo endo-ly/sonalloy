@@ -285,6 +285,7 @@ enum InspectGenerator {
         output_mode: &'static str,
         mode: &'static str,
         algorithm: &'static str,
+        oversampling: &'static str,
         evaluation_order: Vec<usize>,
         incoming_masks: Vec<u8>,
         carrier_operators: Vec<usize>,
@@ -2003,6 +2004,7 @@ fn inspect_operator_generator(
             output_mode: output_mode_name(generator.output_mode()),
             mode: operator_mode_name(operator.mode),
             algorithm: operator_algorithm_name(operator.algorithm),
+            oversampling: oversampling_name(operator.oversampling),
             evaluation_order: operator
                 .topology
                 .evaluation_order
@@ -2027,6 +2029,14 @@ fn inspect_operator_generator(
         },
         "enabled",
     )
+}
+
+fn oversampling_name(mode: sonalloy_core::OversamplingModeDefinition) -> &'static str {
+    match mode {
+        sonalloy_core::OversamplingModeDefinition::None => "none",
+        sonalloy_core::OversamplingModeDefinition::X2 => "2x",
+        sonalloy_core::OversamplingModeDefinition::X4 => "4x",
+    }
 }
 
 fn operator_mode_name(mode: sonalloy_core::OperatorModulationMode) -> &'static str {
@@ -3070,6 +3080,7 @@ fn print_operator_generator(layer_id: &str, generator: &InspectGenerator) {
         output_mode,
         mode,
         algorithm,
+        oversampling,
         evaluation_order,
         incoming_masks,
         carrier_operators,
@@ -3087,7 +3098,7 @@ fn print_operator_generator(layer_id: &str, generator: &InspectGenerator) {
         "layer {layer_id}: enabled true generator operator_modulation/{mode} output_mode {output_mode}"
     );
     println!(
-        "  algorithm: {algorithm} evaluation_order: {evaluation_order:?} carrier_operators: {carrier_operators:?}"
+        "  algorithm: {algorithm} oversampling: {oversampling} evaluation_order: {evaluation_order:?} carrier_operators: {carrier_operators:?}"
     );
     println!(
         "  incoming_masks: {incoming_masks:?} phase_reset: {phase_reset} unison_voices: {unison_voices}"

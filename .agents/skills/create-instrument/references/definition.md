@@ -8,7 +8,7 @@
 
 | Field | 内容 |
 |---|---|
-| `schema_version` | スキーマ版。現在は`6`。それ以外はUnsupportedとして拒否 |
+| `schema_version` | スキーマ版。現在は`7`。それ以外はUnsupportedとして拒否 |
 | `external_audio` | 外部Audio入力のChannel構成（省略可）。使用する場合はMonoまたはStereoを指定 |
 | `metadata` | `name`、`author`、`description`、`category`、`tags`、`recommended_range` |
 | `performance` | `mode`が`polyphonic`または`monophonic`。Modeごとに必要なFieldが異なる |
@@ -23,7 +23,7 @@
 
 ```json
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "metadata": { "name": "Basic Poly Synth", "author": null, "description": "..." },
   "external_audio": null,
   "performance": { "mode": "polyphonic", "polyphony": 16, "voice_stealing": "quietest_releasing_then_oldest" },

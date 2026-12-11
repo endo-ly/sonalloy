@@ -46,8 +46,6 @@ FetchContent_Populate(daisysp)
 add_library(DaisySP STATIC
     ${daisysp_SOURCE_DIR}/Source/Synthesis/oscillator.cpp
     ${daisysp_SOURCE_DIR}/Source/Synthesis/variableshapeosc.cpp
-    ${daisysp_SOURCE_DIR}/Source/Filters/svf.cpp
-    ${daisysp_SOURCE_DIR}/Source/Effects/wavefolder.cpp
     ${daisysp_SOURCE_DIR}/Source/PhysicalModeling/resonator.cpp
 )
 target_compile_features(DaisySP PUBLIC cxx_std_14)
