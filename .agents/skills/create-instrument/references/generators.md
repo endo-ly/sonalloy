@@ -56,7 +56,8 @@ Dynamic Parameter：`pulse_width`
     "phase_distortion": { "amount": 0.55 },
     "wavefold": { "amount": 0.25 },
     "feedback": { "amount": 0.3 },
-    "unison": { "voices": 5, "detune_cents": 18.0, "stereo_spread": 0.85, "phase_spread": 0.0 }
+    "unison": { "voices": 5, "detune_cents": 18.0, "stereo_spread": 0.85, "phase_spread": 0.25 },
+    "nonlinear_scope": "per_voice"
   }
 }
 ```
@@ -72,13 +73,13 @@ Dynamic Parameter：`pulse_width`
 | `unison.detune_cents` | 有限の非負値 | Yes | 各VoiceのDetune幅。正負両側のPitch比率が有限かつ正であること |
 | `unison.stereo_spread` | 0〜1 | Yes | 左右への配置幅 |
 | `unison.phase_spread` | 0〜1 | No | 各Voiceの位相ばらつき |
+| `nonlinear_scope` | `post_mix` / `per_voice` | No | WaveshapingとWavefoldをUnison加算後に1回適用するか、各Voiceへ個別適用するか。省略時`post_mix` |
 
 制約：
 
-- Hard SyncはSine以外のWaveformで使えます。Hard Syncを使うときは`phase`を0にします
+- Hard SyncはSine以外のWaveformで使えます。初期位相`phase`と`unison.phase_spread`はHard Syncの有効時も指定できます
 - Phase DistortionとFeedbackはSine専用で、Hard Syncとは併用できません
 - Wavefoldは全Waveformで使えます
-- Hard SyncとUnisonを組み合わせるときは、`unison.phase_spread`を0にします
 
 Dynamic Parameter：`sync_ratio`、`waveshape`、`phase_distortion`、`wavefold`、`oscillator_feedback`、`unison_detune`、`unison_spread`
 

@@ -15,10 +15,12 @@ pub(crate) enum SvfMode {
     BandPass,
     /// Notch output.
     Notch,
+    /// Peaking equalizer band.
+    Peak,
 }
 
 /// Coefficients shared by every channel that uses the same cutoff and resonance.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct SvfCoefficients {
     a1: f64,
     a2: f64,
@@ -30,21 +32,34 @@ pub(crate) struct SvfCoefficients {
 
 impl SvfCoefficients {
     /// Compute the trapezoidal coefficients for one mode and parameter set.
-    pub(crate) fn compute(sample_rate: f64, mode: SvfMode, cutoff_hz: f32, q: f32) -> Self {
+    ///
+    /// `gain_db` is only used by the peaking and shelving modes.
+    pub(crate) fn compute(
+        sample_rate: f64,
+        mode: SvfMode,
+        cutoff_hz: f32,
+        q: f32,
+        gain_db: f32,
+    ) -> Self {
         let max_cutoff = MAX_CUTOFF_RATIO * sample_rate;
         let cutoff = f64::from(cutoff_hz).clamp(MIN_CUTOFF_HZ.min(max_cutoff), max_cutoff);
         let q = f64::from(q).max(MIN_Q);
+        let amplitude = 10.0_f64.powf(f64::from(gain_db) / 40.0);
         let g = (std::f64::consts::PI * cutoff / sample_rate).tan();
-        let k = 1.0 / q;
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
+        let mut k = 1.0 / q;
         let (m0, m1, m2) = match mode {
             SvfMode::LowPass => (0.0, 0.0, 1.0),
             SvfMode::HighPass => (1.0, -k, -1.0),
             SvfMode::BandPass => (0.0, k, 0.0),
             SvfMode::Notch => (1.0, -k, 0.0),
+            SvfMode::Peak => {
+                k = 1.0 / (q * amplitude);
+                (1.0, k * (amplitude * amplitude - 1.0), 0.0)
+            }
         };
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
         Self {
             a1,
             a2,
@@ -112,9 +127,15 @@ mod tests {
         (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
     }
 
-    fn measured_gain(mode: SvfMode, cutoff_hz: f32, q: f32, frequency_hz: f64) -> f32 {
+    fn measured_gain(
+        mode: SvfMode,
+        cutoff_hz: f32,
+        q: f32,
+        gain_db: f32,
+        frequency_hz: f64,
+    ) -> f32 {
         let input = sine(frequency_hz);
-        let coefficients = SvfCoefficients::compute(SAMPLE_RATE, mode, cutoff_hz, q);
+        let coefficients = SvfCoefficients::compute(SAMPLE_RATE, mode, cutoff_hz, q, gain_db);
         let mut filter = SvfFilter::default();
         let output: Vec<f32> = input
             .iter()
@@ -125,13 +146,24 @@ mod tests {
     }
 
     #[test]
+    fn equalizer_modes_reach_their_target_gain() {
+        let gain_db = 6.0_f32;
+        let target = 10.0_f32.powf(gain_db / 20.0);
+        let peak = measured_gain(SvfMode::Peak, 1_000.0, 1.0, gain_db, 1_000.0);
+        assert!(
+            (peak / target - 1.0).abs() < 0.005,
+            "peak gain {peak}, target {target}"
+        );
+    }
+
+    #[test]
     fn each_mode_meets_its_corner_response() {
         let cutoff = 1_000.0_f32;
         let q = std::f32::consts::FRAC_1_SQRT_2;
-        let low_pass = measured_gain(SvfMode::LowPass, cutoff, q, 1_000.0);
-        let high_pass = measured_gain(SvfMode::HighPass, cutoff, q, 1_000.0);
-        let band_pass = measured_gain(SvfMode::BandPass, cutoff, q, 1_000.0);
-        let notch = measured_gain(SvfMode::Notch, cutoff, q, 1_000.0);
+        let low_pass = measured_gain(SvfMode::LowPass, cutoff, q, 0.0, 1_000.0);
+        let high_pass = measured_gain(SvfMode::HighPass, cutoff, q, 0.0, 1_000.0);
+        let band_pass = measured_gain(SvfMode::BandPass, cutoff, q, 0.0, 1_000.0);
+        let notch = measured_gain(SvfMode::Notch, cutoff, q, 0.0, 1_000.0);
 
         let corner = std::f32::consts::FRAC_1_SQRT_2;
         assert!((low_pass - corner).abs() < 0.004, "low pass {low_pass}");
@@ -148,7 +180,8 @@ mod tests {
         for (index, sample) in input.iter().enumerate() {
             let cutoff = if index % 2 == 0 { 20.0 } else { 18_000.0 };
             let q = if index % 4 < 2 { 0.707 } else { 40.0 };
-            let coefficients = SvfCoefficients::compute(SAMPLE_RATE, SvfMode::LowPass, cutoff, q);
+            let coefficients =
+                SvfCoefficients::compute(SAMPLE_RATE, SvfMode::LowPass, cutoff, q, 0.0);
             let output = filter.process_with_coeffs(*sample, &coefficients);
             assert!(output.is_finite());
             maximum = maximum.max(output.abs());
@@ -159,7 +192,8 @@ mod tests {
     #[test]
     fn reset_reproduces_the_initial_output() {
         let input = sine(500.0);
-        let coefficients = SvfCoefficients::compute(SAMPLE_RATE, SvfMode::HighPass, 900.0, 1.5);
+        let coefficients =
+            SvfCoefficients::compute(SAMPLE_RATE, SvfMode::HighPass, 900.0, 1.5, 0.0);
         let mut filter = SvfFilter::default();
         let first: Vec<f32> = input
             .iter()

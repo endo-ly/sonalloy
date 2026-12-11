@@ -47,6 +47,7 @@ fn oscillator(
         wavefold: wavefold.map(|amount| WavefoldDefinition { amount }),
         feedback: feedback.map(|amount| OscillatorFeedbackDefinition { amount }),
         unison,
+        nonlinear_scope: sonalloy_core::NonlinearScopeDefinition::default(),
     }
 }
 
@@ -105,6 +106,7 @@ fn definition_validation_rejects_unsupported_phase_domain_combinations() {
         wavefold: Some(WavefoldDefinition { amount: 0.5 }),
         feedback: Some(OscillatorFeedbackDefinition { amount: 0.5 }),
         unison: None,
+        nonlinear_scope: sonalloy_core::NonlinearScopeDefinition::default(),
     });
 
     let diagnostics = value.validate();
@@ -622,5 +624,86 @@ fn reset_matches_a_fresh_complex_runtime() {
     }
     for (first, reset) in first_right.iter().zip(reset_right) {
         assert_relative_eq!(*first, reset, epsilon = 1.0e-6);
+    }
+}
+
+#[test]
+fn hard_sync_accepts_initial_phase_and_phase_spread() {
+    let mut value = definition();
+    let mut hard_sync = oscillator(
+        OscillatorWaveform::Saw,
+        None,
+        None,
+        None,
+        Some(UnisonDefinition {
+            voices: 2,
+            detune_cents: 0.0,
+            stereo_spread: 0.0,
+            phase_spread: 0.5,
+        }),
+    );
+    hard_sync.phase = 0.25;
+    hard_sync.hard_sync = Some(HardSyncDefinition { ratio: 2.0 });
+    value.layers[0].generator = GeneratorDefinition::Oscillator(hard_sync);
+    assert_eq!(value.validate(), [] as [sonalloy_core::Diagnostic; 0]);
+
+    let first = render(&value, 64, 2_048, &[note_on()]);
+    let GeneratorDefinition::Oscillator(oscillator) = &mut value.layers[0].generator else {
+        panic!("definition holds an oscillator");
+    };
+    oscillator.phase = 0.75;
+    let second = render(&value, 64, 2_048, &[note_on()]);
+    let difference = first.channels[0]
+        .iter()
+        .zip(&second.channels[0])
+        .map(|(left, right)| (left - right).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        difference > 0.01,
+        "initial phase had no effect: {difference}"
+    );
+}
+
+#[test]
+fn per_voice_nonlinear_scope_changes_the_unison_render() {
+    let mut post_mix = definition();
+    let mut source = oscillator(
+        OscillatorWaveform::Saw,
+        None,
+        Some(0.7),
+        None,
+        Some(UnisonDefinition {
+            voices: 3,
+            detune_cents: 24.0,
+            stereo_spread: 0.6,
+            phase_spread: 0.2,
+        }),
+    );
+    source.waveshaping = Some(WaveshapingDefinition { amount: 0.5 });
+    source.nonlinear_scope = sonalloy_core::NonlinearScopeDefinition::PostMix;
+    post_mix.layers[0].generator = GeneratorDefinition::Oscillator(source);
+
+    let mut per_voice = post_mix.clone();
+    let GeneratorDefinition::Oscillator(oscillator) = &mut per_voice.layers[0].generator else {
+        panic!("definition holds an oscillator");
+    };
+    oscillator.nonlinear_scope = sonalloy_core::NonlinearScopeDefinition::PerVoice;
+
+    let post_mix_audio = render(&post_mix, 64, 4_096, &[note_on()]);
+    let per_voice_audio = render(&per_voice, 64, 4_096, &[note_on()]);
+    let difference = post_mix_audio.channels[0]
+        .iter()
+        .zip(&per_voice_audio.channels[0])
+        .map(|(left, right)| (left - right).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        difference > 0.01,
+        "nonlinear scope had no effect: {difference}"
+    );
+
+    let whole = render(&per_voice, 256, 4_096, &[note_on()]);
+    let split = render(&per_voice, 32, 4_096, &[note_on()]);
+    for (whole, split) in whole.channels[0].iter().zip(&split.channels[0]) {
+        assert!((whole - split).abs() < 1.0e-5);
     }
 }

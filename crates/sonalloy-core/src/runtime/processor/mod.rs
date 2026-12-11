@@ -18,6 +18,8 @@ mod phaser;
 mod resonator;
 mod reverb;
 mod spectral_morph;
+#[cfg(test)]
+mod test_support;
 mod transient_shaper;
 mod vocoder;
 
@@ -73,6 +75,8 @@ pub(crate) enum ProcessorTargetSpan {
         low_gain_db: ValueSpan,
         mid_gain_db: ValueSpan,
         high_gain_db: ValueSpan,
+        low_q: ValueSpan,
+        high_q: ValueSpan,
     },
     Formant {
         vowel_position: ValueSpan,
@@ -171,9 +175,9 @@ pub(crate) struct LayerProcessorChain {
 
 enum LayerProcessorRuntime {
     Filter(SvfProcessorRuntime),
-    LadderFilter(LadderFilterRuntime),
-    Drive,
-    Eq(EqRuntime),
+    LadderFilter(Box<LadderFilterRuntime>),
+    Drive(Box<DriveRuntime>),
+    Eq(Box<EqRuntime>),
     Formant(FormantProcessorRuntime),
     Resonator(ResonatorRuntime),
     Bitcrusher(BitcrusherRuntime),
@@ -195,24 +199,26 @@ impl LayerProcessorChain {
                         output_mode,
                     )));
                 }
-                CompiledProcessorKind::LadderFilter(_) => {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let sample_rate = spec.sample_rate as f32;
-                    runtime.push(LayerProcessorRuntime::LadderFilter(
-                        LadderFilterRuntime::new(sample_rate),
-                    ));
+                CompiledProcessorKind::LadderFilter(value) => {
+                    runtime.push(LayerProcessorRuntime::LadderFilter(Box::new(
+                        LadderFilterRuntime::new(value, spec),
+                    )));
                 }
-                CompiledProcessorKind::Drive(_) => {
-                    runtime.push(LayerProcessorRuntime::Drive);
+                CompiledProcessorKind::Drive(value) => {
+                    runtime.push(LayerProcessorRuntime::Drive(Box::new(DriveRuntime::new(
+                        value,
+                        spec,
+                        output_mode,
+                    )?)));
                 }
                 CompiledProcessorKind::Eq(value) => {
                     #[allow(clippy::cast_possible_truncation)]
                     let sample_rate = spec.sample_rate as f32;
-                    runtime.push(LayerProcessorRuntime::Eq(EqRuntime::new(
+                    runtime.push(LayerProcessorRuntime::Eq(Box::new(EqRuntime::new(
                         value,
                         sample_rate,
                         output_mode,
-                    )?));
+                    )?)));
                 }
                 CompiledProcessorKind::Resonator(value) => {
                     runtime.push(LayerProcessorRuntime::Resonator(ResonatorRuntime::new(
@@ -224,12 +230,13 @@ impl LayerProcessorChain {
                     #[allow(clippy::cast_possible_truncation)]
                     let sample_rate = spec.sample_rate as f32;
                     runtime.push(LayerProcessorRuntime::Formant(
-                        FormantProcessorRuntime::new(&value.profiles, sample_rate)?,
+                        FormantProcessorRuntime::new(&value.profiles, sample_rate, value.topology)?,
                     ));
                 }
-                CompiledProcessorKind::Bitcrusher(_) => {
+                CompiledProcessorKind::Bitcrusher(value) => {
                     runtime.push(LayerProcessorRuntime::Bitcrusher(BitcrusherRuntime::new(
-                        output_mode,
+                        value,
+                        spec.sample_rate,
                     )));
                 }
                 CompiledProcessorKind::Chorus(_)
@@ -281,17 +288,27 @@ impl LayerProcessorChain {
                         drive,
                     },
                 ) => runtime.process_mono(cutoff, resonance, drive, buffer)?,
-                (LayerProcessorRuntime::Drive, ProcessorTargetSpan::Drive { amount, mix }) => {
-                    DriveRuntime::process_mono(amount, mix, buffer)?;
-                }
+                (
+                    LayerProcessorRuntime::Drive(runtime),
+                    ProcessorTargetSpan::Drive { amount, mix },
+                ) => runtime.process_mono(amount, mix, buffer)?,
                 (
                     LayerProcessorRuntime::Eq(runtime),
                     ProcessorTargetSpan::Eq {
                         low_gain_db,
                         mid_gain_db,
                         high_gain_db,
+                        low_q,
+                        high_q,
                     },
-                ) => runtime.process_mono(low_gain_db, mid_gain_db, high_gain_db, buffer)?,
+                ) => runtime.process_mono(
+                    low_gain_db,
+                    mid_gain_db,
+                    high_gain_db,
+                    low_q,
+                    high_q,
+                    buffer,
+                )?,
                 (
                     LayerProcessorRuntime::Formant(runtime),
                     ProcessorTargetSpan::Formant {
@@ -353,17 +370,28 @@ impl LayerProcessorChain {
                         drive,
                     },
                 ) => runtime.process_stereo(cutoff, resonance, drive, left, right)?,
-                (LayerProcessorRuntime::Drive, ProcessorTargetSpan::Drive { amount, mix }) => {
-                    DriveRuntime::process_stereo(amount, mix, left, right)?;
-                }
+                (
+                    LayerProcessorRuntime::Drive(runtime),
+                    ProcessorTargetSpan::Drive { amount, mix },
+                ) => runtime.process_stereo(amount, mix, left, right)?,
                 (
                     LayerProcessorRuntime::Eq(runtime),
                     ProcessorTargetSpan::Eq {
                         low_gain_db,
                         mid_gain_db,
                         high_gain_db,
+                        low_q,
+                        high_q,
                     },
-                ) => runtime.process_stereo(low_gain_db, mid_gain_db, high_gain_db, left, right)?,
+                ) => runtime.process_stereo(
+                    low_gain_db,
+                    mid_gain_db,
+                    high_gain_db,
+                    low_q,
+                    high_q,
+                    left,
+                    right,
+                )?,
                 (
                     LayerProcessorRuntime::Formant(runtime),
                     ProcessorTargetSpan::Formant {
@@ -419,7 +447,7 @@ impl LayerProcessorChain {
             match processor {
                 LayerProcessorRuntime::Filter(runtime) => runtime.reset(),
                 LayerProcessorRuntime::LadderFilter(runtime) => runtime.reset(),
-                LayerProcessorRuntime::Drive => {}
+                LayerProcessorRuntime::Drive(runtime) => runtime.reset(),
                 LayerProcessorRuntime::Eq(runtime) => runtime.reset(),
                 LayerProcessorRuntime::Formant(runtime) => runtime.reset(),
                 LayerProcessorRuntime::Resonator(runtime) => runtime.reset(),
@@ -451,6 +479,8 @@ impl ProcessorTargetSpan {
                 low_gain_db: zero,
                 mid_gain_db: zero,
                 high_gain_db: zero,
+                low_q: zero,
+                high_q: zero,
             },
             CompiledProcessorKind::Formant(_) => Self::Formant {
                 vowel_position: zero,
@@ -569,10 +599,14 @@ impl ProcessorTargetSpan {
                 low_gain_db,
                 mid_gain_db,
                 high_gain_db,
+                low_q,
+                high_q,
             } => {
                 *low_gain_db = zero;
                 *mid_gain_db = zero;
                 *high_gain_db = zero;
+                *low_q = zero;
+                *high_q = zero;
             }
             Self::Formant {
                 vowel_position,
@@ -724,9 +758,9 @@ pub(crate) struct StereoProcessorChain {
 
 enum StereoProcessorRuntime {
     Filter(SvfProcessorRuntime),
-    LadderFilter(LadderFilterRuntime),
-    Drive,
-    Eq(EqRuntime),
+    LadderFilter(Box<LadderFilterRuntime>),
+    Drive(Box<DriveRuntime>),
+    Eq(Box<EqRuntime>),
     Formant(FormantProcessorRuntime),
     Resonator(ResonatorRuntime),
     Chorus(ChorusRuntime),
@@ -761,24 +795,26 @@ impl StereoProcessorChain {
                         GeneratorOutputMode::Stereo,
                     )));
                 }
-                CompiledProcessorKind::LadderFilter(_) => {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let sample_rate = spec.sample_rate as f32;
-                    runtime.push(StereoProcessorRuntime::LadderFilter(
-                        LadderFilterRuntime::new(sample_rate),
-                    ));
+                CompiledProcessorKind::LadderFilter(value) => {
+                    runtime.push(StereoProcessorRuntime::LadderFilter(Box::new(
+                        LadderFilterRuntime::new(value, spec),
+                    )));
                 }
-                CompiledProcessorKind::Drive(_) => {
-                    runtime.push(StereoProcessorRuntime::Drive);
+                CompiledProcessorKind::Drive(value) => {
+                    runtime.push(StereoProcessorRuntime::Drive(Box::new(DriveRuntime::new(
+                        value,
+                        spec,
+                        GeneratorOutputMode::Stereo,
+                    )?)));
                 }
                 CompiledProcessorKind::Eq(value) => {
                     #[allow(clippy::cast_possible_truncation)]
                     let sample_rate = spec.sample_rate as f32;
-                    runtime.push(StereoProcessorRuntime::Eq(EqRuntime::new(
+                    runtime.push(StereoProcessorRuntime::Eq(Box::new(EqRuntime::new(
                         value,
                         sample_rate,
                         GeneratorOutputMode::Stereo,
-                    )?));
+                    )?)));
                 }
                 CompiledProcessorKind::Resonator(value) => {
                     runtime.push(StereoProcessorRuntime::Resonator(ResonatorRuntime::new(
@@ -790,7 +826,7 @@ impl StereoProcessorChain {
                     #[allow(clippy::cast_possible_truncation)]
                     let sample_rate = spec.sample_rate as f32;
                     runtime.push(StereoProcessorRuntime::Formant(
-                        FormantProcessorRuntime::new(&value.profiles, sample_rate)?,
+                        FormantProcessorRuntime::new(&value.profiles, sample_rate, value.topology)?,
                     ));
                 }
                 CompiledProcessorKind::Chorus(value) => {
@@ -901,17 +937,28 @@ impl StereoProcessorChain {
                         drive,
                     },
                 ) => runtime.process_stereo(cutoff, resonance, drive, left, right)?,
-                (StereoProcessorRuntime::Drive, ProcessorTargetSpan::Drive { amount, mix }) => {
-                    DriveRuntime::process_stereo(amount, mix, left, right)?;
-                }
+                (
+                    StereoProcessorRuntime::Drive(runtime),
+                    ProcessorTargetSpan::Drive { amount, mix },
+                ) => runtime.process_stereo(amount, mix, left, right)?,
                 (
                     StereoProcessorRuntime::Eq(runtime),
                     ProcessorTargetSpan::Eq {
                         low_gain_db,
                         mid_gain_db,
                         high_gain_db,
+                        low_q,
+                        high_q,
                     },
-                ) => runtime.process_stereo(low_gain_db, mid_gain_db, high_gain_db, left, right)?,
+                ) => runtime.process_stereo(
+                    low_gain_db,
+                    mid_gain_db,
+                    high_gain_db,
+                    low_q,
+                    high_q,
+                    left,
+                    right,
+                )?,
                 (
                     StereoProcessorRuntime::Formant(runtime),
                     ProcessorTargetSpan::Formant {
@@ -1079,7 +1126,7 @@ impl StereoProcessorChain {
             match processor {
                 StereoProcessorRuntime::Filter(runtime) => runtime.reset(),
                 StereoProcessorRuntime::LadderFilter(runtime) => runtime.reset(),
-                StereoProcessorRuntime::Drive => {}
+                StereoProcessorRuntime::Drive(runtime) => runtime.reset(),
                 StereoProcessorRuntime::Eq(runtime) => runtime.reset(),
                 StereoProcessorRuntime::Formant(runtime) => runtime.reset(),
                 StereoProcessorRuntime::Resonator(runtime) => runtime.reset(),
@@ -1104,30 +1151,41 @@ impl StereoProcessorChain {
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::span;
     use super::{
         BitcrusherRuntime, CompressorRuntime, DriveRuntime, EqRuntime, ExternalAudioBlock,
-        GeneratorOutputMode, ResonatorRuntime, ValueSpan,
+        GeneratorOutputMode, ResonatorRuntime,
     };
     use crate::compiler::{
-        CompiledCompressorParameters, CompiledCompressorProcessor, CompiledDynamicsDetector,
+        CompiledBitcrusherParameters, CompiledBitcrusherProcessor, CompiledCompressorParameters,
+        CompiledCompressorProcessor, CompiledDriveProcessor, CompiledDynamicsDetector,
         CompiledEqParameters, CompiledEqProcessor, CompiledResonatorParameters,
         CompiledResonatorProcessor,
     };
     use crate::parameter::ParameterHandle;
-
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
+    use crate::process::ProcessSpec;
 
     type ChannelProcess = fn(&mut [f32], &mut [f32]);
 
     /// Each processor driven with its neutral setting must pass audio through unchanged.
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn neutral_processor_settings_pass_audio_through_unchanged() {
         let original = [0.1_f32, -0.8, 0.4, 0.0, 0.7, -0.2];
         let neutral: &[(&str, ChannelProcess)] = &[
             ("bitcrusher", |left, right| {
-                let mut runtime = BitcrusherRuntime::new(GeneratorOutputMode::Mono);
+                let mut runtime = BitcrusherRuntime::new(
+                    &CompiledBitcrusherProcessor {
+                        parameters: CompiledBitcrusherParameters {
+                            bit_depth: ParameterHandle::new(0),
+                            sample_rate_ratio: ParameterHandle::new(1),
+                            mix: ParameterHandle::new(2),
+                        },
+                        dither: false,
+                        post_filter_hz: None,
+                    },
+                    48_000.0,
+                );
                 for buffer in [left, right] {
                     runtime
                         .process_mono(span(4.0), span(0.25), span(0.0), buffer)
@@ -1135,8 +1193,22 @@ mod tests {
                 }
             }),
             ("drive", |left, right| {
+                let mut runtime = DriveRuntime::new(
+                    &CompiledDriveProcessor {
+                        amount: ParameterHandle::new(0),
+                        mix: ParameterHandle::new(1),
+                        topology: crate::definition::DriveTopologyDefinition::default(),
+                        oversampling: crate::definition::OversamplingModeDefinition::default(),
+                        pre_high_pass_hz: 20.0,
+                        post_low_pass_hz: 18_000.0,
+                    },
+                    ProcessSpec::new(48_000.0, 64, 0, 2).expect("valid process spec"),
+                    GeneratorOutputMode::Mono,
+                )
+                .expect("drive prepares");
                 for buffer in [left, right] {
-                    DriveRuntime::process_mono(span(0.0), span(1.0), buffer)
+                    runtime
+                        .process_mono(span(0.0), span(1.0), buffer)
                         .expect("drive processes");
                 }
             }),
@@ -1166,17 +1238,30 @@ mod tests {
                     mid_frequency_hz: 1_000.0,
                     mid_q: 1.0,
                     high_frequency_hz: 8_000.0,
+                    high_pass_hz: None,
+                    high_pass_slope: crate::definition::EqSlopeDefinition::default(),
+                    low_pass_hz: None,
+                    low_pass_slope: crate::definition::EqSlopeDefinition::default(),
                     parameters: CompiledEqParameters {
                         low_gain_db: ParameterHandle::new(0),
+                        low_q: ParameterHandle::new(3),
                         mid_gain_db: ParameterHandle::new(1),
                         high_gain_db: ParameterHandle::new(2),
+                        high_q: ParameterHandle::new(4),
                     },
                 };
                 let mut runtime = EqRuntime::new(&compiled, 48_000.0, GeneratorOutputMode::Mono)
                     .expect("EQ prepares");
                 for buffer in [left, right] {
                     runtime
-                        .process_mono(span(0.0), span(0.0), span(0.0), buffer)
+                        .process_mono(
+                            span(0.0),
+                            span(0.0),
+                            span(0.0),
+                            span(0.707),
+                            span(0.707),
+                            buffer,
+                        )
                         .expect("EQ processes");
                 }
             }),

@@ -128,6 +128,7 @@ ProcessorのParameter:
 | `normalized` | Filter / Ladder Filterの`resonance`、Ladder Filterの`drive`、Driveの`amount` / `mix`、Formantの`vowel_position` / `throat` / `mix`、Resonatorの`damping` / `mix`、Bitcrusherの`mix`、Chorus / Flanger / Phaserの`depth` / `feedback` / `width` / `mix`、Reverbの`decay` / `damping` / `width` / `mix`、Delayの`feedback` / `mix`、Transient Shaper / Compressorの`mix`、Vocoderの`mix`、Envelope Transferの`mix` |
 | `octaves` | Filter / Ladder Filterの`cutoff`、Resonatorの`frequency_hz`、Compressorの`ratio`、Bitcrusherの`sample_rate_ratio` |
 | `decibels` | EQの`low_gain_db` / `mid_gain_db` / `high_gain_db`、Gateの`threshold_db` / `range_db`、Compressorの`threshold_db` / `makeup_gain_db`、Limiterの`ceiling_db` / `input_gain_db`、Convolutionの`gain_db`、Vocoderの`modulator_gain_db` / `output_gain_db`、Envelope Transferの`input_gain_db` / `floor_db`、Spectral Morphの`output_gain_db` |
+| `ratio` | EQの`low_q` / `high_q` |
 | `per_second` | Chorus / Flanger / Phaserの`rate_hz` |
 | `hertz` | Frequency Shifterの`shift_hz` |
 | `seconds` | Resonatorの`decay_seconds` |

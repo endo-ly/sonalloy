@@ -39,6 +39,13 @@ impl DcBlocker {
             y as f32
         }
     }
+
+    /// Return the phase lead in radians of the blocker at `omega_rad`.
+    pub(crate) fn phase_lead_rad(&self, omega_rad: f64) -> f64 {
+        let (sin, cos) = omega_rad.sin_cos();
+        let numerator = 0.5 * std::f64::consts::PI - 0.5 * omega_rad;
+        numerator - (self.r * sin).atan2(1.0 - self.r * cos)
+    }
 }
 
 #[cfg(test)]
@@ -75,6 +82,42 @@ mod tests {
         }
         let settled = &output[4_800..];
         assert!((rms(settled) - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01);
+    }
+
+    #[test]
+    fn phase_lead_matches_the_measured_delay() {
+        let blocker = DcBlocker::new(SAMPLE_RATE, 10.0);
+        let omega = std::f64::consts::TAU * 440.0 / SAMPLE_RATE;
+        let predicted = blocker.phase_lead_rad(omega);
+        assert!(predicted > 0.0);
+
+        let mut runtime = DcBlocker::new(SAMPLE_RATE, 10.0);
+        let mut output = vec![0.0; 48_000];
+        for (index, sample) in output.iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let phase = omega * index as f64;
+            #[allow(clippy::cast_possible_truncation)]
+            let input = phase.sin() as f32;
+            *sample = runtime.process(input);
+        }
+        let lead = estimate_phase_lead(&output[4_800..], 440.0);
+        assert!(
+            (lead - predicted).abs() < 0.01,
+            "lead {lead}, predicted {predicted}"
+        );
+    }
+
+    fn estimate_phase_lead(samples: &[f32], frequency_hz: f64) -> f64 {
+        let omega = std::f64::consts::TAU * frequency_hz / SAMPLE_RATE;
+        let mut real = 0.0;
+        let mut imaginary = 0.0;
+        for (index, sample) in samples.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let phase = omega * (index + 4_800) as f64;
+            real += f64::from(*sample) * phase.cos();
+            imaginary -= f64::from(*sample) * phase.sin();
+        }
+        imaginary.atan2(real) + 0.5 * std::f64::consts::PI
     }
 
     #[test]

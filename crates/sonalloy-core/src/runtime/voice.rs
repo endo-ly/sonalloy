@@ -1372,6 +1372,8 @@ impl VoiceRuntime {
                     value.parameters.high_gain_db,
                     shared,
                 )?,
+                low_q: self.evaluate_target(compiled, value.parameters.low_q, shared)?,
+                high_q: self.evaluate_target(compiled, value.parameters.high_q, shared)?,
             }),
             CompiledProcessorKind::Formant(value) => Ok(ProcessorTargetSpan::Formant {
                 vowel_position: self.evaluate_target(

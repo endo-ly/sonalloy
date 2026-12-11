@@ -114,12 +114,9 @@ fn non_finite() -> ProcessError {
 
 #[cfg(test)]
 mod tests {
-    use super::TransientShaperRuntime;
-    use crate::runtime::modulation::ValueSpan;
+    use super::super::test_support::span;
 
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
+    use super::TransientShaperRuntime;
 
     #[test]
     fn attack_and_sustain_controls_change_a_linked_signal() {

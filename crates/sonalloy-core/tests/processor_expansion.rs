@@ -220,6 +220,12 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             mid_q: 1.0,
             high_frequency_hz: 8_000.0,
             high_gain_db: 1.0,
+            low_q: 1.2,
+            high_q: 0.8,
+            high_pass_hz: Some(60.0),
+            high_pass_slope: sonalloy_core::EqSlopeDefinition::Db24,
+            low_pass_hz: Some(15_000.0),
+            low_pass_slope: sonalloy_core::EqSlopeDefinition::Db12,
         }),
         ProcessorDefinition::Resonator(ResonatorProcessorDefinition {
             id: "body".to_owned(),
@@ -233,6 +239,8 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             bit_depth: 8.0,
             sample_rate_ratio: 0.5,
             mix: 0.2,
+            dither: true,
+            post_filter_hz: None,
         }),
     ];
     definition.voice_processors = vec![
@@ -245,6 +253,12 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             mid_q: 1.0,
             high_frequency_hz: 8_000.0,
             high_gain_db: 0.0,
+            low_q: std::f32::consts::FRAC_1_SQRT_2,
+            high_q: std::f32::consts::FRAC_1_SQRT_2,
+            high_pass_hz: None,
+            high_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
+            low_pass_hz: None,
+            low_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
         }),
         ProcessorDefinition::Resonator(ResonatorProcessorDefinition {
             id: "voice_body".to_owned(),
@@ -281,6 +295,12 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             mid_q: 1.0,
             high_frequency_hz: 8_000.0,
             high_gain_db: 0.0,
+            low_q: std::f32::consts::FRAC_1_SQRT_2,
+            high_q: std::f32::consts::FRAC_1_SQRT_2,
+            high_pass_hz: None,
+            high_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
+            low_pass_hz: None,
+            low_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
         }),
         ProcessorDefinition::Chorus(ChorusProcessorDefinition {
             id: "chorus".to_owned(),
@@ -338,6 +358,8 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
         .collect();
     for id in [
         "layer.body.processor.layer_eq.low_gain_db",
+        "layer.body.processor.layer_eq.low_q",
+        "layer.body.processor.layer_eq.high_q",
         "layer.body.processor.body.frequency_hz",
         "layer.body.processor.crush.bit_depth",
         "voice.processor.voice_eq.mid_gain_db",
@@ -557,6 +579,8 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
             bit_depth: 8.0,
             sample_rate_ratio: 0.5,
             mix: 0.2,
+            dither: true,
+            post_filter_hz: None,
         }),
     ];
     definition.voice_processors = vec![ProcessorDefinition::Eq(EqProcessorDefinition {
@@ -568,6 +592,12 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
         mid_q: 1.0,
         high_frequency_hz: 8_000.0,
         high_gain_db: 2.0,
+        low_q: std::f32::consts::FRAC_1_SQRT_2,
+        high_q: std::f32::consts::FRAC_1_SQRT_2,
+        high_pass_hz: None,
+        high_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
+        low_pass_hz: None,
+        low_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
     })];
     definition.global_processors = vec![
         ProcessorDefinition::Chorus(ChorusProcessorDefinition {
@@ -691,4 +721,66 @@ fn limiter_never_exceeds_its_ceiling() {
         .map(|sample| sample.abs())
         .fold(0.0_f32, f32::max);
     assert!(peak <= 10.0_f32.powf(-6.0 / 20.0) + 1.0e-5, "peak={peak}");
+}
+
+#[test]
+fn nonlinear_processor_attributes_flow_through_compilation() {
+    use sonalloy_core::{
+        DriveProcessorDefinition, DriveTopologyDefinition, LadderFilterProcessorDefinition,
+        OversamplingModeDefinition,
+    };
+
+    let mut definition = base_definition();
+    definition.layers[0].processors = vec![
+        ProcessorDefinition::LadderFilter(LadderFilterProcessorDefinition {
+            id: "ladder".to_owned(),
+            cutoff_hz: 2_500.0,
+            resonance: 0.4,
+            drive: 0.2,
+            passband_compensation: 0.8,
+            oversampling: OversamplingModeDefinition::X4,
+        }),
+        ProcessorDefinition::Drive(DriveProcessorDefinition {
+            id: "drive".to_owned(),
+            amount: 0.6,
+            mix: 1.0,
+            topology: DriveTopologyDefinition::Tube,
+            oversampling: OversamplingModeDefinition::X2,
+            pre_high_pass_hz: 40.0,
+            post_low_pass_hz: 16_000.0,
+        }),
+        ProcessorDefinition::Bitcrusher(BitcrusherProcessorDefinition {
+            id: "crush".to_owned(),
+            bit_depth: 1.0,
+            sample_rate_ratio: 1.0,
+            mix: 1.0,
+            dither: false,
+            post_filter_hz: Some(8_000.0),
+        }),
+    ];
+    let compiled = compile(&definition, 48_000.0, 64);
+    let audio = render(&definition, 48_000.0, 64, 4_096);
+    assert!(
+        audio
+            .channels
+            .iter()
+            .flatten()
+            .all(|sample| sample.is_finite())
+    );
+    assert!(
+        audio.channels[0].iter().any(|sample| sample.abs() > 1.0e-3),
+        "processor chain produced silence"
+    );
+    assert!(
+        compiled
+            .parameter_handle("layer.body.processor.ladder.cutoff")
+            .is_some()
+    );
+
+    for block_size in [32, 256] {
+        let block_audio = render(&definition, 48_000.0, block_size, 4_096);
+        for (reference, candidate) in audio.channels[0].iter().zip(&block_audio.channels[0]) {
+            assert!((reference - candidate).abs() < 1.0e-5);
+        }
+    }
 }

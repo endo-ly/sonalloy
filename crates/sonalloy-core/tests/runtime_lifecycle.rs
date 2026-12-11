@@ -64,6 +64,10 @@ fn global_drive_definition(waveform: &str, gain_db: f32) -> sonalloy_core::Instr
         id: "drive".to_owned(),
         amount: 0.0,
         mix: 1.0,
+        topology: sonalloy_core::DriveTopologyDefinition::default(),
+        oversampling: sonalloy_core::OversamplingModeDefinition::default(),
+        pre_high_pass_hz: 20.0,
+        post_low_pass_hz: 18_000.0,
     })];
     definition
 }

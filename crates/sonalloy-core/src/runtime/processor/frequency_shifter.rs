@@ -194,15 +194,11 @@ fn non_finite() -> ProcessError {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::span;
     use super::FrequencyShifterRuntime;
     use crate::definition::FrequencyShifterStereoMode;
-    use crate::runtime::modulation::ValueSpan;
 
     const SAMPLE_RATE: f32 = 48_000.0;
-
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
 
     fn sine(frequency: f32, frames: usize) -> Vec<f32> {
         (0..frames)

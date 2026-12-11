@@ -91,7 +91,7 @@ GeneratorはネイティブDSPへの依存の有無で2系統に分かれます�
 | Core Rust専用 | Additive、Formant、Spectral、Physical String | Physical Stringは共通Fractional DelayとDeterministic ExciterをRuntimeが所有 |
 | ネイティブDSP利用 | Oscillator、Modal、Time Stretch | Modalは`sonalloy-dsp-sys`経由のPinned DaisySP `Resonator`。Oscillatorの基本波形とHard Syncも同じNative境界を使う |
 
-Filter、Wavefold、Waveshaping、Operator ModulationはCoreのRustで実装し、共通`runtime/dsp`のOversampler・ADAA・DC Blocker・SVFを共有します。
+Filter、Drive、EQ、Formant、Resonator、Bitcrusher、Wavefold、Waveshaping、Operator ModulationはCoreのRustで実装し、共通`runtime/dsp`のOversampler・ADAA・DC Blocker・SVFを共有します。
 
 Assetはコンパイル時に読み込み、デコード済みのPrepared Audioを`Arc`で共有します。Sample・Granular・Wave Sequence・SpectralはStereo Channelを保持し、WavetableだけMonoへDownmixします。
 

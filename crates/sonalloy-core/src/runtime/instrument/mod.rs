@@ -709,6 +709,8 @@ impl RuntimeGeneration {
                     value.parameters.high_gain_db,
                     shared,
                 )?,
+                low_q: Self::evaluate_global_target(compiled, value.parameters.low_q, shared)?,
+                high_q: Self::evaluate_global_target(compiled, value.parameters.high_q, shared)?,
             }),
             CompiledProcessorKind::Formant(value) => Ok(ProcessorTargetSpan::Formant {
                 vowel_position: Self::evaluate_global_target(
@@ -1770,6 +1772,12 @@ pub(crate) mod tests {
                 mid_q: 1.0,
                 high_frequency_hz: 8_000.0,
                 high_gain_db: 1.0,
+                low_q: std::f32::consts::FRAC_1_SQRT_2,
+                high_q: std::f32::consts::FRAC_1_SQRT_2,
+                high_pass_hz: None,
+                high_pass_slope: crate::definition::EqSlopeDefinition::default(),
+                low_pass_hz: None,
+                low_pass_slope: crate::definition::EqSlopeDefinition::default(),
             }),
             crate::definition::ProcessorDefinition::Resonator(
                 crate::definition::ResonatorProcessorDefinition {
@@ -1786,6 +1794,8 @@ pub(crate) mod tests {
                     bit_depth: 8.0,
                     sample_rate_ratio: 0.5,
                     mix: 0.2,
+                    dither: true,
+                    post_filter_hz: None,
                 },
             ),
         ];
@@ -1799,6 +1809,12 @@ pub(crate) mod tests {
                 mid_q: 1.0,
                 high_frequency_hz: 8_000.0,
                 high_gain_db: 0.0,
+                low_q: std::f32::consts::FRAC_1_SQRT_2,
+                high_q: std::f32::consts::FRAC_1_SQRT_2,
+                high_pass_hz: None,
+                high_pass_slope: crate::definition::EqSlopeDefinition::default(),
+                low_pass_hz: None,
+                low_pass_slope: crate::definition::EqSlopeDefinition::default(),
             }),
             crate::definition::ProcessorDefinition::Resonator(
                 crate::definition::ResonatorProcessorDefinition {
@@ -1841,6 +1857,12 @@ pub(crate) mod tests {
                 mid_q: 1.0,
                 high_frequency_hz: 8_000.0,
                 high_gain_db: 0.0,
+                low_q: std::f32::consts::FRAC_1_SQRT_2,
+                high_q: std::f32::consts::FRAC_1_SQRT_2,
+                high_pass_hz: None,
+                high_pass_slope: crate::definition::EqSlopeDefinition::default(),
+                low_pass_hz: None,
+                low_pass_slope: crate::definition::EqSlopeDefinition::default(),
             }),
             crate::definition::ProcessorDefinition::Chorus(
                 crate::definition::ChorusProcessorDefinition {
@@ -2200,6 +2222,7 @@ pub(crate) mod tests {
                 wavefold: Some(crate::definition::WavefoldDefinition { amount: 0.35 }),
                 feedback: Some(crate::definition::OscillatorFeedbackDefinition { amount: 0.2 }),
                 unison: None,
+                nonlinear_scope: crate::definition::NonlinearScopeDefinition::default(),
             },
         );
         let mut runtime = runtime_with(&source);
