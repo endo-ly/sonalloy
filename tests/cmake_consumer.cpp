@@ -11,7 +11,7 @@ const SonalloyProcessContext kContext = {
     0, 120.0, 0.0, 0.0, 4, 4, SONALLOY_TRANSPORT_PLAYING};
 
 const char kDefinition[] =
-    "{\"schema_version\":6,"
+    "{\"schema_version\":7,"
     "\"metadata\":{\"name\":\"CMake Consumer\"},"
     "\"performance\":{\"mode\":\"polyphonic\",\"polyphony\":1,"
     "\"voice_stealing\":\"quietest_releasing_then_oldest\"},"
