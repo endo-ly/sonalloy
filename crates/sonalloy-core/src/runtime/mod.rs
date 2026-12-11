@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::compiler::CompiledInstrument;
 
 pub(crate) mod adsr;
+pub(crate) mod dsp;
 pub(crate) mod external_audio;
 pub(crate) mod formant;
 pub(crate) mod fractional_delay;

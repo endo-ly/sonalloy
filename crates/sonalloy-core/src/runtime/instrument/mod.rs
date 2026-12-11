@@ -1215,10 +1215,7 @@ impl InstrumentProcessor for RuntimeGeneration {
             }
         }
         if let Some(processors) = self.global_processors.as_mut() {
-            if let Err(error) = processors.reset() {
-                self.spec = None;
-                return Err(error);
-            }
+            processors.reset();
         }
         for (state, descriptor) in self
             .parameter_states
@@ -2150,6 +2147,7 @@ pub(crate) mod tests {
                 ],
                 phase_reset: true,
                 unison: None,
+                oversampling: crate::definition::OversamplingModeDefinition::X2,
             },
         );
         let mut runtime = runtime_with(&source);

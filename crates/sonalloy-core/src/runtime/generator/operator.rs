@@ -11,6 +11,7 @@ use crate::parameter::generator::{UNISON_DETUNE, UNISON_SPREAD};
 use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
 
 use super::super::adsr::AdsrRuntime;
+use super::super::dsp::{MonoOversampler, OversamplingFactor};
 use super::super::mix::{constant_power_pan, mix_component_sample};
 use super::super::modulation::{LayerGeneratorTargetSpan, OperatorTargetSpan, ValueSpan};
 use super::{
@@ -18,9 +19,52 @@ use super::{
     validate_generator_span,
 };
 
+const MAX_OPERATORS: usize = 4;
+
 struct OperatorComponentRuntime {
-    phases: [f32; 4],
-    previous_outputs: [f32; 4],
+    phases: [f64; MAX_OPERATORS],
+    previous_output_1: [f32; MAX_OPERATORS],
+    previous_output_2: [f32; MAX_OPERATORS],
+    oversampler: MonoOversampler,
+    previous_frame: Option<OperatorFrameParameters>,
+    max_frequency: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct OperatorFrameParameters {
+    base_frequency: f32,
+    ratio: [f32; MAX_OPERATORS],
+    detune_cents: [f32; MAX_OPERATORS],
+    modulation_amount: [f32; MAX_OPERATORS],
+    feedback: [f32; MAX_OPERATORS],
+    level: [f32; MAX_OPERATORS],
+    envelope: [f32; MAX_OPERATORS],
+}
+
+impl OperatorFrameParameters {
+    fn interpolate(previous: &Self, current: &Self, position: f32) -> Self {
+        let mix = |start: f32, end: f32| start + (end - start) * position;
+        Self {
+            base_frequency: mix(previous.base_frequency, current.base_frequency),
+            ratio: std::array::from_fn(|index| mix(previous.ratio[index], current.ratio[index])),
+            detune_cents: std::array::from_fn(|index| {
+                mix(previous.detune_cents[index], current.detune_cents[index])
+            }),
+            modulation_amount: std::array::from_fn(|index| {
+                mix(
+                    previous.modulation_amount[index],
+                    current.modulation_amount[index],
+                )
+            }),
+            feedback: std::array::from_fn(|index| {
+                mix(previous.feedback[index], current.feedback[index])
+            }),
+            level: std::array::from_fn(|index| mix(previous.level[index], current.level[index])),
+            envelope: std::array::from_fn(|index| {
+                mix(previous.envelope[index], current.envelope[index])
+            }),
+        }
+    }
 }
 
 pub(crate) struct OperatorModulationRuntime {
@@ -31,7 +75,6 @@ pub(crate) struct OperatorModulationRuntime {
     topology: CompiledOperatorTopology,
     phase_reset: bool,
     unison: Arc<CompiledUnison>,
-    effective_max_frequency: f32,
 }
 
 impl OperatorModulationRuntime {
@@ -47,12 +90,19 @@ impl OperatorModulationRuntime {
         {
             return Err(invalid_state());
         }
+        let oversampling = OversamplingFactor::from(compiled.oversampling);
         let initial_phases = std::array::from_fn(|index| compiled.operators[index].phase);
         let mut components = Vec::with_capacity(voices);
         for offset in compiled.unison.phase_distribution.iter().copied() {
             components.push(OperatorComponentRuntime {
-                phases: std::array::from_fn(|index| initial_phase(initial_phases[index], offset)),
-                previous_outputs: [0.0; 4],
+                phases: std::array::from_fn(|index| {
+                    f64::from(initial_phase(initial_phases[index], offset))
+                }),
+                previous_output_1: [0.0; MAX_OPERATORS],
+                previous_output_2: [0.0; MAX_OPERATORS],
+                oversampler: MonoOversampler::new(oversampling),
+                previous_frame: None,
+                max_frequency: compiled.effective_max_frequency,
             });
         }
         let envelopes =
@@ -65,7 +115,6 @@ impl OperatorModulationRuntime {
             topology: compiled.topology,
             phase_reset: compiled.phase_reset,
             unison: Arc::clone(&compiled.unison),
-            effective_max_frequency: compiled.effective_max_frequency,
         })
     }
 
@@ -74,7 +123,10 @@ impl OperatorModulationRuntime {
             self.reset_phases();
         }
         for component in &mut self.components {
-            component.previous_outputs = [0.0; 4];
+            component.previous_output_1 = [0.0; MAX_OPERATORS];
+            component.previous_output_2 = [0.0; MAX_OPERATORS];
+            component.previous_frame = None;
+            component.oversampler.reset();
         }
         for envelope in &mut self.envelopes {
             envelope.note_on();
@@ -133,22 +185,18 @@ impl OperatorModulationRuntime {
         if self.components.len() == 1 {
             for (frame, output) in mono.iter_mut().take(frames).enumerate() {
                 let envelopes = std::array::from_fn(|index| self.envelopes[index].next_sample());
-                let component = self.components.first_mut().ok_or_else(invalid_state)?;
-                *output = render_sample(
+                let parameters = frame_parameters(
                     frame,
                     frames,
                     base_start,
                     base_end,
                     distribution[0],
                     detune,
-                    sample_rate,
-                    self.effective_max_frequency,
-                    mode,
-                    topology,
                     operators,
                     envelopes,
-                    component,
-                )?;
+                );
+                let component = self.components.first_mut().ok_or_else(invalid_state)?;
+                *output = render_frame(component, &parameters, mode, topology, sample_rate)?;
             }
             return ensure_finite(&mono[..frames]);
         }
@@ -157,26 +205,22 @@ impl OperatorModulationRuntime {
         right[..frames].fill(0.0);
         for frame in 0..frames {
             let envelopes = std::array::from_fn(|index| self.envelopes[index].next_sample());
+            let current_spread = spread.value_at(frame, frames);
             for (component_index, component) in self.components.iter_mut().enumerate() {
                 let component_distribution = *distribution
                     .get(component_index)
                     .ok_or_else(invalid_state)?;
-                let sample = render_sample(
+                let parameters = frame_parameters(
                     frame,
                     frames,
                     base_start,
                     base_end,
                     component_distribution,
                     detune,
-                    sample_rate,
-                    self.effective_max_frequency,
-                    mode,
-                    topology,
                     operators,
                     envelopes,
-                    component,
-                )?;
-                let current_spread = spread.value_at(frame, frames);
+                );
+                let sample = render_frame(component, &parameters, mode, topology, sample_rate)?;
                 let (left_gain, right_gain) =
                     constant_power_pan(component_distribution * current_spread);
                 if !mix_component_sample(
@@ -200,7 +244,10 @@ impl OperatorModulationRuntime {
     pub(super) fn reset(&mut self) {
         self.reset_phases();
         for component in &mut self.components {
-            component.previous_outputs = [0.0; 4];
+            component.previous_output_1 = [0.0; MAX_OPERATORS];
+            component.previous_output_2 = [0.0; MAX_OPERATORS];
+            component.previous_frame = None;
+            component.oversampler.reset();
         }
         for envelope in &mut self.envelopes {
             envelope.reset();
@@ -213,162 +260,222 @@ impl OperatorModulationRuntime {
             .iter_mut()
             .zip(self.unison.phase_distribution.iter().copied())
         {
-            component.phases =
-                std::array::from_fn(|index| initial_phase(self.initial_phases[index], offset));
+            component.phases = std::array::from_fn(|index| {
+                f64::from(initial_phase(self.initial_phases[index], offset))
+            });
         }
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn render_sample(
+#[allow(clippy::too_many_arguments)]
+fn frame_parameters(
     frame: usize,
     frames: usize,
     base_start: f32,
     base_end: f32,
     distribution: f32,
     unison_detune: ValueSpan,
-    sample_rate: f64,
-    max_frequency: f32,
+    targets: &[OperatorTargetSpan; 4],
+    envelope: [f32; 4],
+) -> OperatorFrameParameters {
+    let unison_detune_cents = distribution * unison_detune.value_at(frame, frames);
+    let mut parameters = OperatorFrameParameters {
+        base_frequency: ValueSpan::linear(base_start, base_end).value_at(frame, frames),
+        envelope,
+        ..OperatorFrameParameters::default()
+    };
+    for (index, target) in targets.iter().enumerate() {
+        parameters.ratio[index] = target.ratio.value_at(frame, frames);
+        parameters.detune_cents[index] =
+            target.detune.value_at(frame, frames) + unison_detune_cents;
+        parameters.modulation_amount[index] = target
+            .modulation_amount
+            .map_or(0.0, |amount| amount.value_at(frame, frames));
+        parameters.feedback[index] = target
+            .feedback
+            .map_or(0.0, |amount| amount.value_at(frame, frames));
+        parameters.level[index] = target
+            .level
+            .map_or(0.0, |level| level.value_at(frame, frames));
+    }
+    parameters
+}
+
+fn render_frame(
+    component: &mut OperatorComponentRuntime,
+    parameters: &OperatorFrameParameters,
     mode: OperatorModulationMode,
     topology: CompiledOperatorTopology,
-    targets: &[OperatorTargetSpan; 4],
-    envelopes: [f32; 4],
-    component: &mut OperatorComponentRuntime,
+    sample_rate: f64,
 ) -> Result<f32, ProcessError> {
-    let base_frequency = ValueSpan::linear(base_start, base_end).value_at(frame, frames);
-    let current_detune = unison_detune.value_at(frame, frames);
-    let mut current_outputs = [0.0_f32; 4];
-    for operator_index in topology.evaluation_order {
-        let index = usize::from(operator_index);
-        let target = targets.get(index).ok_or_else(invalid_state)?;
-        let ratio = target.ratio.value_at(frame, frames);
-        let detune = target.detune.value_at(frame, frames);
-        let frequency = operator_frequency(
-            base_frequency,
-            ratio,
-            detune,
-            distribution * current_detune,
-            max_frequency,
-        )?;
-        let incoming = topology.incoming_masks[index];
-        let feedback = target
-            .feedback
-            .map_or(0.0, |value| value.value_at(frame, frames));
-        let signal = match mode {
-            OperatorModulationMode::Phase => {
-                let modulation = incoming_modulation(
-                    frame,
-                    frames,
-                    topology.evaluation_order,
-                    incoming,
-                    targets,
-                    &current_outputs,
-                )?;
-                let phase_offset = modulation * 0.5;
-                let feedback_offset = feedback_offset(component.previous_outputs[index], feedback)?;
-                let read_phase = component.phases[index] + phase_offset + feedback_offset;
-                let signal = (std::f32::consts::TAU * read_phase).sin() * envelopes[index];
-                advance_phase(&mut component.phases[index], frequency, sample_rate)?;
-                signal
+    let factor = component.oversampler.factor().multiplier();
+    #[allow(clippy::cast_precision_loss)]
+    let os_sample_rate = sample_rate * factor as f64;
+    let mut oversampled = [0.0_f32; 4];
+    let previous = component.previous_frame;
+    for (index, sample) in oversampled.iter_mut().take(factor).enumerate() {
+        let interpolated = match previous {
+            Some(previous) => {
+                #[allow(clippy::cast_precision_loss)]
+                let position = (index + 1) as f32 / factor as f32;
+                OperatorFrameParameters::interpolate(&previous, parameters, position)
             }
-            OperatorModulationMode::Frequency => {
-                let modulation = incoming_modulation(
-                    frame,
-                    frames,
-                    topology.evaluation_order,
-                    incoming,
-                    targets,
-                    &current_outputs,
-                )?;
-                let feedback_offset = feedback_offset(component.previous_outputs[index], feedback)?;
-                let instantaneous = frequency * (1.0 + modulation + feedback_offset);
-                let instantaneous = clamp_frequency(instantaneous, max_frequency)?;
-                let signal =
-                    (std::f32::consts::TAU * component.phases[index]).sin() * envelopes[index];
-                advance_phase(&mut component.phases[index], instantaneous, sample_rate)?;
-                signal
-            }
-            OperatorModulationMode::Amplitude => {
-                let mut multiplier = 1.0;
-                for operator_index in topology.evaluation_order {
-                    let modulator = usize::from(operator_index);
-                    if incoming & (1_u8 << modulator) != 0 {
-                        let amount = targets[modulator]
-                            .modulation_amount
-                            .map_or(0.0, |value| value.value_at(frame, frames));
-                        multiplier *= 1.0 + current_outputs[modulator] * amount;
-                    }
-                }
-                if !multiplier.is_finite() {
-                    return Err(non_finite());
-                }
-                let multiplier = multiplier.clamp(0.0, 4.0);
-                let signal = (std::f32::consts::TAU * component.phases[index]).sin()
-                    * envelopes[index]
-                    * multiplier;
-                advance_phase(&mut component.phases[index], frequency, sample_rate)?;
-                signal
-            }
-            OperatorModulationMode::Ring => {
-                let mut signal =
-                    (std::f32::consts::TAU * component.phases[index]).sin() * envelopes[index];
-                for operator_index in topology.evaluation_order {
-                    let modulator = usize::from(operator_index);
-                    if incoming & (1_u8 << modulator) != 0 {
-                        let amount = targets[modulator]
-                            .modulation_amount
-                            .map_or(0.0, |value| value.value_at(frame, frames));
-                        let product = signal * current_outputs[modulator];
-                        signal += (product - signal) * amount;
-                    }
-                }
-                advance_phase(&mut component.phases[index], frequency, sample_rate)?;
-                signal
-            }
+            None => *parameters,
         };
-        if !signal.is_finite() {
-            return Err(non_finite());
+        *sample = component.render_os_sample(&interpolated, mode, topology, os_sample_rate)?;
+    }
+    component.previous_frame = Some(*parameters);
+    let mut output = [0.0_f32; 1];
+    component
+        .oversampler
+        .downsample_block_from_os(&oversampled[..factor], &mut output);
+    Ok(output[0])
+}
+
+impl OperatorComponentRuntime {
+    #[allow(clippy::too_many_lines)]
+    fn render_os_sample(
+        &mut self,
+        parameters: &OperatorFrameParameters,
+        mode: OperatorModulationMode,
+        topology: CompiledOperatorTopology,
+        os_sample_rate: f64,
+    ) -> Result<f32, ProcessError> {
+        let mut current_outputs = [0.0_f32; MAX_OPERATORS];
+        for operator_index in topology.evaluation_order {
+            let index = usize::from(operator_index);
+            let frequency = operator_frequency(
+                parameters.base_frequency,
+                parameters.ratio[index],
+                parameters.detune_cents[index],
+                self.max_frequency,
+            )?;
+            let incoming = topology.incoming_masks[index];
+            let feedback = parameters.feedback[index]
+                * 0.5
+                * (self.previous_output_1[index] + self.previous_output_2[index]);
+            let signal = match mode {
+                OperatorModulationMode::Phase => {
+                    let modulation = incoming_modulation(
+                        topology.evaluation_order,
+                        incoming,
+                        &parameters.modulation_amount,
+                        &current_outputs,
+                    )?;
+                    let read_phase = self.phases[index] + f64::from(modulation * 0.5 + feedback);
+                    let signal = sine_value(read_phase, parameters.envelope[index]);
+                    self.advance_phase(index, frequency, os_sample_rate)?;
+                    signal
+                }
+                OperatorModulationMode::Frequency => {
+                    let modulation = incoming_modulation(
+                        topology.evaluation_order,
+                        incoming,
+                        &parameters.modulation_amount,
+                        &current_outputs,
+                    )?;
+                    let instantaneous = frequency * (1.0 + modulation + feedback);
+                    let instantaneous = clamp_frequency(instantaneous, self.max_frequency)?;
+                    let signal = sine_value(self.phases[index], parameters.envelope[index]);
+                    self.advance_phase(index, instantaneous, os_sample_rate)?;
+                    signal
+                }
+                OperatorModulationMode::Amplitude => {
+                    let mut multiplier = 1.0;
+                    for operator_index in topology.evaluation_order {
+                        let modulator = usize::from(operator_index);
+                        if incoming & (1_u8 << modulator) != 0 {
+                            multiplier *= 1.0
+                                + current_outputs[modulator]
+                                    * parameters.modulation_amount[modulator];
+                        }
+                    }
+                    if !multiplier.is_finite() {
+                        return Err(non_finite());
+                    }
+                    let signal = sine_value(self.phases[index], parameters.envelope[index])
+                        * multiplier.clamp(0.0, 4.0);
+                    self.advance_phase(index, frequency, os_sample_rate)?;
+                    signal
+                }
+                OperatorModulationMode::Ring => {
+                    let mut signal = sine_value(self.phases[index], parameters.envelope[index]);
+                    for operator_index in topology.evaluation_order {
+                        let modulator = usize::from(operator_index);
+                        if incoming & (1_u8 << modulator) != 0 {
+                            let amount = parameters.modulation_amount[modulator];
+                            let product = signal * current_outputs[modulator];
+                            signal += (product - signal) * amount;
+                        }
+                    }
+                    self.advance_phase(index, frequency, os_sample_rate)?;
+                    signal
+                }
+            };
+            if !signal.is_finite() {
+                return Err(non_finite());
+            }
+            current_outputs[index] = signal;
         }
-        current_outputs[index] = signal;
+
+        let mut carrier_sum = 0.0;
+        for (index, output) in current_outputs.iter().enumerate() {
+            if topology.carrier_mask & (1_u8 << index) != 0 {
+                carrier_sum += output * parameters.level[index];
+            }
+        }
+        for (index, output) in current_outputs.iter().enumerate() {
+            self.previous_output_2[index] = self.previous_output_1[index];
+            self.previous_output_1[index] = *output;
+        }
+        let output = carrier_sum * topology.carrier_normalization;
+        if output.is_finite() {
+            Ok(output)
+        } else {
+            Err(non_finite())
+        }
     }
 
-    let mut carrier_sum = 0.0;
-    for index in 0..4 {
-        if topology.carrier_mask & (1_u8 << index) == 0 {
-            continue;
+    fn advance_phase(
+        &mut self,
+        index: usize,
+        frequency: f32,
+        os_sample_rate: f64,
+    ) -> Result<(), ProcessError> {
+        if !frequency.is_finite() || !os_sample_rate.is_finite() || os_sample_rate <= 0.0 {
+            return Err(ProcessError::InvalidFrequency);
         }
-        let level = targets[index]
-            .level
-            .ok_or_else(invalid_state)?
-            .value_at(frame, frames);
-        carrier_sum += current_outputs[index] * level;
+        self.phases[index] =
+            (self.phases[index] + f64::from(frequency) / os_sample_rate).rem_euclid(1.0);
+        if self.phases[index].is_finite() {
+            Ok(())
+        } else {
+            Err(non_finite())
+        }
     }
-    component.previous_outputs = current_outputs;
-    let output = carrier_sum * topology.carrier_normalization;
-    if output.is_finite() {
-        Ok(output)
-    } else {
-        Err(non_finite())
+}
+
+#[inline]
+fn sine_value(phase: f64, envelope: f32) -> f32 {
+    let value = (std::f64::consts::TAU * phase).sin() * f64::from(envelope);
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        value as f32
     }
 }
 
 #[inline]
 fn incoming_modulation(
-    frame: usize,
-    frames: usize,
     evaluation_order: [u8; 4],
     incoming: u8,
-    targets: &[OperatorTargetSpan; 4],
-    current_outputs: &[f32; 4],
+    amounts: &[f32; MAX_OPERATORS],
+    current_outputs: &[f32; MAX_OPERATORS],
 ) -> Result<f32, ProcessError> {
     let mut modulation = 0.0_f32;
     for operator_index in evaluation_order {
         let modulator = usize::from(operator_index);
         if incoming & (1_u8 << modulator) != 0 {
-            let amount = targets[modulator]
-                .modulation_amount
-                .map_or(0.0, |value| value.value_at(frame, frames));
-            modulation += current_outputs[modulator] * amount;
+            modulation += current_outputs[modulator] * amounts[modulator];
         }
     }
     if modulation.is_finite() {
@@ -425,20 +532,18 @@ fn operator_frequency(
     base_frequency: f32,
     ratio: f32,
     detune_cents: f32,
-    unison_detune_cents: f32,
     max_frequency: f32,
 ) -> Result<f32, ProcessError> {
     if !base_frequency.is_finite()
         || !ratio.is_finite()
         || ratio <= 0.0
         || !detune_cents.is_finite()
-        || !unison_detune_cents.is_finite()
         || !max_frequency.is_finite()
         || max_frequency <= 0.0
     {
         return Err(ProcessError::InvalidFrequency);
     }
-    let detune_ratio = crate::compiler::cents_to_ratio(detune_cents + unison_detune_cents);
+    let detune_ratio = crate::compiler::cents_to_ratio(detune_cents);
     let frequency = base_frequency * ratio * detune_ratio;
     if !frequency.is_finite() || frequency <= 0.0 {
         return Err(ProcessError::InvalidFrequency);
@@ -453,45 +558,17 @@ fn clamp_frequency(frequency: f32, max_frequency: f32) -> Result<f32, ProcessErr
     Ok(frequency.clamp(-max_frequency, max_frequency))
 }
 
-fn advance_phase(phase: &mut f32, frequency: f32, sample_rate: f64) -> Result<(), ProcessError> {
-    if !frequency.is_finite() || !sample_rate.is_finite() || sample_rate <= 0.0 {
-        return Err(ProcessError::InvalidFrequency);
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let increment = (f64::from(frequency) / sample_rate) as f32;
-    *phase = (*phase + increment).rem_euclid(1.0);
-    if phase.is_finite() {
-        Ok(())
-    } else {
-        Err(non_finite())
-    }
-}
-
-fn feedback_offset(previous_output: f32, amount: f32) -> Result<f32, ProcessError> {
-    if !previous_output.is_finite() || !amount.is_finite() || !(0.0..=1.0).contains(&amount) {
-        return Err(ProcessError::ProcessorFailure {
-            kind: ProcessorFailureKind::InvalidInput,
-        });
-    }
-    let offset = (previous_output * amount * 2.5).tanh() * 0.25;
-    if offset.is_finite() {
-        Ok(offset)
-    } else {
-        Err(non_finite())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::operator_frequency;
 
     #[test]
     fn operator_frequency_applies_ratio_and_detune_before_clamping() {
-        let frequency = operator_frequency(440.0, 2.0, 1_200.0, 0.0, 10_000.0)
-            .expect("valid operator frequency");
+        let frequency =
+            operator_frequency(440.0, 2.0, 1_200.0, 10_000.0).expect("valid operator frequency");
         assert!((frequency - 1_760.0).abs() < 1.0e-4);
 
-        let clamped = operator_frequency(440.0, 32.0, 0.0, 0.0, 5_000.0)
+        let clamped = operator_frequency(440.0, 32.0, 0.0, 5_000.0)
             .expect("valid clamped operator frequency");
         assert!((clamped - 5_000.0).abs() < 1.0e-4);
     }

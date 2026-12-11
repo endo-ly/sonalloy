@@ -28,7 +28,7 @@ pub use processor::*;
 use processor::{ProcessorPlacement, validate_processor_chain, validate_processor_resource_limits};
 
 /// The Definition schema accepted by the compiler.
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 /// Stable identifier assigned to a layer.
 pub type LayerId = String;

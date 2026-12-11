@@ -287,7 +287,8 @@ Note番号とTuningから周波数を決め、基本波形（Sine / Saw / Square
 | Unison | 固定Component数でDetune・位相・Stereo配置。2 Voice以上でStereo出力 |
 | Phase Distortion（Sine限定） | 位相の非線形Map。Hard Syncと併用不可 |
 | Feedback（Sine限定） | 直前Sampleで自己変調。Hard Syncと併用不可 |
-| Wavefold | 全Waveformで使用できる |
+| Waveshaping | ADAA1の`tanh`とDC Blockerで整形し、AmountでDry / Wetを混ぜる |
+| Wavefold | 全Waveformで使用できる。ADAA2の正弦折り返しを2x Oversamplingで処理する |
 
 ### Noise
 
@@ -369,7 +370,8 @@ Compile時にSTFT解析でMagnitude・絶対位相・瞬時周波数を準備し
 |---|---|
 | Mode | Phase（PM）/ Frequency（FM）/ Amplitude（AM）/ Ring |
 | Carrier | Carrierだけが出力を持ち、他のOperatorは変調信号だけを供給 |
-| Feedback | 直前Sampleで自己変調（AM / Ringでは不可） |
+| Feedback | 直前2 Sampleの平均で自己変調（AM / Ringでは不可） |
+| Oversampling | `none` / `2x` / `4x`。`2x` / `4x`ではOperator Engine全体を高Sample Rateで評価し、Downsamplerで1xへ戻す |
 | Unison | 2〜4 VoiceでStereo、ADSRは全Componentで共有 |
 
 ### Sample

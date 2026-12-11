@@ -9,8 +9,6 @@ extern "C" {
 
 typedef struct sonalloy_dsp_oscillator sonalloy_dsp_oscillator;
 typedef struct sonalloy_dsp_variable_oscillator sonalloy_dsp_variable_oscillator;
-typedef struct sonalloy_dsp_filter sonalloy_dsp_filter;
-typedef struct sonalloy_dsp_wavefolder sonalloy_dsp_wavefolder;
 typedef struct sonalloy_dsp_modal_resonator sonalloy_dsp_modal_resonator;
 
 enum sonalloy_dsp_result {
@@ -29,13 +27,6 @@ enum sonalloy_dsp_waveform {
     SONALLOY_DSP_WAVEFORM_TRIANGLE = 2,
     SONALLOY_DSP_WAVEFORM_SQUARE = 3,
     SONALLOY_DSP_WAVEFORM_PULSE = 4
-};
-
-enum sonalloy_dsp_filter_mode {
-    SONALLOY_DSP_FILTER_LOW_PASS = 0,
-    SONALLOY_DSP_FILTER_HIGH_PASS = 1,
-    SONALLOY_DSP_FILTER_BAND_PASS = 2,
-    SONALLOY_DSP_FILTER_NOTCH = 3
 };
 
 enum sonalloy_dsp_capability {
@@ -118,65 +109,6 @@ int32_t sonalloy_dsp_variable_oscillator_process_ramp(
     float start_pulse_width,
     float end_pulse_width,
     float* output,
-    uint32_t frames
-);
-
-sonalloy_dsp_filter* sonalloy_dsp_filter_create(void);
-void sonalloy_dsp_filter_destroy(sonalloy_dsp_filter* handle);
-int32_t sonalloy_dsp_filter_prepare(
-    sonalloy_dsp_filter* handle,
-    double sample_rate
-);
-int32_t sonalloy_dsp_filter_reset(sonalloy_dsp_filter* handle);
-int32_t sonalloy_dsp_filter_process(
-    sonalloy_dsp_filter* handle,
-    int32_t mode,
-    float cutoff_hz,
-    float resonance,
-    float* buffer,
-    uint32_t frames
-);
-int32_t sonalloy_dsp_filter_process_ramp(
-    sonalloy_dsp_filter* handle,
-    int32_t mode,
-    float start_cutoff_hz,
-    float end_cutoff_hz,
-    float resonance,
-    float* buffer,
-    uint32_t frames
-);
-int32_t sonalloy_dsp_filter_process_ramp_with_resonance(
-    sonalloy_dsp_filter* handle,
-    int32_t mode,
-    float start_cutoff_hz,
-    float end_cutoff_hz,
-    float start_resonance,
-    float end_resonance,
-    float* buffer,
-    uint32_t frames
-);
-
-sonalloy_dsp_wavefolder* sonalloy_dsp_wavefolder_create(void);
-void sonalloy_dsp_wavefolder_destroy(sonalloy_dsp_wavefolder* handle);
-int32_t sonalloy_dsp_wavefolder_prepare(
-    sonalloy_dsp_wavefolder* handle,
-    double sample_rate
-);
-int32_t sonalloy_dsp_wavefolder_reset(sonalloy_dsp_wavefolder* handle);
-int32_t sonalloy_dsp_wavefolder_process(
-    sonalloy_dsp_wavefolder* handle,
-    float drive,
-    float mix,
-    float* buffer,
-    uint32_t frames
-);
-int32_t sonalloy_dsp_wavefolder_process_ramp(
-    sonalloy_dsp_wavefolder* handle,
-    float start_drive,
-    float end_drive,
-    float start_mix,
-    float end_mix,
-    float* buffer,
     uint32_t frames
 );
 

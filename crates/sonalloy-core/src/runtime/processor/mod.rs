@@ -7,6 +7,7 @@ mod delay;
 mod drive;
 mod envelope_transfer;
 mod eq;
+mod filter;
 mod flanger;
 mod formant;
 mod frequency_shifter;
@@ -20,10 +21,7 @@ mod spectral_morph;
 mod transient_shaper;
 mod vocoder;
 
-use sonalloy_dsp_sys::{DspFilter, DspFilterMode};
-
 use crate::compiler::{CompiledProcessor, CompiledProcessorKind, GeneratorOutputMode};
-use crate::definition::FilterModeDefinition;
 use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
 use crate::runtime::external_audio::ExternalAudioBlock;
 
@@ -37,6 +35,7 @@ pub(crate) use delay::StereoDelayRuntime;
 pub(crate) use drive::DriveRuntime;
 pub(crate) use envelope_transfer::EnvelopeTransferRuntime;
 pub(crate) use eq::EqRuntime;
+pub(crate) use filter::SvfProcessorRuntime;
 pub(crate) use flanger::FlangerRuntime;
 pub(crate) use formant::FormantProcessorRuntime;
 pub(crate) use frequency_shifter::FrequencyShifterRuntime;
@@ -171,11 +170,7 @@ pub(crate) struct LayerProcessorChain {
 }
 
 enum LayerProcessorRuntime {
-    Filter {
-        left: DspFilter,
-        right: Option<DspFilter>,
-        mode: DspFilterMode,
-    },
+    Filter(SvfProcessorRuntime),
     LadderFilter(LadderFilterRuntime),
     Drive,
     Eq(EqRuntime),
@@ -194,14 +189,11 @@ impl LayerProcessorChain {
         for processor in processors {
             match &processor.processor {
                 CompiledProcessorKind::Filter(value) => {
-                    runtime.push(LayerProcessorRuntime::Filter {
-                        left: prepare_filter(spec)?,
-                        right: match output_mode {
-                            GeneratorOutputMode::Mono => None,
-                            GeneratorOutputMode::Stereo => Some(prepare_filter(spec)?),
-                        },
-                        mode: filter_mode(value.mode),
-                    });
+                    runtime.push(LayerProcessorRuntime::Filter(SvfProcessorRuntime::new(
+                        spec.sample_rate,
+                        value.mode,
+                        output_mode,
+                    )));
                 }
                 CompiledProcessorKind::LadderFilter(_) => {
                     #[allow(clippy::cast_possible_truncation)]
@@ -278,11 +270,9 @@ impl LayerProcessorChain {
         for (processor, target) in self.processors.iter_mut().zip(targets) {
             match (processor, *target) {
                 (
-                    LayerProcessorRuntime::Filter {
-                        left: filter, mode, ..
-                    },
+                    LayerProcessorRuntime::Filter(runtime),
                     ProcessorTargetSpan::Filter { cutoff, resonance },
-                ) => process_filter(filter, *mode, cutoff, resonance, buffer)?,
+                ) => runtime.process_mono(cutoff, resonance, buffer)?,
                 (
                     LayerProcessorRuntime::LadderFilter(runtime),
                     ProcessorTargetSpan::LadderFilter {
@@ -352,16 +342,9 @@ impl LayerProcessorChain {
         for (processor, target) in self.processors.iter_mut().zip(targets) {
             match (processor, *target) {
                 (
-                    LayerProcessorRuntime::Filter {
-                        left: filter_left,
-                        right: Some(filter_right),
-                        mode,
-                    },
+                    LayerProcessorRuntime::Filter(runtime),
                     ProcessorTargetSpan::Filter { cutoff, resonance },
-                ) => {
-                    process_filter(filter_left, *mode, cutoff, resonance, left)?;
-                    process_filter(filter_right, *mode, cutoff, resonance, right)?;
-                }
+                ) => runtime.process_stereo(cutoff, resonance, left, right)?,
                 (
                     LayerProcessorRuntime::LadderFilter(runtime),
                     ProcessorTargetSpan::LadderFilter {
@@ -431,15 +414,10 @@ impl LayerProcessorChain {
         Ok(())
     }
 
-    pub(crate) fn reset(&mut self) -> Result<(), ProcessError> {
+    pub(crate) fn reset(&mut self) {
         for processor in &mut self.processors {
             match processor {
-                LayerProcessorRuntime::Filter { left, right, .. } => {
-                    left.reset().map_err(ProcessError::from_filter_error)?;
-                    if let Some(right) = right {
-                        right.reset().map_err(ProcessError::from_filter_error)?;
-                    }
-                }
+                LayerProcessorRuntime::Filter(runtime) => runtime.reset(),
                 LayerProcessorRuntime::LadderFilter(runtime) => runtime.reset(),
                 LayerProcessorRuntime::Drive => {}
                 LayerProcessorRuntime::Eq(runtime) => runtime.reset(),
@@ -448,7 +426,6 @@ impl LayerProcessorChain {
                 LayerProcessorRuntime::Bitcrusher(runtime) => runtime.reset(),
             }
         }
-        Ok(())
     }
 }
 
@@ -746,11 +723,7 @@ pub(crate) struct StereoProcessorChain {
 }
 
 enum StereoProcessorRuntime {
-    Filter {
-        left: DspFilter,
-        right: DspFilter,
-        mode: DspFilterMode,
-    },
+    Filter(SvfProcessorRuntime),
     LadderFilter(LadderFilterRuntime),
     Drive,
     Eq(EqRuntime),
@@ -782,11 +755,11 @@ impl StereoProcessorChain {
         for processor in processors {
             match &processor.processor {
                 CompiledProcessorKind::Filter(value) => {
-                    runtime.push(StereoProcessorRuntime::Filter {
-                        left: prepare_filter(spec)?,
-                        right: prepare_filter(spec)?,
-                        mode: filter_mode(value.mode),
-                    });
+                    runtime.push(StereoProcessorRuntime::Filter(SvfProcessorRuntime::new(
+                        spec.sample_rate,
+                        value.mode,
+                        GeneratorOutputMode::Stereo,
+                    )));
                 }
                 CompiledProcessorKind::LadderFilter(_) => {
                     #[allow(clippy::cast_possible_truncation)]
@@ -922,16 +895,9 @@ impl StereoProcessorChain {
         for (processor, target) in self.processors.iter_mut().zip(targets) {
             match (processor, *target) {
                 (
-                    StereoProcessorRuntime::Filter {
-                        left: filter_left,
-                        right: filter_right,
-                        mode,
-                    },
+                    StereoProcessorRuntime::Filter(runtime),
                     ProcessorTargetSpan::Filter { cutoff, resonance },
-                ) => {
-                    process_filter(filter_left, *mode, cutoff, resonance, left)?;
-                    process_filter(filter_right, *mode, cutoff, resonance, right)?;
-                }
+                ) => runtime.process_stereo(cutoff, resonance, left, right)?,
                 (
                     StereoProcessorRuntime::LadderFilter(runtime),
                     ProcessorTargetSpan::LadderFilter {
@@ -1113,13 +1079,10 @@ impl StereoProcessorChain {
         Ok(())
     }
 
-    pub(crate) fn reset(&mut self) -> Result<(), ProcessError> {
+    pub(crate) fn reset(&mut self) {
         for processor in &mut self.processors {
             match processor {
-                StereoProcessorRuntime::Filter { left, right, .. } => {
-                    left.reset().map_err(ProcessError::from_filter_error)?;
-                    right.reset().map_err(ProcessError::from_filter_error)?;
-                }
+                StereoProcessorRuntime::Filter(runtime) => runtime.reset(),
                 StereoProcessorRuntime::LadderFilter(runtime) => runtime.reset(),
                 StereoProcessorRuntime::Drive => {}
                 StereoProcessorRuntime::Eq(runtime) => runtime.reset(),
@@ -1141,65 +1104,7 @@ impl StereoProcessorChain {
                 StereoProcessorRuntime::Limiter(runtime) => runtime.reset(),
             }
         }
-        Ok(())
     }
-}
-
-fn prepare_filter(spec: ProcessSpec) -> Result<DspFilter, ProcessError> {
-    let mut filter = DspFilter::new().map_err(ProcessError::from_filter_error)?;
-    filter
-        .prepare(spec.sample_rate)
-        .map_err(ProcessError::from_filter_error)?;
-    filter.reset().map_err(ProcessError::from_filter_error)?;
-    Ok(filter)
-}
-
-fn filter_mode(mode: FilterModeDefinition) -> DspFilterMode {
-    match mode {
-        FilterModeDefinition::LowPass => DspFilterMode::LowPass,
-        FilterModeDefinition::HighPass => DspFilterMode::HighPass,
-        FilterModeDefinition::BandPass => DspFilterMode::BandPass,
-        FilterModeDefinition::Notch => DspFilterMode::Notch,
-    }
-}
-
-fn process_filter(
-    filter: &mut DspFilter,
-    mode: DspFilterMode,
-    cutoff: ValueSpan,
-    resonance: ValueSpan,
-    buffer: &mut [f32],
-) -> Result<(), ProcessError> {
-    let process_mode =
-        if same_value(cutoff.start, cutoff.end) && same_value(resonance.start, resonance.end) {
-            0
-        } else if same_value(resonance.start, resonance.end) {
-            1
-        } else {
-            2
-        };
-    match process_mode {
-        0 => filter
-            .process(mode, cutoff.start, resonance.start, buffer)
-            .map_err(ProcessError::from_filter_error),
-        1 => filter
-            .process_ramp(mode, cutoff.start, cutoff.end, resonance.start, buffer)
-            .map_err(ProcessError::from_filter_error),
-        _ => filter
-            .process_ramp_with_resonance(
-                mode,
-                cutoff.start,
-                cutoff.end,
-                resonance.start,
-                resonance.end,
-                buffer,
-            )
-            .map_err(ProcessError::from_filter_error),
-    }
-}
-
-fn same_value(left: f32, right: f32) -> bool {
-    left.total_cmp(&right).is_eq()
 }
 
 #[cfg(test)]

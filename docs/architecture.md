@@ -79,6 +79,7 @@ C / C++ Application ────────→ Public C ABI ─→ Core
 | `spectral` | STFTによるSpectral Assetの準備 |
 | `wavetable` | Wavetable AssetのFrame分割とBand Table生成 |
 | `runtime` | Voice、Source、Route、ADSR、Layer、各Generator、Processor Chain |
+| `runtime/dsp` | 共通DSP基盤（ハーフバンドOversampler、ADAA、DC Blocker、Cytomic SVF） |
 | `runtime/external_audio` | 外部AudioのRead-only Block、入力遅延補償、Envelope Followerの状態 |
 | `render` | オフラインレンダリングループ、Event、Tempo Mapの供給 |
 | `diagnostics` | 表示に依存しないエラーコード、重要度、メッセージ |
@@ -88,7 +89,9 @@ GeneratorはネイティブDSPへの依存の有無で2系統に分かれます�
 | 分類 | Generator | 備考 |
 |---|---|---|
 | Core Rust専用 | Additive、Formant、Spectral、Physical String | Physical Stringは共通Fractional DelayとDeterministic ExciterをRuntimeが所有 |
-| ネイティブDSP利用 | Oscillator、Filter、Wavefold、Modal、Time Stretch | Modalは`sonalloy-dsp-sys`経由のPinned DaisySP `Resonator`。他も同じNative境界を使う |
+| ネイティブDSP利用 | Oscillator、Modal、Time Stretch | Modalは`sonalloy-dsp-sys`経由のPinned DaisySP `Resonator`。Oscillatorの基本波形とHard Syncも同じNative境界を使う |
+
+Filter、Wavefold、Waveshaping、Operator ModulationはCoreのRustで実装し、共通`runtime/dsp`のOversampler・ADAA・DC Blocker・SVFを共有します。
 
 Assetはコンパイル時に読み込み、デコード済みのPrepared Audioを`Arc`で共有します。Sample・Granular・Wave Sequence・SpectralはStereo Channelを保持し、WavetableだけMonoへDownmixします。
 
@@ -98,10 +101,10 @@ Assetはコンパイル時に読み込み、デコード済みのPrepared Audio�
 
 | 項目 | 内容 |
 |---|---|
-| DaisySP | V1.0.0を固定Commitで取得し、CMakeでビルドして静的リンクする。Modal用に`PhysicalModeling/resonator.cpp`を追加し、WavefolderはMIT版を使用する |
+| DaisySP | V1.0.0を固定Commitで取得し、CMakeでビルドして静的リンクする。Oscillator、VariableShapeOscillator、Modal用の`PhysicalModeling/resonator.cpp`だけをビルドする |
 | Time Stretch | Signalsmith Stretch 1.3.2とSignalsmith Linear 0.3.1をリポジトリ同梱のソースからビルドする（ネットワーク接続不要） |
 | 公開範囲 | DaisySPのクラス名・列挙型はラッパーの内部に留め、DefinitionとCoreの公開APIでは波形・Noise・出力Modeといった音源上の概念として扱う。これらの概念の所有はCoreにある |
-| ハンドル | WavefolderとModalのNative Objectは不透明ハンドルへ閉じ込め、WavefolderはAmount、ModalはFrequency・Structure・Brightness・Decayの固定Ramp APIだけを公開する |
+| ハンドル | ModalのNative Objectは不透明ハンドルへ閉じ込め、Frequency・Structure・Brightness・Decayの固定Ramp APIだけを公開する |
 
 ## Native境界
 

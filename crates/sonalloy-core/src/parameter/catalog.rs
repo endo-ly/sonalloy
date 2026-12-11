@@ -1583,6 +1583,7 @@ mod tests {
                     stereo_spread: 0.7,
                     phase_spread: 0.4,
                 }),
+                oversampling: crate::definition::OversamplingModeDefinition::X2,
             },
         );
 

@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use sonalloy_dsp_sys::{
-    DspOscillator, DspOscillatorWaveform, DspVariableOscillator, DspWavefolder,
-};
+use sonalloy_dsp_sys::{DspOscillator, DspOscillatorWaveform, DspVariableOscillator};
 
 use crate::compiler::{CompiledOscillator, CompiledOscillatorBackend, CompiledUnison};
 use crate::definition::OscillatorWaveform;
@@ -12,6 +10,10 @@ use crate::parameter::generator::{
 };
 use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
 
+use super::super::dsp::{
+    Adaa1State, Adaa2State, DcBlocker, MonoOversampler, OversamplingFactor, SinWavefolder,
+    TanhShaper,
+};
 use super::super::mix::mix_component;
 use super::super::modulation::LayerGeneratorTargetSpan;
 use super::super::modulation::ValueSpan;
@@ -31,15 +33,25 @@ struct PhaseDomainOscillatorComponent {
     previous_output: f32,
 }
 
-enum WavefolderRuntime {
-    Mono(DspWavefolder),
-    Stereo(DspWavefolder, DspWavefolder),
+struct WavefolderStage {
+    adaa: Adaa2State,
+    oversampler: Box<MonoOversampler>,
+    scratch: Vec<f32>,
 }
 
-struct DcBlocker {
-    coefficient: f32,
-    previous_input: [f32; 2],
-    previous_output: [f32; 2],
+struct WavefolderRuntime {
+    left: WavefolderStage,
+    right: Option<WavefolderStage>,
+}
+
+struct WaveshaperStage {
+    adaa: Adaa1State,
+    dc_blocker: DcBlocker,
+}
+
+struct WaveshaperRuntime {
+    left: WaveshaperStage,
+    right: Option<WaveshaperStage>,
 }
 
 pub(crate) struct OscillatorRuntime {
@@ -50,8 +62,9 @@ pub(crate) struct OscillatorRuntime {
     phase: f32,
     unison: Arc<CompiledUnison>,
     parameters: crate::compiler::CompiledOscillatorParameters,
-    wavefold: Option<WavefolderRuntime>,
-    dc_blocker: Option<DcBlocker>,
+    waveshaper: Option<WaveshaperRuntime>,
+    wavefolder: Option<WavefolderRuntime>,
+    dc_blocker: Option<[DcBlocker; 2]>,
 }
 
 impl OscillatorRuntime {
@@ -101,32 +114,19 @@ impl OscillatorRuntime {
             };
             components.push(component);
         }
-        let wavefold = if compiled.parameters.wavefold.is_some() {
-            if voices == 1 {
-                let mut wavefolder =
-                    DspWavefolder::new().map_err(ProcessError::from_wavefolder_error)?;
-                wavefolder
-                    .prepare(spec.sample_rate)
-                    .map_err(ProcessError::from_wavefolder_error)?;
-                Some(WavefolderRuntime::Mono(wavefolder))
-            } else {
-                let mut left = DspWavefolder::new().map_err(ProcessError::from_wavefolder_error)?;
-                left.prepare(spec.sample_rate)
-                    .map_err(ProcessError::from_wavefolder_error)?;
-                let mut right =
-                    DspWavefolder::new().map_err(ProcessError::from_wavefolder_error)?;
-                right
-                    .prepare(spec.sample_rate)
-                    .map_err(ProcessError::from_wavefolder_error)?;
-                Some(WavefolderRuntime::Stereo(left, right))
-            }
-        } else {
-            None
-        };
+        let waveshaper = compiled
+            .parameters
+            .waveshape
+            .is_some()
+            .then(|| WaveshaperRuntime::new(spec.sample_rate, voices));
+        let wavefolder = compiled
+            .parameters
+            .wavefold
+            .is_some()
+            .then(|| WavefolderRuntime::new(spec.max_block_size, voices));
         let dc_blocker = compiled
             .dc_blocker
-            .then(|| DcBlocker::new(spec.sample_rate))
-            .transpose()?;
+            .then(|| [DcBlocker::new(spec.sample_rate, 10.0); 2]);
         Ok(Self {
             components,
             backend: compiled.backend,
@@ -135,7 +135,8 @@ impl OscillatorRuntime {
             phase: compiled.phase,
             unison: Arc::clone(&compiled.unison),
             parameters: compiled.parameters,
-            wavefold,
+            waveshaper,
+            wavefolder,
             dc_blocker,
         })
     }
@@ -145,9 +146,10 @@ impl OscillatorRuntime {
             self.reset()?;
         } else if self.parameters.phase_distortion.is_some()
             || self.parameters.oscillator_feedback.is_some()
-            || self.wavefold.is_some()
+            || self.waveshaper.is_some()
+            || self.wavefolder.is_some()
         {
-            self.reset_stage_state()?;
+            self.reset_stage_state();
         }
         Ok(())
     }
@@ -198,8 +200,13 @@ impl OscillatorRuntime {
         } else {
             None
         };
-        let wavefold = if self.wavefold.is_some() {
+        let wavefold = if self.parameters.wavefold.is_some() {
             Some(wavefold.ok_or_else(invalid_state)?)
+        } else {
+            None
+        };
+        let waveshape = if self.waveshaper.is_some() {
+            Some(waveshape.ok_or_else(invalid_state)?)
         } else {
             None
         };
@@ -211,6 +218,9 @@ impl OscillatorRuntime {
         }
         if let Some(amount) = wavefold {
             validate_generator_span(&amount, WAVEFOLD)?;
+        }
+        if let Some(amount) = waveshape {
+            validate_generator_span(&amount, WAVESHAPE)?;
         }
         let detune = unison_detune.unwrap_or(ValueSpan::linear(0.0, 0.0));
         let spread = unison_spread.unwrap_or(ValueSpan::linear(0.0, 0.0));
@@ -263,8 +273,8 @@ impl OscillatorRuntime {
                 sample_rate,
                 mono,
             )?;
-            if self.parameters.waveshape.is_some() {
-                apply_waveshaping(waveshape.ok_or_else(invalid_state)?, &mut mono[..frames])?;
+            if let Some(amount) = waveshape {
+                self.apply_waveshaping_mono(amount, &mut mono[..frames])?;
             }
             if let Some(amount) = wavefold {
                 self.apply_wavefold_mono(amount, &mut mono[..frames])?;
@@ -319,10 +329,8 @@ impl OscillatorRuntime {
                 return Err(invalid_state());
             }
         }
-        if self.parameters.waveshape.is_some() {
-            let amount = waveshape.ok_or_else(invalid_state)?;
-            apply_waveshaping(amount, &mut left[..frames])?;
-            apply_waveshaping(amount, &mut right[..frames])?;
+        if let Some(amount) = waveshape {
+            self.apply_waveshaping_stereo(amount, &mut left[..frames], &mut right[..frames])?;
         }
         if let Some(amount) = wavefold {
             self.apply_wavefold_stereo(amount, &mut left[..frames], &mut right[..frames])?;
@@ -501,15 +509,38 @@ impl OscillatorRuntime {
         ensure_finite(&output[..frames])
     }
 
+    fn apply_waveshaping_mono(
+        &mut self,
+        amount: ValueSpan,
+        output: &mut [f32],
+    ) -> Result<(), ProcessError> {
+        let waveshaper = self.waveshaper.as_mut().ok_or_else(invalid_state)?;
+        waveshaper.left.process(amount, output)
+    }
+
+    fn apply_waveshaping_stereo(
+        &mut self,
+        amount: ValueSpan,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) -> Result<(), ProcessError> {
+        let waveshaper = self.waveshaper.as_mut().ok_or_else(invalid_state)?;
+        waveshaper.left.process(amount, left)?;
+        waveshaper
+            .right
+            .as_mut()
+            .ok_or_else(invalid_state)?
+            .process(amount, right)
+    }
+
     fn apply_wavefold_mono(
         &mut self,
         amount: ValueSpan,
         output: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let Some(WavefolderRuntime::Mono(wavefolder)) = self.wavefold.as_mut() else {
-            return Err(invalid_state());
-        };
-        apply_wavefolder_stage(amount, wavefolder, output)
+        let wavefolder = self.wavefolder.as_mut().ok_or_else(invalid_state)?;
+        wavefolder.left.process(amount, output);
+        Ok(())
     }
 
     fn apply_wavefold_stereo(
@@ -518,20 +549,25 @@ impl OscillatorRuntime {
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let Some(WavefolderRuntime::Stereo(left_wavefolder, right_wavefolder)) =
-            self.wavefold.as_mut()
-        else {
-            return Err(invalid_state());
-        };
-        apply_wavefolder_stage(amount, left_wavefolder, left)?;
-        apply_wavefolder_stage(amount, right_wavefolder, right)
+        let wavefolder = self.wavefolder.as_mut().ok_or_else(invalid_state)?;
+        wavefolder.left.process(amount, left);
+        wavefolder
+            .right
+            .as_mut()
+            .ok_or_else(invalid_state)?
+            .process(amount, right);
+        Ok(())
     }
 
     fn apply_dc_blocker_mono(&mut self, output: &mut [f32]) -> Result<(), ProcessError> {
-        let Some(dc_blocker) = self.dc_blocker.as_mut() else {
-            return Err(invalid_state());
-        };
-        dc_blocker.process_mono(output)
+        let blockers = self.dc_blocker.as_mut().ok_or_else(invalid_state)?;
+        for sample in output {
+            *sample = blockers[0].process(*sample);
+            if !sample.is_finite() {
+                return Err(non_finite());
+            }
+        }
+        Ok(())
     }
 
     fn apply_dc_blocker_stereo(
@@ -539,33 +575,43 @@ impl OscillatorRuntime {
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let Some(dc_blocker) = self.dc_blocker.as_mut() else {
+        if left.len() != right.len() {
             return Err(invalid_state());
-        };
-        dc_blocker.process_stereo(left, right)
+        }
+        let blockers = self.dc_blocker.as_mut().ok_or_else(invalid_state)?;
+        for (left, right) in left.iter_mut().zip(right.iter_mut()) {
+            *left = blockers[0].process(*left);
+            *right = blockers[1].process(*right);
+            if !left.is_finite() || !right.is_finite() {
+                return Err(non_finite());
+            }
+        }
+        Ok(())
     }
 
-    fn reset_stage_state(&mut self) -> Result<(), ProcessError> {
+    fn reset_stage_state(&mut self) {
         for component in &mut self.components {
             if let OscillatorComponentRuntime::PhaseDomain(component) = component {
                 component.previous_output = 0.0;
             }
         }
-        if let Some(wavefolder) = self.wavefold.as_mut() {
-            match wavefolder {
-                WavefolderRuntime::Mono(wavefolder) => wavefolder
-                    .reset()
-                    .map_err(ProcessError::from_wavefolder_error)?,
-                WavefolderRuntime::Stereo(left, right) => {
-                    left.reset().map_err(ProcessError::from_wavefolder_error)?;
-                    right.reset().map_err(ProcessError::from_wavefolder_error)?;
-                }
+        if let Some(waveshaper) = self.waveshaper.as_mut() {
+            waveshaper.left.reset();
+            if let Some(right) = waveshaper.right.as_mut() {
+                right.reset();
             }
         }
-        if let Some(dc_blocker) = self.dc_blocker.as_mut() {
-            dc_blocker.reset();
+        if let Some(wavefolder) = self.wavefolder.as_mut() {
+            wavefolder.left.reset();
+            if let Some(right) = wavefolder.right.as_mut() {
+                right.reset();
+            }
         }
-        Ok(())
+        if let Some(blockers) = self.dc_blocker.as_mut() {
+            for blocker in blockers {
+                blocker.reset();
+            }
+        }
     }
 
     pub(super) fn reset(&mut self) -> Result<(), ProcessError> {
@@ -587,7 +633,8 @@ impl OscillatorRuntime {
                 }
             }
         }
-        self.reset_stage_state()
+        self.reset_stage_state();
+        Ok(())
     }
 }
 
@@ -634,32 +681,6 @@ fn clamp_frequency(
     Ok(frequency.clamp(f32::MIN_POSITIVE, max_frequency))
 }
 
-fn apply_waveshaping(amount: ValueSpan, output: &mut [f32]) -> Result<(), ProcessError> {
-    validate_generator_span(&amount, WAVESHAPE)?;
-    if same_value(amount.start, 0.0) && same_value(amount.end, 0.0) {
-        return Ok(());
-    }
-    let frames = output.len();
-    for (index, sample) in output.iter_mut().enumerate() {
-        let current_amount = amount.value_at(index, frames);
-        if same_value(current_amount, 0.0) {
-            continue;
-        }
-        if !sample.is_finite() {
-            return Err(non_finite());
-        }
-        let shape = 1.0 + current_amount * 3.0;
-        let denominator = shape.tanh();
-        let wet = (shape * *sample).tanh() / denominator;
-        let shaped = *sample + (wet - *sample) * current_amount;
-        if !shaped.is_finite() {
-            return Err(non_finite());
-        }
-        *sample = shaped;
-    }
-    Ok(())
-}
-
 fn phase_distortion_phase(phase: f32, amount: f32) -> f32 {
     if same_value(amount, 0.0) {
         return phase;
@@ -672,87 +693,106 @@ fn phase_distortion_phase(phase: f32, amount: f32) -> f32 {
     }
 }
 
-fn apply_wavefolder_stage(
-    amount: ValueSpan,
-    wavefolder: &mut DspWavefolder,
-    output: &mut [f32],
-) -> Result<(), ProcessError> {
-    let start_drive = 1.0 + amount.start * 7.0;
-    let end_drive = 1.0 + amount.end * 7.0;
-    if same_value(amount.start, 0.0) && same_value(amount.end, 0.0) {
-        return Ok(());
-    }
-    if same_value(start_drive, end_drive) && same_value(amount.start, amount.end) {
-        wavefolder
-            .process(start_drive, amount.start, output)
-            .map_err(ProcessError::from_wavefolder_error)
-    } else {
-        wavefolder
-            .process_ramp(start_drive, end_drive, amount.start, amount.end, output)
-            .map_err(ProcessError::from_wavefolder_error)
+impl WavefolderRuntime {
+    fn new(scratch_frames: usize, voices: usize) -> Self {
+        Self {
+            left: WavefolderStage::new(scratch_frames),
+            right: (voices > 1).then(|| WavefolderStage::new(scratch_frames)),
+        }
     }
 }
 
-impl DcBlocker {
-    fn new(sample_rate: f64) -> Result<Self, ProcessError> {
-        if !sample_rate.is_finite() || sample_rate <= 0.0 {
-            return Err(ProcessError::InvalidFrequency);
+impl WavefolderStage {
+    fn new(scratch_frames: usize) -> Self {
+        Self {
+            adaa: Adaa2State::default(),
+            oversampler: Box::new(MonoOversampler::new(OversamplingFactor::X2)),
+            scratch: vec![0.0; scratch_frames],
         }
-        #[allow(clippy::cast_possible_truncation)]
-        let coefficient = (-std::f64::consts::TAU * 10.0 / sample_rate).exp() as f32;
-        if !coefficient.is_finite() || !(0.0..1.0).contains(&coefficient) {
-            return Err(non_finite());
-        }
-        Ok(Self {
-            coefficient,
-            previous_input: [0.0; 2],
-            previous_output: [0.0; 2],
-        })
     }
 
-    fn process_mono(&mut self, output: &mut [f32]) -> Result<(), ProcessError> {
-        for sample in output {
-            let input = *sample;
-            if !input.is_finite() {
-                return Err(non_finite());
-            }
-            let value = input - self.previous_input[0] + self.coefficient * self.previous_output[0];
-            if !value.is_finite() {
-                return Err(non_finite());
-            }
-            self.previous_input[0] = input;
-            self.previous_output[0] = value;
-            *sample = value;
+    fn process(&mut self, amount: ValueSpan, buffer: &mut [f32]) {
+        if amount.is_constant() && same_value(amount.start, 0.0) {
+            return;
         }
-        Ok(())
+        debug_assert!(buffer.len() <= self.scratch.len());
+        let frames = buffer.len();
+        let factor = self.oversampler.factor().multiplier();
+        let Self {
+            adaa,
+            oversampler,
+            scratch,
+        } = self;
+        scratch[..frames].copy_from_slice(&buffer[..frames]);
+        let sine = SinWavefolder;
+        oversampler.process_block(
+            &scratch[..frames],
+            &mut buffer[..frames],
+            |samples, offset| {
+                for (index, sample) in samples.iter_mut().enumerate() {
+                    let frame = offset + index / factor;
+                    let amount = amount.value_at(frame, frames);
+                    if same_value(amount, 0.0) {
+                        continue;
+                    }
+                    let folded = adaa.process(&sine, (1.0 + 4.0 * amount) * *sample);
+                    *sample += (folded - *sample) * amount;
+                }
+            },
+        );
     }
 
-    fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) -> Result<(), ProcessError> {
-        if left.len() != right.len() {
-            return Err(invalid_state());
+    fn reset(&mut self) {
+        self.adaa.reset();
+        self.oversampler.reset();
+    }
+}
+
+impl WaveshaperRuntime {
+    fn new(sample_rate: f64, voices: usize) -> Self {
+        Self {
+            left: WaveshaperStage::new(sample_rate),
+            right: (voices > 1).then(|| WaveshaperStage::new(sample_rate)),
         }
-        for (channel, output) in [left, right].into_iter().enumerate() {
-            for sample in output {
-                let input = *sample;
-                if !input.is_finite() {
-                    return Err(non_finite());
-                }
-                let value = input - self.previous_input[channel]
-                    + self.coefficient * self.previous_output[channel];
-                if !value.is_finite() {
-                    return Err(non_finite());
-                }
-                self.previous_input[channel] = input;
-                self.previous_output[channel] = value;
-                *sample = value;
+    }
+}
+
+impl WaveshaperStage {
+    fn new(sample_rate: f64) -> Self {
+        Self {
+            adaa: Adaa1State::default(),
+            dc_blocker: DcBlocker::new(sample_rate, 10.0),
+        }
+    }
+
+    fn process(&mut self, amount: ValueSpan, buffer: &mut [f32]) -> Result<(), ProcessError> {
+        if amount.is_constant() && same_value(amount.start, 0.0) {
+            return Ok(());
+        }
+        let frames = buffer.len();
+        let tanh = TanhShaper;
+        for (index, sample) in buffer.iter_mut().enumerate() {
+            if !sample.is_finite() {
+                return Err(non_finite());
+            }
+            let amount = amount.value_at(index, frames);
+            let shape = 1.0 + amount * 3.0;
+            let wet = self.adaa.process(&tanh, shape * *sample) / shape.tanh();
+            let shaped = *sample + (wet - *sample) * amount;
+            if !shaped.is_finite() {
+                return Err(non_finite());
+            }
+            *sample = self.dc_blocker.process(shaped);
+            if !sample.is_finite() {
+                return Err(non_finite());
             }
         }
         Ok(())
     }
 
     fn reset(&mut self) {
-        self.previous_input = [0.0; 2];
-        self.previous_output = [0.0; 2];
+        self.adaa.reset();
+        self.dc_blocker.reset();
     }
 }
 
@@ -772,7 +812,146 @@ fn same_value(left: f32, right: f32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::phase_distortion_phase;
+    use super::{WavefolderStage, WaveshaperStage, phase_distortion_phase};
+    use crate::runtime::modulation::ValueSpan;
+
+    const SAMPLE_RATE: f32 = 48_000.0;
+
+    fn sine(frequency_hz: f32, frames: usize) -> Vec<f32> {
+        (0..frames)
+            .map(|index| {
+                #[allow(clippy::cast_precision_loss)]
+                let phase = std::f64::consts::TAU * f64::from(frequency_hz) * index as f64
+                    / f64::from(SAMPLE_RATE);
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    0.6 * phase.sin() as f32
+                }
+            })
+            .collect()
+    }
+
+    fn amplitudes_at(samples: &[f32], frequencies: &[f32]) -> Vec<f64> {
+        frequencies
+            .iter()
+            .map(|frequency| {
+                let mut real = 0.0_f64;
+                let mut imaginary = 0.0_f64;
+                for (index, sample) in samples.iter().enumerate() {
+                    #[allow(clippy::cast_precision_loss)]
+                    let phase = std::f64::consts::TAU * f64::from(*frequency) * index as f64
+                        / f64::from(SAMPLE_RATE);
+                    real += f64::from(*sample) * phase.cos();
+                    imaginary -= f64::from(*sample) * phase.sin();
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let scale = 2.0 / samples.len() as f64;
+                scale * real.hypot(imaginary)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wavefolder_is_block_size_independent_and_deterministic() {
+        let input = sine(3_000.0, 256);
+        let amount = ValueSpan::linear(0.2, 0.9);
+        let mut whole_stage = WavefolderStage::new(input.len());
+        let mut whole = input.clone();
+        whole_stage.process(amount, &mut whole);
+
+        let mut split_stage = WavefolderStage::new(input.len());
+        let mut split = input.clone();
+        split_stage.process(ValueSpan::linear(0.2, 0.2875), &mut split[..32]);
+        split_stage.process(ValueSpan::linear(0.2875, 0.4625), &mut split[32..96]);
+        split_stage.process(ValueSpan::linear(0.4625, 0.9), &mut split[96..]);
+        assert!(
+            whole
+                .iter()
+                .zip(&split)
+                .all(|(expected, actual)| (expected - actual).abs() < 1.0e-5)
+        );
+
+        whole_stage.reset();
+        let mut repeated = input;
+        whole_stage.process(amount, &mut repeated);
+        assert!(
+            whole
+                .iter()
+                .zip(&repeated)
+                .all(|(expected, actual)| expected.to_bits() == actual.to_bits())
+        );
+    }
+
+    #[test]
+    fn waveshaper_is_block_size_independent_and_deterministic() {
+        let input = sine(2_000.0, 256);
+        let amount = ValueSpan::linear(0.1, 0.8);
+        let mut whole_stage = WaveshaperStage::new(48_000.0);
+        let mut whole = input.clone();
+        whole_stage
+            .process(amount, &mut whole)
+            .expect("whole block processes");
+
+        let mut split_stage = WaveshaperStage::new(48_000.0);
+        let mut split = input.clone();
+        split_stage
+            .process(ValueSpan::linear(0.1, 0.275), &mut split[..64])
+            .expect("first split block processes");
+        split_stage
+            .process(ValueSpan::linear(0.275, 0.8), &mut split[64..])
+            .expect("second split block processes");
+        assert!(
+            whole
+                .iter()
+                .zip(&split)
+                .all(|(expected, actual)| (expected - actual).abs() < 1.0e-5)
+        );
+
+        whole_stage.reset();
+        let mut repeated = input;
+        whole_stage
+            .process(amount, &mut repeated)
+            .expect("reset block processes");
+        assert!(
+            whole
+                .iter()
+                .zip(&repeated)
+                .all(|(expected, actual)| expected.to_bits() == actual.to_bits())
+        );
+    }
+
+    #[test]
+    fn wavefolder_suppresses_folding_aliases() {
+        let input = sine(11_000.0, 16_384);
+        let lead_in = 4_096;
+        let naive: Vec<f32> = input.iter().map(|sample| (5.0 * sample).sin()).collect();
+        let mut stage = WavefolderStage::new(input.len());
+        let mut folded = input;
+        stage.process(ValueSpan::linear(1.0, 1.0), &mut folded);
+
+        let alias_frequencies = [7_000.0_f32, 15_000.0];
+        let naive_alias = amplitudes_at(&naive[lead_in..], &alias_frequencies);
+        let folded_alias = amplitudes_at(&folded[lead_in..], &alias_frequencies);
+        for (naive, folded) in naive_alias.iter().zip(&folded_alias) {
+            assert!(folded < &(naive * 0.01), "naive {naive}, folded {folded}");
+        }
+    }
+
+    #[test]
+    fn zero_wavefolder_and_waveshaper_amount_pass_the_signal_unchanged() {
+        let input = sine(1_500.0, 64);
+        let mut wavefolder = WavefolderStage::new(input.len());
+        let mut folded = input.clone();
+        wavefolder.process(ValueSpan::linear(0.0, 0.0), &mut folded);
+        assert_eq!(folded, input);
+
+        let mut waveshaper = WaveshaperStage::new(48_000.0);
+        let mut shaped = input.clone();
+        waveshaper
+            .process(ValueSpan::linear(0.0, 0.0), &mut shaped)
+            .expect("zero amount processes");
+        assert_eq!(shaped, input);
+    }
 
     #[test]
     fn phase_distortion_amount_zero_is_identity() {

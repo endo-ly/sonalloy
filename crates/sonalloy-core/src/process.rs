@@ -598,39 +598,6 @@ impl ProcessError {
         Self::DspFailure { kind }
     }
 
-    pub(crate) fn from_filter_error(error: sonalloy_dsp_sys::DspFilterError) -> Self {
-        let kind = match error {
-            sonalloy_dsp_sys::DspFilterError::AllocationFailed => {
-                DspFailureKind::ResourceUnavailable
-            }
-            sonalloy_dsp_sys::DspFilterError::InvalidArgument => DspFailureKind::InvalidInput,
-            sonalloy_dsp_sys::DspFilterError::NotPrepared => DspFailureKind::InvalidState,
-            sonalloy_dsp_sys::DspFilterError::NullHandle
-            | sonalloy_dsp_sys::DspFilterError::NativeException
-            | sonalloy_dsp_sys::DspFilterError::Unknown(_) => DspFailureKind::BackendFailure,
-        };
-        Self::DspFailure { kind }
-    }
-
-    pub(crate) fn from_wavefolder_error(error: sonalloy_dsp_sys::DspWavefolderError) -> Self {
-        let kind = match error {
-            sonalloy_dsp_sys::DspWavefolderError::AllocationFailed => {
-                DspFailureKind::ResourceUnavailable
-            }
-            sonalloy_dsp_sys::DspWavefolderError::InvalidArgument => DspFailureKind::InvalidInput,
-            sonalloy_dsp_sys::DspWavefolderError::NotPrepared => DspFailureKind::InvalidState,
-            sonalloy_dsp_sys::DspWavefolderError::NonFinite => {
-                return Self::ProcessorFailure {
-                    kind: ProcessorFailureKind::NonFinite,
-                };
-            }
-            sonalloy_dsp_sys::DspWavefolderError::NullHandle
-            | sonalloy_dsp_sys::DspWavefolderError::NativeException
-            | sonalloy_dsp_sys::DspWavefolderError::Unknown(_) => DspFailureKind::BackendFailure,
-        };
-        Self::DspFailure { kind }
-    }
-
     pub(crate) fn from_modal_resonator_error(
         error: sonalloy_dsp_sys::DspModalResonatorError,
     ) -> Self {

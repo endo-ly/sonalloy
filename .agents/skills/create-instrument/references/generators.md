@@ -350,7 +350,8 @@ A/BのChannel数不一致はCompile Errorです。
         "envelope": { "attack_seconds": 0.0, "decay_seconds": 0.04, "sustain_level": 1.0, "release_seconds": 0.04 } }
     ],
     "phase_reset": true,
-    "unison": null
+    "unison": null,
+    "oversampling": "2x"
   }
 }
 ```
@@ -363,10 +364,11 @@ A/BのChannel数不一致はCompile Errorです。
 | `operators[].detune_cents` | 有限値 | Yes | 周波数のPitch Offset。有限で正のPitch比率が必要 |
 | `operators[].level` | 0〜1 | Yes | Carrierの出力音量（Carrierのみ） |
 | `operators[].modulation_amount` | Mode依存 | Yes | Phase / Frequencyは0〜8、Amplitude / Ringは0〜1 |
-| `operators[].feedback` | 0〜1 | Yes | 直前Sampleで自己変調する量（Phase / Frequencyのみ） |
+| `operators[].feedback` | 0〜1 | Yes | 直前2 Sampleの平均で自己変調する量（Phase / Frequencyのみ） |
 | `operators[].phase` | 0〜1 | No | 初期位相 |
 | `operators[].envelope` | ADSR | No | Operator個別のADSR |
 | `unison.voices` | 1〜4 | No | UnisonのVoice数 |
+| `oversampling` | `none` / `2x` / `4x` | No | Operator Engineのオーバーサンプリング倍率（既定`2x`） |
 
 制約：
 

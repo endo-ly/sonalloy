@@ -257,6 +257,7 @@ fn generator_definitions_validate_and_inspect() {
                 "\"kind\":\"operator_modulation\"",
                 "\"mode\":\"phase\"",
                 "\"algorithm\":\"stack_4\"",
+                "\"oversampling\":\"2x\"",
                 "\"evaluation_order\":[4,3,2,1]",
                 "layer.body.generator.operator.2.modulation_amount",
                 "\"unison_voices\":4",
