@@ -237,17 +237,13 @@ impl SpectralMorphRuntime {
             &mut self.smoothed_scale_right,
             self.scale_smoothing_coeff,
         );
-        let bin_count = self.inverse_spectrum.len();
-        for (index, ((carrier, external), output)) in self
-            .carrier_spectrum
-            .iter()
-            .zip(&self.external_spectrum)
-            .zip(&mut self.inverse_spectrum)
-            .enumerate()
-        {
-            *output = morph_spectrum_value(*carrier, *external, morph, left_scale);
-            clear_real_fft_imaginary_bin(output, index, bin_count);
-        }
+        synthesize_channel(
+            &self.carrier_spectrum,
+            &self.external_spectrum,
+            &mut self.inverse_spectrum,
+            morph,
+            left_scale,
+        );
         let output_start = usize::try_from(
             start
                 .checked_add(
@@ -266,16 +262,13 @@ impl SpectralMorphRuntime {
             output_start,
             &mut self.ola_left,
         )?;
-        for (index, ((carrier, external), output)) in self
-            .carrier_spectrum_right
-            .iter()
-            .zip(&self.external_spectrum)
-            .zip(&mut self.inverse_spectrum_right)
-            .enumerate()
-        {
-            *output = morph_spectrum_value(*carrier, *external, morph, right_scale);
-            clear_real_fft_imaginary_bin(output, index, bin_count);
-        }
+        synthesize_channel(
+            &self.carrier_spectrum_right,
+            &self.external_spectrum,
+            &mut self.inverse_spectrum_right,
+            morph,
+            right_scale,
+        );
         Self::inverse_frame(
             &*self.inverse,
             &mut self.inverse_spectrum_right,
@@ -358,6 +351,22 @@ impl SpectralMorphRuntime {
 
 fn db_to_linear(value: f32) -> f32 {
     10.0_f32.powf(value / 20.0)
+}
+
+fn synthesize_channel(
+    carrier: &[Complex<f32>],
+    external: &[Complex<f32>],
+    output: &mut [Complex<f32>],
+    morph: f32,
+    external_scale: f32,
+) {
+    let bin_count = output.len();
+    for (index, ((carrier, external), output)) in
+        carrier.iter().zip(external).zip(output).enumerate()
+    {
+        *output = morph_spectrum_value(*carrier, *external, morph, external_scale);
+        clear_real_fft_imaginary_bin(output, index, bin_count);
+    }
 }
 
 fn morph_spectrum_value(

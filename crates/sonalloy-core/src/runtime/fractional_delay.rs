@@ -78,6 +78,16 @@ impl FractionalDelayLine {
         }
     }
 
+    /// Read one fixed integer-lag sample from the written history.
+    pub(crate) fn read_tap(&self, delay_frames: usize) -> Result<f32, ProcessError> {
+        let length = self.buffer.len();
+        if delay_frames == 0 || delay_frames >= length {
+            return Err(invalid_state());
+        }
+        let index = (self.write_position + length - delay_frames) % length;
+        finite(self.buffer[index])
+    }
+
     pub(crate) fn read_with(
         &self,
         reader: &mut FractionalDelayReader,
@@ -273,6 +283,17 @@ mod tests {
                 .abs()
                 < 1.0e-6
         );
+    }
+
+    #[test]
+    fn integer_tap_reads_the_written_history() {
+        let mut line = FractionalDelayLine::new(8);
+        line.write(1.0).expect("write first sample");
+        line.write(0.5).expect("write second sample");
+        assert!((line.read_tap(1).expect("tap one") - 0.5).abs() < 1.0e-6);
+        assert!((line.read_tap(2).expect("tap two") - 1.0).abs() < 1.0e-6);
+        assert!(line.read_tap(0).is_err());
+        assert!(line.read_tap(line.capacity()).is_err());
     }
 
     #[test]

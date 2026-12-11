@@ -276,15 +276,14 @@ fn detect_unvoiced(
     release_coeff: f32,
 ) -> Result<f32, ProcessError> {
     let filtered = high_pass.process(high_pass_coefficients, input)?;
-    let square = filtered * filtered;
-    let coefficient = if square > *energy {
-        attack_coeff
-    } else {
-        release_coeff
-    };
-    *energy = flush_denormal(square + coefficient * (*energy - square));
-    let rms = energy.sqrt();
-    Ok(envelope.process(envelope_coefficients, rms)?.max(0.0))
+    detect_envelope(
+        filtered,
+        energy,
+        envelope,
+        envelope_coefficients,
+        attack_coeff,
+        release_coeff,
+    )
 }
 
 fn next_noise(state: &mut u32) -> f32 {

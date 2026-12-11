@@ -4,7 +4,7 @@ use crate::compiler::{
 };
 use crate::process::{ProcessError, ProcessorFailureKind};
 
-use super::super::interpolation::cubic_interpolate;
+use super::super::fractional_delay::FractionalDelayLine;
 use super::ValueSpan;
 use super::biquad::{OnePoleState, flush_denormal, one_pole_coeff};
 
@@ -59,7 +59,10 @@ impl ReverbRuntime {
             } => Self::Hall(HadamardFdnReverbRuntime {
                 front: ReverbFrontEnd::new(compiled, *input_diffusion_left, *input_diffusion_right),
                 lines: std::array::from_fn(|index| {
-                    DelayLine::with_extra_capacity(delay_lengths[index], *modulation_excursion)
+                    FractionalDelayLine::new(modulated_line_frames(
+                        delay_lengths[index],
+                        *modulation_excursion,
+                    ))
                 }),
                 damping: [OnePoleState::default(); 8],
                 low_cut: [OnePoleState::default(); 8],
@@ -103,11 +106,11 @@ impl ReverbRuntime {
 }
 
 struct ReverbFrontEnd {
-    pre_delay_left: DelayLine,
-    pre_delay_right: DelayLine,
+    pre_delay_left: FractionalDelayLine,
+    pre_delay_right: FractionalDelayLine,
     pre_delay_frames: usize,
-    er_left: EarlyReflectionLine,
-    er_right: EarlyReflectionLine,
+    er_left: FractionalDelayLine,
+    er_right: FractionalDelayLine,
     er_left_taps: [ReverbEarlyTap; 6],
     er_right_taps: [ReverbEarlyTap; 6],
     er_normalization: f32,
@@ -135,11 +138,17 @@ impl ReverbFrontEnd {
         diffusion_right: [usize; 4],
     ) -> Self {
         Self {
-            pre_delay_left: DelayLine::new(compiled.pre_delay_frames),
-            pre_delay_right: DelayLine::new(compiled.pre_delay_frames),
+            pre_delay_left: FractionalDelayLine::new(compiled.pre_delay_frames),
+            pre_delay_right: FractionalDelayLine::new(compiled.pre_delay_frames),
             pre_delay_frames: compiled.pre_delay_frames,
-            er_left: EarlyReflectionLine::new(compiled.er_left_taps, compiled.er_right_taps),
-            er_right: EarlyReflectionLine::new(compiled.er_right_taps, compiled.er_left_taps),
+            er_left: FractionalDelayLine::new(early_reflection_frames(
+                compiled.er_left_taps,
+                compiled.er_right_taps,
+            )),
+            er_right: FractionalDelayLine::new(early_reflection_frames(
+                compiled.er_right_taps,
+                compiled.er_left_taps,
+            )),
             er_left_taps: compiled.er_left_taps,
             er_right_taps: compiled.er_right_taps,
             er_normalization: compiled.er_normalization,
@@ -170,16 +179,20 @@ impl ReverbFrontEnd {
         let pre_left = if self.pre_delay_frames == 0 {
             left
         } else {
-            self.pre_delay_left.process(left)?
+            let delayed = self.pre_delay_left.read_tap(self.pre_delay_frames)?;
+            self.pre_delay_left.write(left)?;
+            delayed
         };
         let pre_right = if self.pre_delay_frames == 0 {
             right
         } else {
-            self.pre_delay_right.process(right)?
+            let delayed = self.pre_delay_right.read_tap(self.pre_delay_frames)?;
+            self.pre_delay_right.write(right)?;
+            delayed
         };
 
-        self.er_left.write(pre_left);
-        self.er_right.write(pre_right);
+        self.er_left.write(pre_left)?;
+        self.er_right.write(pre_right)?;
         let early_left = self.er_normalization
             * sum_early_taps(&self.er_left, &self.er_right, &self.er_left_taps)?;
         let early_right = self.er_normalization
@@ -323,7 +336,7 @@ impl PlateReverbRuntime {
 
 pub(crate) struct HadamardFdnReverbRuntime {
     front: ReverbFrontEnd,
-    lines: [DelayLine; 8],
+    lines: [FractionalDelayLine; 8],
     damping: [OnePoleState; 8],
     low_cut: [OnePoleState; 8],
     lfo_phases: [f32; 8],
@@ -368,7 +381,9 @@ impl HadamardFdnReverbRuntime {
             let mut delayed = [0.0; 8];
             for (channel, value) in delayed.iter_mut().enumerate() {
                 let offset = modulation_offset(self.lfo_phases[channel], self.modulation_excursion);
-                *value = self.lines[channel].read_modulated(offset)?;
+                #[allow(clippy::cast_precision_loss)]
+                let nominal_delay = self.delay_lengths[channel] as f32;
+                *value = self.lines[channel].read(nominal_delay + offset)?;
             }
             let mut feedback = [0.0; 8];
             for channel in 0..8 {
@@ -463,64 +478,40 @@ impl HadamardFdnReverbRuntime {
     }
 }
 
-struct EarlyReflectionLine {
-    buffer: Vec<f32>,
-    write_position: usize,
-}
-
-impl EarlyReflectionLine {
-    fn new(left_taps: [ReverbEarlyTap; 6], right_taps: [ReverbEarlyTap; 6]) -> Self {
-        let maximum = left_taps
-            .iter()
-            .chain(right_taps.iter())
-            .map(|tap| tap.delay_frames)
-            .max()
-            .unwrap_or(1);
-        Self {
-            buffer: vec![0.0; maximum.saturating_add(2).max(2)],
-            write_position: 0,
-        }
-    }
-
-    fn write(&mut self, primary: f32) {
-        self.buffer[self.write_position] = primary;
-        self.write_position = (self.write_position + 1) % self.buffer.len();
-    }
-
-    fn tap(&self, delay_frames: usize) -> Result<f32, ProcessError> {
-        if delay_frames == 0 || delay_frames > self.buffer.len() {
-            return Err(invalid_state());
-        }
-        let position = (self.write_position + self.buffer.len() - delay_frames) % self.buffer.len();
-        finite(self.buffer[position])
-    }
-
-    fn reset(&mut self) {
-        self.buffer.fill(0.0);
-        self.write_position = 0;
-    }
+fn early_reflection_frames(
+    left_taps: [ReverbEarlyTap; 6],
+    right_taps: [ReverbEarlyTap; 6],
+) -> usize {
+    left_taps
+        .iter()
+        .chain(right_taps.iter())
+        .map(|tap| tap.delay_frames)
+        .max()
+        .unwrap_or(1)
 }
 
 fn sum_early_taps(
-    primary: &EarlyReflectionLine,
-    cross: &EarlyReflectionLine,
+    primary: &FractionalDelayLine,
+    cross: &FractionalDelayLine,
     taps: &[ReverbEarlyTap; 6],
 ) -> Result<f32, ProcessError> {
     let mut sum = 0.0;
     for tap in taps {
         let line = if tap.cross_channel { cross } else { primary };
-        sum += tap.gain * line.tap(tap.delay_frames)?;
+        sum += tap.gain * line.read_tap(tap.delay_frames)?;
     }
     finite(sum)
 }
 
 struct Tank {
     modulated_allpass: Allpass,
-    long_delay: DelayLine,
+    long_delay: FractionalDelayLine,
+    long_delay_frames: usize,
     damping: OnePoleState,
     low_cut: OnePoleState,
     second_allpass: Allpass,
-    output_delay: DelayLine,
+    output_delay: FractionalDelayLine,
+    output_delay_frames: usize,
     last_output: f32,
 }
 
@@ -533,7 +524,8 @@ impl Tank {
                 TANK_FIRST_DIFFUSION_COEFFICIENT,
                 primary_excursion,
             ),
-            long_delay: DelayLine::new(long_delay),
+            long_delay: FractionalDelayLine::new(long_delay),
+            long_delay_frames: long_delay,
             damping: OnePoleState::default(),
             low_cut: OnePoleState::default(),
             second_allpass: Allpass::new(
@@ -541,7 +533,8 @@ impl Tank {
                 TANK_SECOND_DIFFUSION_COEFFICIENT,
                 secondary_excursion,
             ),
-            output_delay: DelayLine::new(output_delay),
+            output_delay: FractionalDelayLine::new(output_delay),
+            output_delay_frames: output_delay,
             last_output: 0.0,
         }
     }
@@ -557,13 +550,16 @@ impl Tank {
         second_modulation: f32,
     ) -> Result<(), ProcessError> {
         let first = self.modulated_allpass.process(input, first_modulation)?;
-        let long = self.long_delay.process(first)?;
+        let long = self.long_delay.read_tap(self.long_delay_frames)?;
+        self.long_delay.write(first)?;
         let damped = self.damping.process_lp(long, damping_coeff);
         let filtered = self.low_cut.process_hp(damped, low_cut_coeff);
         let second = self
             .second_allpass
             .process(filtered * feedback, second_modulation)?;
-        self.last_output = flush_denormal(self.output_delay.process(second)?);
+        let output = self.output_delay.read_tap(self.output_delay_frames)?;
+        self.output_delay.write(second)?;
+        self.last_output = flush_denormal(output);
         finite(self.last_output)?;
         Ok(())
     }
@@ -575,13 +571,13 @@ impl Tank {
     fn tap(&self, source: ReverbTapSource, delay_frames: usize) -> Result<f32, ProcessError> {
         match source {
             ReverbTapSource::LeftLongDelay | ReverbTapSource::RightLongDelay => {
-                self.long_delay.tap(delay_frames)
+                self.long_delay.read_tap(delay_frames)
             }
             ReverbTapSource::LeftTankAllpass | ReverbTapSource::RightTankAllpass => {
                 self.second_allpass.tap(delay_frames)
             }
             ReverbTapSource::LeftOutputDelay | ReverbTapSource::RightOutputDelay => {
-                self.output_delay.tap(delay_frames)
+                self.output_delay.read_tap(delay_frames)
             }
         }
     }
@@ -660,21 +656,35 @@ fn hadamard8(values: &mut [f32; 8]) {
     }
 }
 
+fn modulated_line_frames(delay_frames: usize, modulation_excursion: f32) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        delay_frames.saturating_add(modulation_excursion.max(0.0).ceil() as usize)
+    }
+}
+
 struct Allpass {
-    delay: DelayLine,
+    delay: FractionalDelayLine,
+    delay_frames: usize,
     coefficient: f32,
 }
 
 impl Allpass {
     fn new(delay_frames: usize, coefficient: f32, modulation_excursion: f32) -> Self {
         Self {
-            delay: DelayLine::with_extra_capacity(delay_frames, modulation_excursion),
+            delay: FractionalDelayLine::new(modulated_line_frames(
+                delay_frames,
+                modulation_excursion,
+            )),
+            delay_frames,
             coefficient,
         }
     }
 
     fn process(&mut self, input: f32, modulation: f32) -> Result<f32, ProcessError> {
-        let delayed = self.delay.read_modulated(modulation)?;
+        #[allow(clippy::cast_precision_loss)]
+        let delay = self.delay_frames as f32 + modulation;
+        let delayed = self.delay.read(delay)?;
         let written = input + self.coefficient * delayed;
         let output = delayed - self.coefficient * written;
         self.delay.write(written)?;
@@ -682,96 +692,11 @@ impl Allpass {
     }
 
     fn tap(&self, delay: usize) -> Result<f32, ProcessError> {
-        self.delay.tap(delay)
+        self.delay.read_tap(delay)
     }
 
     fn reset(&mut self) {
         self.delay.reset();
-    }
-}
-
-struct DelayLine {
-    buffer: Vec<f32>,
-    read_position: usize,
-    write_position: usize,
-    write_offset: usize,
-}
-
-impl DelayLine {
-    fn new(delay_frames: usize) -> Self {
-        Self::with_extra_capacity(delay_frames, 0.0)
-    }
-
-    fn with_extra_capacity(delay_frames: usize, extra_frames: f32) -> Self {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let extra_frames = extra_frames.max(0.0).ceil() as usize + 3;
-        let capacity = delay_frames.max(1).saturating_add(extra_frames);
-        Self {
-            buffer: vec![0.0; capacity],
-            read_position: 0,
-            write_position: delay_frames % capacity,
-            write_offset: delay_frames % capacity,
-        }
-    }
-
-    fn read_current(&mut self) -> Result<f32, ProcessError> {
-        let value = self.buffer[self.read_position];
-        self.read_position = (self.read_position + 1) % self.buffer.len();
-        finite(value)
-    }
-
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )]
-    fn read_modulated(&mut self, offset: f32) -> Result<f32, ProcessError> {
-        if !offset.is_finite() || offset.abs() >= self.buffer.len() as f32 {
-            return Err(invalid_state());
-        }
-        let position =
-            (self.read_position as f64 - f64::from(offset)).rem_euclid(self.buffer.len() as f64);
-        let index = position.floor() as usize;
-        let fraction = (position - position.floor()) as f32;
-        let length = self.buffer.len();
-        let value = cubic_interpolate(
-            self.buffer[(index + length - 1) % length],
-            self.buffer[index],
-            self.buffer[(index + 1) % length],
-            self.buffer[(index + 2) % length],
-            fraction,
-        );
-        self.read_position = (self.read_position + 1) % length;
-        finite(value)
-    }
-
-    fn write(&mut self, value: f32) -> Result<(), ProcessError> {
-        if !value.is_finite() {
-            return Err(non_finite());
-        }
-        self.buffer[self.write_position] = value;
-        self.write_position = (self.write_position + 1) % self.buffer.len();
-        Ok(())
-    }
-
-    fn process(&mut self, value: f32) -> Result<f32, ProcessError> {
-        let delayed = self.read_current()?;
-        self.write(value)?;
-        Ok(delayed)
-    }
-
-    fn tap(&self, delay: usize) -> Result<f32, ProcessError> {
-        if delay >= self.buffer.len() {
-            return Err(invalid_state());
-        }
-        let position = (self.read_position + self.buffer.len() - delay) % self.buffer.len();
-        finite(self.buffer[position])
-    }
-
-    fn reset(&mut self) {
-        self.buffer.fill(0.0);
-        self.read_position = 0;
-        self.write_position = self.write_offset;
     }
 }
 
@@ -799,12 +724,11 @@ fn non_finite() -> ProcessError {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{DelayLine, ReverbRuntime};
+    use super::ReverbRuntime;
     use crate::compiler::tests::{context, definition};
     use crate::compiler::{CompiledProcessorKind, CompiledReverbProcessor, compile_instrument};
     use crate::definition::{ProcessorDefinition, ReverbProcessorDefinition, ReverbTopology};
     use crate::process::ProcessSpec;
-    use crate::runtime::interpolation::cubic_interpolate;
     use crate::runtime::modulation::ValueSpan;
 
     fn compiled(
@@ -1009,27 +933,6 @@ mod tests {
         );
         assert_eq!(first_left, second_left);
         assert_eq!(first_right, second_right);
-    }
-
-    #[test]
-    fn modulated_read_uses_cubic_interpolation() {
-        let mut line = DelayLine::with_extra_capacity(16, 4.0);
-        for (index, value) in line.buffer.iter_mut().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            {
-                *value = index as f32;
-            }
-        }
-        let length = line.buffer.len();
-        let expected = cubic_interpolate(
-            line.buffer[(length - 4) % length],
-            line.buffer[length - 3],
-            line.buffer[length - 2],
-            line.buffer[length - 1],
-            0.5,
-        );
-        let actual = line.read_modulated(2.5).expect("modulated read");
-        assert!((actual - expected).abs() < 1.0e-6);
     }
 
     #[test]

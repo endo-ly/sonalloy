@@ -70,65 +70,6 @@ impl FlangerRuntime {
         if left.len() != right.len() {
             return Err(invalid_state());
         }
-        if self.through_zero {
-            self.process_through_zero(rate_hz, depth, feedback, width, mix, left, right)
-        } else {
-            self.process_positive_delay(rate_hz, depth, feedback, width, mix, left, right)
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn process_positive_delay(
-        &mut self,
-        rate_hz: ValueSpan,
-        depth: ValueSpan,
-        feedback: ValueSpan,
-        width: ValueSpan,
-        mix: ValueSpan,
-        left: &mut [f32],
-        right: &mut [f32],
-    ) -> Result<(), ProcessError> {
-        for index in 0..left.len() {
-            let (rate, depth, feedback, width, mix) =
-                Self::values(index, left.len(), rate_hz, depth, feedback, width, mix)?;
-            let input_left = left[index];
-            let input_right = right[index];
-            let left_lfo = (std::f32::consts::TAU * self.phase).sin();
-            let right_lfo = (std::f32::consts::TAU * (self.phase + 0.5 * width)).sin();
-            let left_delay =
-                (self.delay_frames * (1.0 + 0.95 * depth * left_lfo)).max(MINIMUM_DELAY_FRAMES);
-            let right_delay =
-                (self.delay_frames * (1.0 + 0.95 * depth * right_lfo)).max(MINIMUM_DELAY_FRAMES);
-            let delayed_left = self.left.read_with(&mut self.left_reader, left_delay)?;
-            let delayed_right = self.right.read_with(&mut self.right_reader, right_delay)?;
-            self.write_feedback(
-                input_left,
-                input_right,
-                delayed_left,
-                delayed_right,
-                feedback,
-            )?;
-            left[index] = input_left * (1.0 - mix) + delayed_left * mix;
-            right[index] = input_right * (1.0 - mix) + delayed_right * mix;
-            if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
-            }
-            self.phase = (self.phase + rate / self.sample_rate).fract();
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn process_through_zero(
-        &mut self,
-        rate_hz: ValueSpan,
-        depth: ValueSpan,
-        feedback: ValueSpan,
-        width: ValueSpan,
-        mix: ValueSpan,
-        left: &mut [f32],
-        right: &mut [f32],
-    ) -> Result<(), ProcessError> {
         let dry_delay_frames = self.dry_delay_frames;
         #[allow(clippy::cast_precision_loss)]
         let dry_delay = dry_delay_frames as f32;
@@ -140,15 +81,25 @@ impl FlangerRuntime {
             let input_right = right[index];
             let left_lfo = (std::f32::consts::TAU * self.phase).sin();
             let right_lfo = (std::f32::consts::TAU * (self.phase + 0.5 * width)).sin();
-            let left_delay = dry_delay + excursion * depth * left_lfo;
-            let right_delay = dry_delay + excursion * depth * right_lfo;
+            let (left_delay, right_delay) = if self.through_zero {
+                (
+                    dry_delay + excursion * depth * left_lfo,
+                    dry_delay + excursion * depth * right_lfo,
+                )
+            } else {
+                (
+                    (self.delay_frames * (1.0 + 0.95 * depth * left_lfo)).max(MINIMUM_DELAY_FRAMES),
+                    (self.delay_frames * (1.0 + 0.95 * depth * right_lfo))
+                        .max(MINIMUM_DELAY_FRAMES),
+                )
+            };
             let delayed_left = self.left.read_with(&mut self.left_reader, left_delay)?;
             let delayed_right = self.right.read_with(&mut self.right_reader, right_delay)?;
-            let dry_left = self.dry_left[self.dry_position];
-            let dry_right = self.dry_right[self.dry_position];
-            self.dry_left[self.dry_position] = input_left;
-            self.dry_right[self.dry_position] = input_right;
-            self.dry_position = (self.dry_position + 1) % self.dry_left.len();
+            let (dry_left, dry_right) = if self.through_zero {
+                self.read_dry(input_left, input_right)
+            } else {
+                (input_left, input_right)
+            };
             self.write_feedback(
                 input_left,
                 input_right,
@@ -164,6 +115,15 @@ impl FlangerRuntime {
             self.phase = (self.phase + rate / self.sample_rate).fract();
         }
         Ok(())
+    }
+
+    fn read_dry(&mut self, input_left: f32, input_right: f32) -> (f32, f32) {
+        let left = self.dry_left[self.dry_position];
+        let right = self.dry_right[self.dry_position];
+        self.dry_left[self.dry_position] = input_left;
+        self.dry_right[self.dry_position] = input_right;
+        self.dry_position = (self.dry_position + 1) % self.dry_left.len();
+        (left, right)
     }
 
     #[allow(clippy::too_many_arguments)]
