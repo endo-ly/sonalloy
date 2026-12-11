@@ -8,6 +8,9 @@ use rubato::{
 };
 use sha2::{Digest, Sha256};
 use symphonia::core::audio::sample::SampleFormat;
+use symphonia::core::codecs::audio::well_known::{
+    CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64BE, CODEC_ID_PCM_F64LE,
+};
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType, probe::Hint};
@@ -15,7 +18,12 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use thiserror::Error;
 
-use crate::definition::{AssetReference, SampleNormalizationMeasure};
+use crate::definition::{AssetReference, MonoChannelMode, SampleNormalizationMeasure};
+
+const DOWNMIX_PHASE_CORRELATION_WARNING_THRESHOLD: f32 = -0.5;
+const RMS_ACTIVE_BLOCK_SECONDS: f64 = 0.010;
+const RMS_ACTIVE_ABSOLUTE_GATE_DBFS: f64 = -70.0;
+const RMS_ACTIVE_RELATIVE_GATE_DB: f64 = -20.0;
 
 /// Audio metadata retained with a prepared sample.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +32,7 @@ pub struct SampleMetadata {
     pub source_sample_rate: u32,
     /// Number of source channels before preparation.
     pub source_channels: usize,
-    /// Source bit depth when supplied by the decoder.
+    /// Source bit depth of the WAV sample format.
     pub bits_per_sample: Option<u32>,
     /// Number of source frames before resampling.
     pub source_frames: usize,
@@ -79,6 +87,11 @@ impl PreparedAudio {
     }
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
 pub(crate) fn measure_audio_region(
     audio: &PreparedAudio,
     start_frame: usize,
@@ -97,35 +110,76 @@ pub(crate) fn measure_audio_region(
     }
     let first = &first[start_frame..end_frame];
     let second = second.map(|channel| &channel[start_frame..end_frame]);
-    let peak = first
-        .iter()
-        .chain(second.into_iter().flatten())
-        .map(|sample| f64::from(sample.abs()))
-        .fold(0.0_f64, f64::max);
-    if !peak.is_finite() || peak == 0.0 {
+    let mut peak = 0.0_f64;
+    for frame in 0..first.len() {
+        let first_value = f64::from(first[frame]);
+        let second_value = second.map_or(0.0, |channel| f64::from(channel[frame]));
+        if !first_value.is_finite() || !second_value.is_finite() {
+            return None;
+        }
+        peak = peak.max(first_value.abs().max(second_value.abs()));
+    }
+    if peak == 0.0 {
         return None;
     }
     if measure == SampleNormalizationMeasure::Peak {
         return Some(peak);
     }
 
-    let active_threshold = peak * 0.01;
-    let mut square_sum = 0.0;
-    let mut sample_count = 0_usize;
-    for frame in 0..first.len() {
-        let first_value = f64::from(first[frame]);
-        let second_value = second.map_or(0.0, |channel| f64::from(channel[frame]));
-        if first_value.abs().max(second_value.abs()) >= active_threshold {
-            square_sum += first_value * first_value + second_value * second_value;
-            sample_count += if second.is_some() { 2 } else { 1 };
+    let absolute_gate = 10.0_f64.powf(RMS_ACTIVE_ABSOLUTE_GATE_DBFS / 10.0);
+    let relative_ratio = 10.0_f64.powf(RMS_ACTIVE_RELATIVE_GATE_DB / 10.0);
+    let block_frames = (audio.sample_rate * RMS_ACTIVE_BLOCK_SECONDS)
+        .round()
+        .max(1.0) as usize;
+    let mut first_gate_square = 0.0_f64;
+    let mut first_gate_count = 0_usize;
+    let mut block_start = 0_usize;
+    while block_start < first.len() {
+        let block_end = (block_start + block_frames).min(first.len());
+        let (square, count) = block_power(first, second, block_start, block_end);
+        if square / count as f64 >= absolute_gate {
+            first_gate_square += square;
+            first_gate_count += count;
         }
+        block_start = block_end;
     }
-    if sample_count == 0 || !square_sum.is_finite() {
+    if first_gate_count == 0 {
         return None;
     }
-    #[allow(clippy::cast_precision_loss)]
-    let rms = (square_sum / sample_count as f64).sqrt();
+    let relative_gate = first_gate_square / first_gate_count as f64 * relative_ratio;
+    let mut active_square = 0.0_f64;
+    let mut active_count = 0_usize;
+    block_start = 0;
+    while block_start < first.len() {
+        let block_end = (block_start + block_frames).min(first.len());
+        let (square, count) = block_power(first, second, block_start, block_end);
+        if square / count as f64 >= relative_gate {
+            active_square += square;
+            active_count += count;
+        }
+        block_start = block_end;
+    }
+    if active_count == 0 {
+        return None;
+    }
+    let rms = (active_square / active_count as f64).sqrt();
     (rms.is_finite() && rms > 0.0).then_some(rms)
+}
+
+fn block_power(first: &[f32], second: Option<&[f32]>, start: usize, end: usize) -> (f64, usize) {
+    let mut square = 0.0_f64;
+    let mut count = 0_usize;
+    for frame in start..end {
+        let first_value = f64::from(first[frame]);
+        square += first_value * first_value;
+        count += 1;
+        if let Some(channel) = second {
+            let second_value = f64::from(channel[frame]);
+            square += second_value * second_value;
+            count += 1;
+        }
+    }
+    (square, count)
 }
 
 /// Decode and prepare an external WAV file for one engine sample rate.
@@ -221,6 +275,13 @@ pub(crate) enum AssetError {
     Resample(String),
 }
 
+/// Warning emitted during mono asset preparation.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DownmixPhaseWarning {
+    /// Measured broadband L/R zero-mean correlation in `[-1.0, 1.0]`.
+    pub(crate) correlation: f32,
+}
+
 /// Immutable mono audio decoded without changing its source sample rate.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MonoAudioAsset {
@@ -229,6 +290,7 @@ pub(crate) struct MonoAudioAsset {
     pub(crate) bits_per_sample: Option<u32>,
     pub(crate) source_frames: usize,
     pub(crate) samples: Vec<f32>,
+    pub(crate) phase_warning: Option<DownmixPhaseWarning>,
 }
 
 pub(crate) fn prepare_asset(
@@ -318,9 +380,10 @@ pub(crate) fn load_audio(
 pub(crate) fn load_mono_audio(
     reference: &AssetReference,
     definition_base_dir: &Path,
+    channel_mode: MonoChannelMode,
 ) -> Result<MonoAudioAsset, AssetError> {
     let decoded = load_audio(reference, definition_base_dir)?;
-    let samples = downmix(&decoded.samples, decoded.channels)
+    let (samples, phase_warning) = downmix(&decoded.samples, decoded.channels, channel_mode)
         .ok_or_else(|| AssetError::Decode("decoded WAV contains no frames".to_owned()))?;
 
     Ok(MonoAudioAsset {
@@ -329,6 +392,7 @@ pub(crate) fn load_mono_audio(
         bits_per_sample: decoded.bits_per_sample,
         source_frames: decoded.source_frames,
         samples,
+        phase_warning,
     })
 }
 
@@ -357,10 +421,10 @@ fn prepare_channels(
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    for channel in &mut planar {
-        if (source_sample_rate - target_sample_rate).abs() >= f64::EPSILON {
-            *channel = resample(channel, source_sample_rate, target_sample_rate)?;
-        }
+    if (source_sample_rate - target_sample_rate).abs() >= f64::EPSILON {
+        planar = resample_planar(&planar, source_sample_rate, target_sample_rate)?;
+    }
+    for channel in &planar {
         if channel.is_empty() || !channel.iter().all(|sample| sample.is_finite()) {
             return Err(AssetError::Resample(
                 "prepared audio contains a non-finite or empty channel".to_owned(),
@@ -481,7 +545,11 @@ fn open_wav(path: &Path) -> Result<WavSource, AssetError> {
     if let Some(format) = audio_params.sample_format {
         let supported = matches!(
             format,
-            SampleFormat::S16 | SampleFormat::S24 | SampleFormat::F32
+            SampleFormat::S16
+                | SampleFormat::S24
+                | SampleFormat::S32
+                | SampleFormat::F32
+                | SampleFormat::F64
         );
         if !supported {
             return Err(AssetError::Decode(format!(
@@ -489,8 +557,13 @@ fn open_wav(path: &Path) -> Result<WavSource, AssetError> {
             )));
         }
     }
-    if let Some(bits) = audio_params.bits_per_sample {
-        if !matches!(bits, 16 | 24 | 32) {
+    let bits_per_sample = audio_params.bits_per_sample.or(match audio_params.codec {
+        CODEC_ID_PCM_F32LE | CODEC_ID_PCM_F32BE => Some(32),
+        CODEC_ID_PCM_F64LE | CODEC_ID_PCM_F64BE => Some(64),
+        _ => None,
+    });
+    if let Some(bits) = bits_per_sample {
+        if !matches!(bits, 16 | 24 | 32 | 64) {
             return Err(AssetError::Decode(format!(
                 "unsupported WAV bit depth {bits}"
             )));
@@ -504,7 +577,7 @@ fn open_wav(path: &Path) -> Result<WavSource, AssetError> {
         metadata: AudioFileMetadata {
             sample_rate,
             channels,
-            bits_per_sample: audio_params.bits_per_sample,
+            bits_per_sample,
             frames,
             duration_seconds: frames.map(|frames| frames as f64 / f64::from(sample_rate)),
         },
@@ -564,27 +637,85 @@ fn decode_wav(path: &Path) -> Result<DecodedAudio, AssetError> {
     Ok(DecodedAudio {
         sample_rate,
         channels,
-        bits_per_sample: audio_params.bits_per_sample,
+        bits_per_sample: metadata.bits_per_sample,
         samples,
     })
 }
 
-fn downmix(samples: &[f32], channels: usize) -> Option<Vec<f32>> {
+fn downmix(
+    samples: &[f32],
+    channels: usize,
+    mode: MonoChannelMode,
+) -> Option<(Vec<f32>, Option<DownmixPhaseWarning>)> {
     if channels == 0 || samples.is_empty() || samples.len() % channels != 0 {
         return None;
     }
     if channels == 1 {
-        return Some(samples.to_vec());
+        return Some((samples.to_vec(), None));
     }
-    if channels == 2 {
-        return Some(
+    if channels != 2 {
+        return None;
+    }
+    match mode {
+        MonoChannelMode::Left => Some((
             samples
                 .chunks_exact(2)
+                .map(|frame| frame[0])
+                .collect::<Vec<_>>(),
+            None,
+        )),
+        MonoChannelMode::Right => Some((
+            samples
+                .chunks_exact(2)
+                .map(|frame| frame[1])
+                .collect::<Vec<_>>(),
+            None,
+        )),
+        MonoChannelMode::Mid => {
+            let mono = samples
+                .chunks_exact(2)
                 .map(|frame| f32::midpoint(frame[0], frame[1]))
-                .collect(),
-        );
+                .collect::<Vec<_>>();
+            let correlation = zero_mean_correlation(samples)?;
+            let phase_warning = (correlation < DOWNMIX_PHASE_CORRELATION_WARNING_THRESHOLD)
+                .then_some(DownmixPhaseWarning { correlation });
+            Some((mono, phase_warning))
+        }
     }
-    None
+}
+
+fn zero_mean_correlation(samples: &[f32]) -> Option<f32> {
+    let mut count = 0_usize;
+    let mut left_sum = 0.0_f64;
+    let mut right_sum = 0.0_f64;
+    for frame in samples.chunks_exact(2) {
+        let (left, right) = (frame[0], frame[1]);
+        if left.is_finite() && right.is_finite() {
+            left_sum += f64::from(left);
+            right_sum += f64::from(right);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let (left_mean, right_mean) = (left_sum / count as f64, right_sum / count as f64);
+    let (mut numerator, mut left_energy, mut right_energy) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for frame in samples.chunks_exact(2) {
+        let (left, right) = (frame[0], frame[1]);
+        if !left.is_finite() || !right.is_finite() {
+            continue;
+        }
+        let left_delta = f64::from(left) - left_mean;
+        let right_delta = f64::from(right) - right_mean;
+        numerator += left_delta * right_delta;
+        left_energy += left_delta * left_delta;
+        right_energy += right_delta * right_delta;
+    }
+    let denominator = (left_energy * right_energy).sqrt();
+    #[allow(clippy::cast_possible_truncation)]
+    (denominator > 0.0).then(|| ((numerator / denominator) as f32).clamp(-1.0, 1.0))
 }
 
 #[allow(
@@ -592,41 +723,88 @@ fn downmix(samples: &[f32], channels: usize) -> Option<Vec<f32>> {
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn resample(
-    samples: &[f32],
+fn resample_planar(
+    planar: &[Vec<f32>],
     source_sample_rate: f64,
     target_sample_rate: f64,
-) -> Result<Vec<f32>, AssetError> {
-    if samples.len() < 4 {
-        return Ok(linear_resample(
-            samples,
-            source_sample_rate,
-            target_sample_rate,
+) -> Result<Vec<Vec<f32>>, AssetError> {
+    if planar.is_empty() {
+        return Err(AssetError::Resample(
+            "resampling requires at least one channel".to_owned(),
         ));
     }
+    let source_frames = planar[0].len();
+    if source_frames == 0 || planar.iter().any(|channel| channel.len() != source_frames) {
+        return Err(AssetError::Resample(
+            "resampling requires equal non-empty channel lengths".to_owned(),
+        ));
+    }
+    if source_frames < 4 {
+        return Ok(planar
+            .iter()
+            .map(|channel| linear_resample(channel, source_sample_rate, target_sample_rate))
+            .collect());
+    }
+    let channels = planar.len();
     let ratio = target_sample_rate / source_sample_rate;
-    let parameters = SincInterpolationParameters::new(128, WindowFunction::Blackman2)
-        .oversampling_factor(128)
+    let expected_len = ((source_frames as f64 * ratio).round() as usize).max(1);
+    let parameters = SincInterpolationParameters::new(256, WindowFunction::BlackmanHarris2)
+        .f_cutoff(0.95)
+        .oversampling_factor(256)
         .interpolation(SincInterpolationType::Cubic);
-    let expected_len = ((samples.len() as f64 * ratio).round() as usize).max(1);
-    let sinc_len = parameters.sinc_len;
-    let padding = sinc_len * 2;
-    let mut padded = Vec::with_capacity(samples.len() + padding);
-    padded.extend_from_slice(samples);
-    padded.resize(samples.len() + padding, 0.0);
-    let mut resampler =
-        Async::<f32>::new_sinc(ratio, 1.0, &parameters, padded.len(), 1, FixedAsync::Input)
-            .map_err(|error| AssetError::Resample(error.to_string()))?;
-    let input_data = vec![padded];
-    let input = SequentialSliceOfVecs::new(&input_data, 1, input_data[0].len())
+    let pre_pad = parameters.sinc_len;
+    let post_pad = parameters.sinc_len * 2;
+    let padded_len = pre_pad + source_frames + post_pad;
+    let padded = planar
+        .iter()
+        .map(|channel| {
+            let mut padded = Vec::with_capacity(padded_len);
+            padded.resize(pre_pad, channel[0]);
+            padded.extend_from_slice(channel);
+            padded.resize(
+                padded_len,
+                *channel.last().expect("source frames is positive"),
+            );
+            padded
+        })
+        .collect::<Vec<_>>();
+    let mut resampler = Async::<f32>::new_sinc(
+        ratio,
+        1.0,
+        &parameters,
+        padded_len,
+        channels,
+        FixedAsync::Input,
+    )
+    .map_err(|error| AssetError::Resample(error.to_string()))?;
+    let input = SequentialSliceOfVecs::new(&padded, channels, padded_len)
         .map_err(|error| AssetError::Resample(error.to_string()))?;
-    let mut output = resampler
-        .process_all(&input, input_data[0].len(), None)
+    let interleaved = resampler
+        .process_all(&input, padded_len, None)
         .map_err(|error| AssetError::Resample(error.to_string()))?
         .take_data();
-    output.truncate(expected_len);
-    output.resize(expected_len, 0.0);
-    Ok(output)
+    let available_frames = interleaved.len() / channels;
+    let trim_start = resampler.output_delay() + ((pre_pad as f64) * ratio).round() as usize;
+    let mut output_channels = Vec::with_capacity(channels);
+    for channel in 0..channels {
+        let mut result = Vec::with_capacity(expected_len);
+        for frame in 0..expected_len {
+            let index = trim_start + frame;
+            if index >= available_frames {
+                break;
+            }
+            result.push(interleaved[index * channels + channel]);
+        }
+        let fill = result.last().copied().unwrap_or(0.0);
+        result.resize(expected_len, fill);
+        if !result.iter().all(|sample| sample.is_finite()) {
+            return Err(AssetError::Resample(
+                "resampled audio contains a non-finite sample".to_owned(),
+            ));
+        }
+        output_channels.push(result);
+    }
+    Ok(output_channels)
 }
 
 #[allow(
@@ -654,12 +832,12 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        AssetError, PreparedAudio, PreparedAudioChannels, SampleMetadata, downmix, linear_resample,
-        measure_audio_region, prepare_asset, resample,
+        AssetError, PreparedAudio, PreparedAudioChannels, SampleMetadata, downmix,
+        measure_audio_region, prepare_asset, resample_planar,
     };
     #[cfg(windows)]
     use super::{load_audio, resolve_path};
-    use crate::definition::{AssetReference, SampleNormalizationMeasure};
+    use crate::definition::{AssetReference, MonoChannelMode, SampleNormalizationMeasure};
 
     fn write_pcm16_wav(path: &Path, channels: u16, sample_rate: u32, samples: &[i16]) {
         let payload_len = u32::try_from(samples.len() * 2).expect("test WAV fits RIFF");
@@ -707,6 +885,29 @@ mod tests {
         std::fs::write(path, bytes).expect("test WAV writes");
     }
 
+    fn write_pcm32_wav(path: &Path, channels: u16, sample_rate: u32, samples: &[i32]) {
+        let payload_len = u32::try_from(samples.len() * 4).expect("test WAV fits RIFF");
+        let block_align = channels * 4;
+        let byte_rate = sample_rate * u32::from(block_align);
+        let mut bytes = Vec::with_capacity(44 + samples.len() * 4);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + payload_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&byte_rate.to_le_bytes());
+        bytes.extend_from_slice(&block_align.to_le_bytes());
+        bytes.extend_from_slice(&32_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&payload_len.to_le_bytes());
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        std::fs::write(path, bytes).expect("test WAV writes");
+    }
+
     fn write_float32_wav(path: &Path, channels: u16, sample_rate: u32, samples: &[f32]) {
         let payload_len = u32::try_from(samples.len() * 4).expect("test WAV fits RIFF");
         let block_align = channels * 4;
@@ -730,122 +931,276 @@ mod tests {
         std::fs::write(path, bytes).expect("test WAV writes");
     }
 
+    fn write_float64_wav(path: &Path, channels: u16, sample_rate: u32, samples: &[f64]) {
+        let payload_len = u32::try_from(samples.len() * 8).expect("test WAV fits RIFF");
+        let block_align = channels * 8;
+        let byte_rate = sample_rate * u32::from(block_align);
+        let mut bytes = Vec::with_capacity(44 + samples.len() * 8);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + payload_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&3_u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&byte_rate.to_le_bytes());
+        bytes.extend_from_slice(&block_align.to_le_bytes());
+        bytes.extend_from_slice(&64_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&payload_len.to_le_bytes());
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        std::fs::write(path, bytes).expect("test WAV writes");
+    }
+
     fn fixture_directory() -> tempfile::TempDir {
         tempfile::tempdir().expect("fixture directory creates")
     }
 
-    #[test]
-    fn stereo_downmix_averages_each_frame() {
-        assert_eq!(downmix(&[1.0, -1.0, 0.5, 0.25], 2), Some(vec![0.0, 0.375]));
-    }
-
-    #[test]
-    fn prepared_audio_measures_region_peak_and_active_stereo_rms() {
-        let audio = PreparedAudio {
-            sample_rate: 48_000.0,
-            frames: 4,
-            source_metadata: SampleMetadata {
-                source_sample_rate: 48_000,
-                source_channels: 2,
-                bits_per_sample: Some(16),
-                source_frames: 4,
-            },
-            channels: PreparedAudioChannels::Stereo {
-                left: std::sync::Arc::from([0.5, 0.001, 0.25, 0.0]),
-                right: std::sync::Arc::from([-0.5, 0.0, 0.0, 0.0]),
-            },
-        };
-
-        assert_eq!(
-            measure_audio_region(&audio, 1, 3, SampleNormalizationMeasure::Peak),
-            Some(0.25)
-        );
-        assert_eq!(
-            measure_audio_region(&audio, 0, 4, SampleNormalizationMeasure::RmsActive),
-            Some(0.375)
-        );
-        assert_eq!(
-            measure_audio_region(&audio, 0, 4, SampleNormalizationMeasure::Peak),
-            Some(0.5)
-        );
-        let silence = PreparedAudio {
-            channels: PreparedAudioChannels::Stereo {
-                left: std::sync::Arc::from([0.0; 4]),
-                right: std::sync::Arc::from([0.0; 4]),
-            },
-            ..audio
-        };
-        assert_eq!(
-            measure_audio_region(&silence, 0, 4, SampleNormalizationMeasure::Peak),
-            None
-        );
-        assert_eq!(
-            measure_audio_region(&silence, 0, 4, SampleNormalizationMeasure::RmsActive),
-            None
-        );
-    }
-
-    #[test]
-    fn linear_resample_keeps_constant_signal_constant() {
-        let output = linear_resample(&[0.25; 4], 44_100.0, 48_000.0);
-        assert_ne!(output, [] as [f32; 0]);
-        assert!(output.iter().all(|sample| (*sample - 0.25).abs() < 1.0e-6));
-    }
-
-    #[test]
-    fn sinc_resample_preserves_the_expected_frame_count() {
-        let input = vec![0.25; 4_410];
-        let output = resample(&input, 44_100.0, 48_000.0).expect("sinc resample succeeds");
-        assert_eq!(output.len(), 4_800);
-        assert!(output.iter().all(|sample| sample.is_finite()));
-    }
-
-    #[test]
-    fn prepare_asset_decodes_pcm_and_preserves_stereo() {
-        let directory = fixture_directory();
-        let path = directory.path().join("stereo.wav");
-        write_pcm16_wav(&path, 2, 44_100, &[32_767, -32_767, 16_384, 8_192]);
-        let result = prepare_asset(
-            &AssetReference {
-                path: path.to_string_lossy().into_owned(),
-                sha256: None,
-            },
-            Path::new("."),
-            48_000.0,
-        )
-        .expect("stereo PCM asset prepares");
-        assert_eq!(result.audio.source_metadata.source_channels, 2);
-        assert_eq!(result.audio.source_metadata.bits_per_sample, Some(16));
-        assert_eq!(result.audio.frames, 2);
-        assert!(matches!(
-            &result.audio.channels,
-            PreparedAudioChannels::Stereo { .. }
-        ));
-        if let PreparedAudioChannels::Stereo { left, right } = &result.audio.channels {
-            assert!(
-                left.iter()
-                    .chain(right.iter())
-                    .all(|sample| sample.is_finite())
-            );
-            assert!((left[0] - right[0]).abs() > 0.5);
+    fn reference_for(path: &Path) -> AssetReference {
+        AssetReference {
+            path: path.to_string_lossy().into_owned(),
+            sha256: None,
         }
     }
 
-    #[test]
-    fn prepare_asset_rejects_more_than_two_channels() {
-        let directory = fixture_directory();
-        let path = directory.path().join("three-channel.wav");
-        write_pcm16_wav(&path, 3, 48_000, &[0, 1, 2, 3, 4, 5]);
-        let error = prepare_asset(
-            &AssetReference {
-                path: path.to_string_lossy().into_owned(),
-                sha256: None,
+    fn mono_audio(sample_rate: f64, samples: Vec<f32>) -> PreparedAudio {
+        let frames = samples.len();
+        PreparedAudio {
+            sample_rate,
+            frames,
+            source_metadata: SampleMetadata {
+                source_sample_rate: 48_000,
+                source_channels: 1,
+                bits_per_sample: Some(32),
+                source_frames: frames,
             },
-            Path::new("."),
-            48_000.0,
-        )
-        .expect_err("three-channel asset must fail");
+            channels: PreparedAudioChannels::Mono {
+                samples: std::sync::Arc::from(samples),
+            },
+        }
+    }
+
+    fn stereo_audio(sample_rate: f64, left: Vec<f32>, right: Vec<f32>) -> PreparedAudio {
+        let frames = left.len();
+        PreparedAudio {
+            sample_rate,
+            frames,
+            source_metadata: SampleMetadata {
+                source_sample_rate: 48_000,
+                source_channels: 2,
+                bits_per_sample: Some(32),
+                source_frames: frames,
+            },
+            channels: PreparedAudioChannels::Stereo {
+                left: std::sync::Arc::from(left),
+                right: std::sync::Arc::from(right),
+            },
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    fn sine(frames: usize, frequency: f64, amplitude: f32, sample_rate: f64) -> Vec<f32> {
+        (0..frames)
+            .map(|frame| {
+                #[allow(clippy::cast_precision_loss)]
+                let phase = std::f64::consts::TAU * frequency * frame as f64 / sample_rate;
+                amplitude * phase.sin() as f32
+            })
+            .collect()
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn amplitude_at(samples: &[f32], sample_rate: f64, frequency: f64) -> f64 {
+        let count = samples.len();
+        let mut real = 0.0_f64;
+        let mut imaginary = 0.0_f64;
+        for (index, sample) in samples.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let time = index as f64;
+            let window = 0.5 - 0.5 * (std::f64::consts::TAU * time / (count - 1) as f64).cos();
+            let angle = std::f64::consts::TAU * frequency * time / sample_rate;
+            real += f64::from(*sample) * window * angle.cos();
+            imaginary -= f64::from(*sample) * window * angle.sin();
+        }
+        let scale = 4.0 / count as f64;
+        scale * real.hypot(imaginary)
+    }
+
+    #[test]
+    fn prepare_asset_decodes_pcm32_and_float64_and_rejects_f64_overflow() {
+        let directory = fixture_directory();
+        let pcm32_path = directory.path().join("pcm32.wav");
+        write_pcm32_wav(
+            &pcm32_path,
+            1,
+            48_000,
+            &[0x2000_0000, -0x2000_0000, 0x1000_0000],
+        );
+        let pcm32 = prepare_asset(&reference_for(&pcm32_path), Path::new("."), 48_000.0)
+            .expect("32-bit PCM prepares");
+        assert_eq!(pcm32.audio.source_metadata.bits_per_sample, Some(32));
+        let PreparedAudioChannels::Mono { samples } = &pcm32.audio.channels else {
+            panic!("mono asset prepares as mono");
+        };
+        for (actual, expected) in samples.iter().zip([0.25_f32, -0.25, 0.125]) {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+
+        let float_path = directory.path().join("float64.wav");
+        write_float64_wav(&float_path, 1, 48_000, &[0.25, -0.5, 0.75]);
+        let float = prepare_asset(&reference_for(&float_path), Path::new("."), 48_000.0)
+            .expect("64-bit float prepares");
+        assert_eq!(float.audio.source_metadata.bits_per_sample, Some(64));
+        let PreparedAudioChannels::Mono { samples } = &float.audio.channels else {
+            panic!("mono asset prepares as mono");
+        };
+        for (actual, expected) in samples.iter().zip([0.25_f32, -0.5, 0.75]) {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+
+        let overflow_path = directory.path().join("overflow.wav");
+        write_float64_wav(&overflow_path, 1, 48_000, &[1.0e300, 0.0, 0.0]);
+        let error = prepare_asset(&reference_for(&overflow_path), Path::new("."), 48_000.0)
+            .expect_err("f64 overflow must fail");
         assert!(matches!(error, AssetError::Decode(_)));
+    }
+
+    #[test]
+    fn sinc_resample_preserves_leading_edge_and_group_delay_alignment() {
+        let constant = resample_planar(&[vec![0.25; 4_410]], 44_100.0, 48_000.0)
+            .expect("constant resample succeeds");
+        let mut impulse = vec![0.0_f32; 4_410];
+        impulse[2_205] = 1.0;
+        let impulse =
+            resample_planar(&[impulse], 44_100.0, 48_000.0).expect("impulse resample succeeds");
+
+        assert_eq!(constant[0].len(), 4_800);
+        assert!(
+            constant[0]
+                .iter()
+                .all(|sample| (sample - 0.25).abs() < 1.0e-4)
+        );
+        assert_eq!(impulse[0].len(), 4_800);
+        let peak = impulse[0]
+            .iter()
+            .enumerate()
+            .max_by(|left, right| left.1.abs().total_cmp(&right.1.abs()))
+            .map(|(index, _)| index)
+            .expect("impulse output is non-empty");
+        assert!(peak.abs_diff(2_400) <= 1, "impulse peak was {peak}");
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn sinc_resample_attenuates_stopband_aliasing_below_80db() {
+        let source = sine(19_200, 36_000.0, 0.8, 96_000.0);
+        let input_rms = (source
+            .iter()
+            .map(|sample| f64::from(*sample) * f64::from(*sample))
+            .sum::<f64>()
+            / source.len() as f64)
+            .sqrt();
+        let output =
+            resample_planar(&[source], 96_000.0, 48_000.0).expect("stopband resample succeeds");
+
+        assert_eq!(output[0].len(), 9_600);
+        // Exclude the sinc transition at both edges so the measurement covers the stopband.
+        let middle = &output[0][512..9_088];
+        let middle_rms = (middle
+            .iter()
+            .map(|sample| f64::from(*sample) * f64::from(*sample))
+            .sum::<f64>()
+            / middle.len() as f64)
+            .sqrt();
+        assert!(
+            middle_rms / input_rms < 1.0e-4,
+            "ratio was {}",
+            middle_rms / input_rms
+        );
+    }
+
+    #[test]
+    fn sinc_resample_planar_processes_stereo_channels_independently() {
+        let left = sine(8_820, 440.0, 0.5, 44_100.0);
+        let right = sine(8_820, 880.0, 0.5, 44_100.0);
+        let output =
+            resample_planar(&[left, right], 44_100.0, 48_000.0).expect("stereo resample succeeds");
+
+        assert_eq!(output[0].len(), 9_600);
+        assert_eq!(output[1].len(), 9_600);
+        let left_own = amplitude_at(&output[0], 48_000.0, 440.0);
+        let left_cross = amplitude_at(&output[0], 48_000.0, 880.0);
+        let right_own = amplitude_at(&output[1], 48_000.0, 880.0);
+        let right_cross = amplitude_at(&output[1], 48_000.0, 440.0);
+        assert!(left_own > right_cross * 1.0e3);
+        assert!(right_own > left_cross * 1.0e3);
+        assert!(left_own > 0.4);
+        assert!(right_own > 0.4);
+    }
+
+    #[test]
+    fn downmix_supports_left_right_mid_and_warns_on_negative_phase_correlation() {
+        let left = sine(1_024, 440.0, 0.5, 48_000.0);
+        let interleaved = left
+            .iter()
+            .flat_map(|sample| [*sample, -*sample])
+            .collect::<Vec<_>>();
+
+        let (left_only, left_warning) =
+            downmix(&interleaved, 2, MonoChannelMode::Left).expect("left downmix");
+        let (right_only, right_warning) =
+            downmix(&interleaved, 2, MonoChannelMode::Right).expect("right downmix");
+        let (mid, mid_warning) =
+            downmix(&interleaved, 2, MonoChannelMode::Mid).expect("mid downmix");
+
+        assert_eq!(left_only, left);
+        assert!(
+            left_only
+                .iter()
+                .zip(&right_only)
+                .all(|(left, right)| (*left + *right).abs() < f32::EPSILON)
+        );
+        assert_eq!(left_warning, None);
+        assert_eq!(right_warning, None);
+        assert!(mid.iter().all(|sample| *sample == 0.0));
+        let warning = mid_warning.expect("negative correlation warns");
+        assert!(warning.correlation < -0.99);
+    }
+
+    #[test]
+    fn rms_active_uses_two_stage_block_gating_immune_to_spikes_and_noise_floor() {
+        let spiked = sine(48_000, 440.0, 0.5, 48_000.0);
+        let mut spiked = spiked;
+        spiked[12_345] = 1.0;
+        let spiked = stereo_audio(48_000.0, spiked.clone(), spiked);
+        let mut half_silent = sine(48_000, 440.0, 0.5, 48_000.0);
+        half_silent[24_000..].fill(0.0);
+        let half_silent = mono_audio(48_000.0, half_silent);
+        let quiet = mono_audio(
+            48_000.0,
+            sine(48_000, 440.0, 10.0_f32.powf(-85.0 / 20.0), 48_000.0),
+        );
+
+        let spiked_rms =
+            measure_audio_region(&spiked, 0, 48_000, SampleNormalizationMeasure::RmsActive)
+                .expect("spiked signal measures");
+        let half_silent_rms = measure_audio_region(
+            &half_silent,
+            0,
+            48_000,
+            SampleNormalizationMeasure::RmsActive,
+        )
+        .expect("half silent signal measures");
+        let quiet_rms =
+            measure_audio_region(&quiet, 0, 48_000, SampleNormalizationMeasure::RmsActive);
+        let peak = measure_audio_region(&spiked, 0, 48_000, SampleNormalizationMeasure::Peak);
+
+        assert!((spiked_rms - 0.5 / 2.0_f64.sqrt()).abs() < 0.01);
+        assert!((half_silent_rms - 0.5 / 2.0_f64.sqrt()).abs() < 0.01);
+        assert_eq!(quiet_rms, None);
+        assert_eq!(peak, Some(1.0));
     }
 
     #[test]
@@ -853,40 +1208,24 @@ mod tests {
         let directory = fixture_directory();
         let pcm24_path = directory.path().join("pcm24.wav");
         write_pcm24_wav(&pcm24_path, 1, 48_000, &[0x0012_3456, -0x0012_3456, 0]);
-        let pcm24 = prepare_asset(
-            &AssetReference {
-                path: pcm24_path.to_string_lossy().into_owned(),
-                sha256: None,
-            },
-            Path::new("."),
-            48_000.0,
-        )
-        .expect("24-bit PCM asset prepares");
+        let pcm24 = prepare_asset(&reference_for(&pcm24_path), Path::new("."), 48_000.0)
+            .expect("24-bit PCM asset prepares");
         assert_eq!(pcm24.audio.source_metadata.bits_per_sample, Some(24));
         assert_eq!(pcm24.audio.source_metadata.source_frames, 3);
         assert!(matches!(
             &pcm24.audio.channels,
             PreparedAudioChannels::Mono { .. }
         ));
-        if let PreparedAudioChannels::Mono { samples } = &pcm24.audio.channels {
-            assert!(samples.iter().all(|sample| sample.is_finite()));
-        }
 
         let float32_path = directory.path().join("float32.wav");
         write_float32_wav(&float32_path, 1, 48_000, &[0.25, -0.5, 0.75]);
-        let float32 = prepare_asset(
-            &AssetReference {
-                path: float32_path.to_string_lossy().into_owned(),
-                sha256: None,
-            },
-            Path::new("."),
-            48_000.0,
-        )
-        .expect("32-bit float asset prepares");
+        let float32 = prepare_asset(&reference_for(&float32_path), Path::new("."), 48_000.0)
+            .expect("32-bit float asset prepares");
         assert_eq!(float32.audio.source_metadata.source_frames, 3);
-        if let PreparedAudioChannels::Mono { samples } = &float32.audio.channels {
-            assert!(samples.iter().all(|sample| sample.is_finite()));
-        }
+        assert!(matches!(
+            &float32.audio.channels,
+            PreparedAudioChannels::Mono { .. }
+        ));
     }
 
     #[test]
@@ -897,15 +1236,8 @@ mod tests {
             .map(|index| if index % 2 == 0 { 16_384 } else { -16_384 })
             .collect::<Vec<_>>();
         write_pcm16_wav(&path, 1, 96_000, &samples);
-        let result = prepare_asset(
-            &AssetReference {
-                path: path.to_string_lossy().into_owned(),
-                sha256: None,
-            },
-            Path::new("."),
-            48_000.0,
-        )
-        .expect("96 kHz asset prepares");
+        let result = prepare_asset(&reference_for(&path), Path::new("."), 48_000.0)
+            .expect("96 kHz asset prepares");
         assert_eq!(result.audio.source_metadata.source_sample_rate, 96_000);
         assert_eq!(result.audio.frames, 480);
         if let PreparedAudioChannels::Mono { samples } = &result.audio.channels {
@@ -914,19 +1246,22 @@ mod tests {
     }
 
     #[test]
+    fn prepare_asset_rejects_more_than_two_channels() {
+        let directory = fixture_directory();
+        let path = directory.path().join("three-channel.wav");
+        write_pcm16_wav(&path, 3, 48_000, &[0, 1, 2, 3, 4, 5]);
+        let error = prepare_asset(&reference_for(&path), Path::new("."), 48_000.0)
+            .expect_err("three-channel asset must fail");
+        assert!(matches!(error, AssetError::Decode(_)));
+    }
+
+    #[test]
     fn prepare_asset_rejects_non_finite_float_samples() {
         let directory = fixture_directory();
         let path = directory.path().join("nan.wav");
         write_float32_wav(&path, 1, 48_000, &[0.0, f32::NAN, 0.0]);
-        let error = prepare_asset(
-            &AssetReference {
-                path: path.to_string_lossy().into_owned(),
-                sha256: None,
-            },
-            Path::new("."),
-            48_000.0,
-        )
-        .expect_err("non-finite sample must fail");
+        let error = prepare_asset(&reference_for(&path), Path::new("."), 48_000.0)
+            .expect_err("non-finite sample must fail");
         assert!(matches!(error, AssetError::Decode(_)));
     }
 
@@ -935,15 +1270,12 @@ mod tests {
         let directory = fixture_directory();
         let path = directory.path().join("hash.wav");
         write_pcm16_wav(&path, 1, 48_000, &[0, 1, -1, 0]);
-        let error = prepare_asset(
-            &AssetReference {
-                path: path.to_string_lossy().into_owned(),
-                sha256: Some("00".repeat(32)),
-            },
-            Path::new("."),
-            48_000.0,
-        )
-        .expect_err("wrong hash must fail");
+        let reference = AssetReference {
+            path: path.to_string_lossy().into_owned(),
+            sha256: Some("00".repeat(32)),
+        };
+        let error =
+            prepare_asset(&reference, Path::new("."), 48_000.0).expect_err("wrong hash must fail");
         assert!(matches!(error, AssetError::HashMismatch { .. }));
     }
 

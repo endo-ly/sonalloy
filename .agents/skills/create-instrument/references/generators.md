@@ -267,6 +267,7 @@ Dynamic Parameter：`formant_vowel_position`、`formant_shift`、`formant_throat
   "wavetable": {
     "asset": { "path": "<WAVへの相対Path>", "sha256": "<SHA-256>" },
     "frame_length": 2048,
+    "channel_mode": "mid",
     "position": 0.25,
     "phase_reset": true, "phase": 0.0,
     "unison": { "voices": 5, "detune_cents": 14.0, "stereo_spread": 0.75, "phase_spread": 0.5 }
@@ -276,8 +277,9 @@ Dynamic Parameter：`formant_vowel_position`、`formant_shift`、`formant_throat
 
 | Field | Range | Dynamic | 意味 |
 |---|---|---|---|
-| `asset` | — | No | MonoまたはStereoのWAV。StereoはMonoへDownmix |
+| `asset` | — | No | MonoまたはStereoのWAV |
 | `frame_length` | 64〜4096（2の冪） | No | 1周期FrameのSample数 |
+| `channel_mode` | `mid` / `left` / `right` | No | Stereo WAVからMonoを取り出す方法。`mid`は`(L + R) / 2`で、`mid`の相関が-0.5未満なら`ASSET_PHASE_CANCELLATION` Warningを出す |
 | `position` | 0〜1 | Yes | 最初のFrameから最後のFrameへの位置 |
 | `phase_reset` / `phase` | — | No | Oscillatorと同じ |
 | `unison` | — | 一部Yes | Oscillatorと同じ |

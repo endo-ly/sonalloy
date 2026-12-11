@@ -2035,6 +2035,7 @@ pub(crate) mod tests {
                     sha256: None,
                 },
                 frame_length: 64,
+                channel_mode: crate::definition::MonoChannelMode::Mid,
                 position: 0.0,
                 phase_reset: true,
                 phase: 0.0,

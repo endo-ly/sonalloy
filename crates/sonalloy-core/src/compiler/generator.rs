@@ -6,7 +6,9 @@ use super::spectral::{
     PreparedSpectralAsset, SpectralPreparationError, SpectralSynthesisPlan, prepare_spectral_asset,
     spectral_hop_size,
 };
-use super::wavetable::{WavetablePreparationError, prepare_wavetable_asset};
+use super::wavetable::{
+    PreparedWavetableAsset, WavetablePreparationError, prepare_wavetable_asset,
+};
 use super::{
     AssetCacheKey, BASIC_FREQUENCY_LIMIT_RATIO, PHYSICAL_FREQUENCY_LIMIT_RATIO, asset_diagnostic,
     brown_noise_coefficient, compile_adsr, db_to_linear, effective_max_frequency,
@@ -18,7 +20,7 @@ use crate::asset::{
 };
 use crate::definition::{
     AdditiveDefinition, AssetReference, FormantDefinition, GeneratorDefinition, GranularDefinition,
-    ModalDefinition, NoiseColor, OperatorAlgorithm, OperatorModulationDefinition,
+    ModalDefinition, MonoChannelMode, NoiseColor, OperatorAlgorithm, OperatorModulationDefinition,
     OperatorModulationMode, OscillatorDefinition, OscillatorWaveform, PhysicalExciterDefinition,
     PhysicalStringDefinition, SampleNormalizationDefinition, SampleNormalizationMeasure,
     SampleNormalizationScope, SampleNoteOffBehavior, SamplePlaybackDirection, SampleTimeDefinition,
@@ -907,7 +909,7 @@ pub(super) fn compile_generator(
     asset_cache: &mut HashMap<AssetCacheKey, Result<PreparedAsset, AssetError>>,
     wavetable_asset_cache: &mut HashMap<
         WavetableAssetCacheKey,
-        Result<Arc<PreparedWavetable>, WavetablePreparationError>,
+        Result<PreparedWavetableAsset, WavetablePreparationError>,
     >,
     spectral_asset_cache: &mut HashMap<
         SpectralAssetCacheKey,
@@ -1223,6 +1225,7 @@ pub(crate) struct WavetableAssetCacheKey {
     path: PathBuf,
     sha256: Option<String>,
     frame_length: usize,
+    channel_mode: MonoChannelMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1237,11 +1240,12 @@ fn prepare_cached_wavetable(
     reference: &crate::definition::AssetReference,
     definition_base_dir: &Path,
     frame_length: usize,
+    channel_mode: MonoChannelMode,
     asset_cache: &mut HashMap<
         WavetableAssetCacheKey,
-        Result<Arc<PreparedWavetable>, WavetablePreparationError>,
+        Result<PreparedWavetableAsset, WavetablePreparationError>,
     >,
-) -> Result<Arc<PreparedWavetable>, WavetablePreparationError> {
+) -> Result<PreparedWavetableAsset, WavetablePreparationError> {
     let resolved = resolved_asset_path(definition_base_dir, &reference.path);
     let path = std::fs::canonicalize(&resolved).unwrap_or(resolved);
     let key = WavetableAssetCacheKey {
@@ -1251,11 +1255,13 @@ fn prepare_cached_wavetable(
             .as_ref()
             .map(|value| value.to_ascii_lowercase()),
         frame_length,
+        channel_mode,
     };
     if let Some(result) = asset_cache.get(&key) {
         return result.clone();
     }
-    let result = prepare_wavetable_asset(reference, definition_base_dir, frame_length);
+    let result =
+        prepare_wavetable_asset(reference, definition_base_dir, frame_length, channel_mode);
     asset_cache.insert(key, result.clone());
     result
 }
@@ -1302,7 +1308,7 @@ fn compile_wavetable(
     sample_rate: f64,
     asset_cache: &mut HashMap<
         WavetableAssetCacheKey,
-        Result<Arc<PreparedWavetable>, WavetablePreparationError>,
+        Result<PreparedWavetableAsset, WavetablePreparationError>,
     >,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledWavetable {
@@ -1311,6 +1317,7 @@ fn compile_wavetable(
         &wavetable.asset,
         definition_base_dir,
         usize::from(wavetable.frame_length),
+        wavetable.channel_mode,
         asset_cache,
         &asset_path,
         diagnostics,
@@ -1613,17 +1620,37 @@ fn prepare_compiled_wavetable(
     reference: &crate::definition::AssetReference,
     definition_base_dir: &Path,
     frame_length: usize,
+    channel_mode: MonoChannelMode,
     asset_cache: &mut HashMap<
         WavetableAssetCacheKey,
-        Result<Arc<PreparedWavetable>, WavetablePreparationError>,
+        Result<PreparedWavetableAsset, WavetablePreparationError>,
     >,
     diagnostic_path: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Arc<PreparedWavetable>> {
-    let result =
-        prepare_cached_wavetable(reference, definition_base_dir, frame_length, asset_cache);
+    let result = prepare_cached_wavetable(
+        reference,
+        definition_base_dir,
+        frame_length,
+        channel_mode,
+        asset_cache,
+    );
     match result {
-        Ok(preparation) => Some(preparation),
+        Ok(preparation) => {
+            if let Some(warning) = preparation.phase_warning {
+                diagnostics.push(
+                    Diagnostic::warning(
+                        DiagnosticCode::AssetPhaseCancellation,
+                        format!(
+                            "stereo wavetable downmix has negative phase correlation ({:.3}); consider channel_mode left or right",
+                            warning.correlation
+                        ),
+                    )
+                    .with_path(diagnostic_path),
+                );
+            }
+            Some(preparation.wavetable)
+        }
         Err(error) => {
             report_wavetable_preparation_error(diagnostic_path, error, diagnostics);
             None

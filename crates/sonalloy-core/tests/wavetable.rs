@@ -4,9 +4,9 @@ use std::sync::Arc;
 use approx::assert_relative_eq;
 use sonalloy_core::{
     AdsrDefinition, AssetReference, CompileContext, DiagnosticCode, GeneratorDefinition,
-    InstrumentDefinition, InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEventKind,
-    ProcessSpec, RenderRequest, ScheduledEvent, UnisonDefinition, WavetableDefinition,
-    compile_instrument, render_instrument,
+    InstrumentDefinition, InstrumentProcessor, MonoChannelMode, ProcessBlock, ProcessContext,
+    ProcessEventKind, ProcessSpec, RenderRequest, ScheduledEvent, UnisonDefinition,
+    WavetableDefinition, compile_instrument, render_instrument,
 };
 use tempfile::TempDir;
 
@@ -31,6 +31,29 @@ fn write_pcm16_wav(path: &PathBuf, samples: &[i16]) {
     bytes.extend_from_slice(&payload_len.to_le_bytes());
     for sample in samples {
         bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    std::fs::write(path, bytes).expect("fixture WAV writes");
+}
+
+fn write_stereo_pcm16_wav(path: &PathBuf, left: &[i16], right: &[i16]) {
+    assert_eq!(left.len(), right.len());
+    let payload_len = u32::try_from(left.len() * 4).expect("fixture payload fits RIFF");
+    let mut bytes = Vec::with_capacity(44 + left.len() * 4);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + payload_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&48_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&192_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&4_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&payload_len.to_le_bytes());
+    for (left, right) in left.iter().zip(right) {
+        bytes.extend_from_slice(&left.to_le_bytes());
+        bytes.extend_from_slice(&right.to_le_bytes());
     }
     std::fs::write(path, bytes).expect("fixture WAV writes");
 }
@@ -90,6 +113,7 @@ fn definition(asset_path: String, unison: Option<UnisonDefinition>) -> Instrumen
             sha256: None,
         },
         frame_length: 64,
+        channel_mode: MonoChannelMode::Mid,
         position: 0.0,
         phase_reset: true,
         phase: 0.0,
@@ -407,6 +431,128 @@ fn wavetable_preparation_is_shared_for_identical_asset_references() {
         first.prepared.as_ref().expect("first prepares"),
         second.prepared.as_ref().expect("second prepares")
     ));
+}
+
+#[test]
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
+fn wavetable_channel_mode_selects_stereo_side_and_warns_on_inverted_mid() {
+    let directory = fixture_directory();
+    let path = directory.path().join("stereo.wav");
+    let left = (0..64)
+        .map(|index| {
+            #[allow(clippy::cast_precision_loss)]
+            let phase = std::f32::consts::TAU * 3.0 * index as f32 / 64.0;
+            #[allow(clippy::cast_possible_truncation)]
+            let sample = (phase.sin() * 30_000.0) as i16;
+            sample
+        })
+        .collect::<Vec<_>>();
+    let right = left
+        .iter()
+        .map(|sample| {
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let sample = (f32::from(*sample) * -0.5) as i16;
+            sample
+        })
+        .collect::<Vec<_>>();
+    write_stereo_pcm16_wav(&path, &left, &right);
+    let base_dir = directory.path();
+    let file_name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    let with_mode = |mode| {
+        let mut definition = definition(file_name.clone(), None);
+        if let GeneratorDefinition::Wavetable(wavetable) = &mut definition.layers[0].generator {
+            wavetable.channel_mode = mode;
+        }
+        definition
+    };
+
+    let mid = compile_instrument(
+        &with_mode(MonoChannelMode::Mid),
+        &CompileContext {
+            definition_base_dir: base_dir.to_path_buf(),
+            process_spec: ProcessSpec::new(48_000.0, 257, 0, 2).expect("valid process spec"),
+        },
+    );
+    let left_side = compile_instrument(
+        &with_mode(MonoChannelMode::Left),
+        &CompileContext {
+            definition_base_dir: base_dir.to_path_buf(),
+            process_spec: ProcessSpec::new(48_000.0, 257, 0, 2).expect("valid process spec"),
+        },
+    );
+    let right_side = compile_instrument(
+        &with_mode(MonoChannelMode::Right),
+        &CompileContext {
+            definition_base_dir: base_dir.to_path_buf(),
+            process_spec: ProcessSpec::new(48_000.0, 257, 0, 2).expect("valid process spec"),
+        },
+    );
+
+    assert!(mid.instrument.is_some());
+    assert!(
+        mid.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::AssetPhaseCancellation)
+    );
+    let mut duplicated = with_mode(MonoChannelMode::Mid);
+    let mut second = duplicated.layers[0].clone();
+    second.id = "second".to_owned();
+    duplicated.layers.push(second);
+    let duplicated = compile_instrument(
+        &duplicated,
+        &CompileContext {
+            definition_base_dir: base_dir.to_path_buf(),
+            process_spec: ProcessSpec::new(48_000.0, 257, 0, 2).expect("valid process spec"),
+        },
+    );
+    assert_eq!(
+        duplicated
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == DiagnosticCode::AssetPhaseCancellation)
+            .count(),
+        2
+    );
+
+    assert!(left_side.instrument.is_some());
+    assert!(right_side.instrument.is_some());
+    assert!(
+        left_side
+            .diagnostics
+            .iter()
+            .chain(&right_side.diagnostics)
+            .all(|diagnostic| diagnostic.code != DiagnosticCode::AssetPhaseCancellation)
+    );
+    let left_audio = render(&with_mode(MonoChannelMode::Left), base_dir, 257);
+    let right_audio = render(&with_mode(MonoChannelMode::Right), base_dir, 257);
+    assert!(
+        left_audio
+            .channels
+            .iter()
+            .flatten()
+            .any(|sample| sample.abs() > 0.01)
+    );
+    let left_samples = &left_audio.channels[0];
+    let right_samples = &right_audio.channels[0];
+    let left_mean = left_samples
+        .iter()
+        .map(|sample| f64::from(*sample))
+        .sum::<f64>()
+        / left_samples.len() as f64;
+    let right_mean = right_samples
+        .iter()
+        .map(|sample| f64::from(*sample))
+        .sum::<f64>()
+        / right_samples.len() as f64;
+    let (mut numerator, mut left_energy, mut right_energy) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (left, right) in left_samples.iter().zip(right_samples) {
+        let left = f64::from(*left) - left_mean;
+        let right = f64::from(*right) - right_mean;
+        numerator += left * right;
+        left_energy += left * left;
+        right_energy += right * right;
+    }
+    assert!(numerator / (left_energy * right_energy).sqrt() < -0.999);
 }
 
 #[test]

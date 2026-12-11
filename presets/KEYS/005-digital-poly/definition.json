@@ -50,6 +50,7 @@
             "sha256": "e718b035110f9901b8253614779cba816d20be1f18f0439110f42945408ac3e1"
           },
           "frame_length": 2048,
+          "channel_mode": "mid",
           "position": 0.62,
           "phase_reset": true,
           "phase": 0,

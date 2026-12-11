@@ -9,7 +9,7 @@ use sonalloy_core::{AudioAnalysis, AudioFileMetadata, Diagnostic, read_audio_fil
 use super::{IndexArgs, analyze_file, diagnostic, failure, normalized, path_text, walk};
 use crate::output::CliFailure;
 
-pub(super) const ANALYSIS_REVISION: u32 = 1;
+pub(super) const ANALYSIS_REVISION: u32 = 2;
 const FORMAT: &str = "sonalloy.sample-index";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -258,7 +258,7 @@ fn analyze_record(path: &Path, record: &mut Record) -> bool {
         if record.audio.is_none() {
             record.audio = read_audio_file_metadata(path).ok();
         }
-        match analyze_file(path, None) {
+        match analyze_file(path, None, None) {
             Ok(analysis) => {
                 let bits = record
                     .audio

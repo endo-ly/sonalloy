@@ -1791,6 +1791,7 @@ name = "sonalloy-core"
 version = "2026.11.15"
 dependencies = [
  "approx",
+ "ebur128",
  "realfft",
  "rubato",
  "rustfft",

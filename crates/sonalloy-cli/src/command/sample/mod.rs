@@ -44,6 +44,9 @@ pub(super) struct AnalyzeArgs {
     /// Known reference frequency for harmonic-energy analysis.
     #[arg(long, value_parser = reference_frequency)]
     reference_frequency: Option<f32>,
+    /// Upper bound for the analysis FFT size, a power of two from 64 to 65536.
+    #[arg(long, value_parser = max_fft_size)]
+    max_fft_size: Option<usize>,
     /// Emit machine-readable JSON with counts and diagnostics.
     #[arg(long)]
     json: bool,
@@ -65,6 +68,17 @@ pub(super) struct IndexArgs {
     /// Emit machine-readable JSON with counts and diagnostics.
     #[arg(long)]
     json: bool,
+}
+
+fn max_fft_size(value: &str) -> Result<usize, String> {
+    let value = value
+        .parse::<usize>()
+        .map_err(|_| "expected a power of two between 64 and 65536")?;
+    if (64..=65_536).contains(&value) && value.is_power_of_two() {
+        Ok(value)
+    } else {
+        Err("expected a power of two between 64 and 65536".to_owned())
+    }
 }
 
 fn reference_frequency(value: &str) -> Result<f32, String> {
@@ -126,12 +140,14 @@ fn emit(report: &impl Serialize, json: bool, failed: usize) -> ExitCode {
 fn analyze_file(
     path: &Path,
     reference_frequency_hz: Option<f32>,
+    max_fft_size: Option<usize>,
 ) -> Result<AudioAnalysis, Diagnostic> {
     let audio = read_audio_file(path).map_err(|error| diagnostic(path, error.to_string()))?;
     analyze_rendered_audio(
         &audio,
         AudioAnalysisOptions {
             reference_frequency_hz,
+            max_fft_size,
         },
     )
     .map_err(|error| diagnostic(path, error.to_string()))
