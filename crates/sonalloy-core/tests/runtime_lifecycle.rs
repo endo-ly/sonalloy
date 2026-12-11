@@ -4,7 +4,7 @@ use std::sync::Arc;
 use sonalloy_core::{
     CompileContext, CompressorProcessorDefinition, DiagnosticCode, DriveProcessorDefinition,
     DynamicsDetectorDefinition, ExternalAudioChannels, ExternalAudioInputDefinition,
-    FrequencyShifterProcessorDefinition, InstrumentProcessor, InstrumentRuntime, ModulationCurve,
+    FlangerProcessorDefinition, InstrumentProcessor, InstrumentRuntime, ModulationCurve,
     ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition, ModulationUnit,
     PerformanceDefinition, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind,
     ProcessSpec, ProcessorDefinition, PublishError, ReclaimableRuntimeResourceKind, RuntimeState,
@@ -998,13 +998,17 @@ fn publish_rejects_latency_and_external_input_changes_for_reactivation() {
     );
 
     let mut latency_definition = definition_json("saw", -14.0);
-    latency_definition.global_processors = vec![ProcessorDefinition::FrequencyShifter(
-        FrequencyShifterProcessorDefinition {
-            id: "shift".to_owned(),
-            shift_hz: 240.0,
-            mix: 1.0,
-        },
-    )];
+    latency_definition.global_processors =
+        vec![ProcessorDefinition::Flanger(FlangerProcessorDefinition {
+            id: "flange".to_owned(),
+            delay_ms: 2.0,
+            rate_hz: 0.1,
+            depth: 0.0,
+            feedback: 0.0,
+            width: 0.0,
+            through_zero: true,
+            mix: 0.0,
+        })];
     let latency_compiled = compile(&latency_definition);
     assert!(latency_compiled.reported_latency_frames() > first.reported_latency_frames());
     let mut latency_update = InstrumentRuntime::prepare_update(Arc::clone(&latency_compiled), spec)

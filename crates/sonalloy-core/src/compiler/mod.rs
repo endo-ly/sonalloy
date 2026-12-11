@@ -14,7 +14,10 @@ pub use generator::*;
 pub use modulation::*;
 pub use processor::*;
 
-use crate::asset::{AssetError, PreparedAsset, prepare_asset, resolved_asset_path};
+use crate::asset::{
+    AssetError, PreparedAsset, PreparedConvolutionAsset, prepare_asset, prepare_convolution_asset,
+    resolved_asset_path,
+};
 use crate::definition::{
     AdsrDefinition, AssetReference, ExternalAudioChannels, InstrumentDefinition, LayerTriggerEvent,
     VectorDefinition, VoiceStealingDefinition,
@@ -48,22 +51,45 @@ pub(crate) fn prepare_cached_asset(
     sample_rate: f64,
     asset_cache: &mut HashMap<AssetCacheKey, Result<PreparedAsset, AssetError>>,
 ) -> Result<PreparedAsset, AssetError> {
-    let resolved = resolved_asset_path(definition_base_dir, &reference.path);
-    let path = std::fs::canonicalize(&resolved).unwrap_or(resolved);
-    let key = AssetCacheKey {
-        path,
-        sha256: reference
-            .sha256
-            .as_ref()
-            .map(|value| value.to_ascii_lowercase()),
-        sample_rate_bits: sample_rate.to_bits(),
-    };
+    let key = asset_cache_key(reference, definition_base_dir, sample_rate);
     if let Some(result) = asset_cache.get(&key) {
         return result.clone();
     }
     let result = prepare_asset(reference, definition_base_dir, sample_rate);
     asset_cache.insert(key, result.clone());
     result
+}
+
+pub(crate) fn prepare_cached_convolution_asset(
+    reference: &AssetReference,
+    definition_base_dir: &Path,
+    sample_rate: f64,
+    ir_cache: &mut HashMap<AssetCacheKey, Result<PreparedConvolutionAsset, AssetError>>,
+) -> Result<PreparedConvolutionAsset, AssetError> {
+    let key = asset_cache_key(reference, definition_base_dir, sample_rate);
+    if let Some(result) = ir_cache.get(&key) {
+        return result.clone();
+    }
+    let result = prepare_convolution_asset(reference, definition_base_dir, sample_rate);
+    ir_cache.insert(key, result.clone());
+    result
+}
+
+fn asset_cache_key(
+    reference: &AssetReference,
+    definition_base_dir: &Path,
+    sample_rate: f64,
+) -> AssetCacheKey {
+    let resolved = resolved_asset_path(definition_base_dir, &reference.path);
+    let path = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    AssetCacheKey {
+        path,
+        sha256: reference
+            .sha256
+            .as_ref()
+            .map(|value| value.to_ascii_lowercase()),
+        sample_rate_bits: sample_rate.to_bits(),
+    }
 }
 
 pub(crate) fn source_id_hash(source_id: &str) -> u64 {
@@ -389,6 +415,7 @@ pub fn compile_instrument(
 
     let parameter_catalog = ParameterCatalog::from_definition(definition);
     let mut asset_cache = HashMap::new();
+    let mut ir_cache = HashMap::new();
     let mut wavetable_asset_cache = HashMap::new();
     let mut spectral_asset_cache = HashMap::new();
     let mut spectral_plan_cache = HashMap::new();
@@ -442,7 +469,7 @@ pub fn compile_instrument(
                 &parameter_catalog,
                 context.process_spec.sample_rate,
                 &context.definition_base_dir,
-                &mut asset_cache,
+                &mut ir_cache,
                 &mut diagnostics,
             );
             let max_path_latency_frames = generator
@@ -474,7 +501,7 @@ pub fn compile_instrument(
         &parameter_catalog,
         context.process_spec.sample_rate,
         &context.definition_base_dir,
-        &mut asset_cache,
+        &mut ir_cache,
         &mut diagnostics,
     );
     let mut global_processors = processor::compile_processor_chain(
@@ -485,7 +512,7 @@ pub fn compile_instrument(
         &parameter_catalog,
         context.process_spec.sample_rate,
         &context.definition_base_dir,
-        &mut asset_cache,
+        &mut ir_cache,
         &mut diagnostics,
     );
 
@@ -761,11 +788,6 @@ fn effective_parameter_maxima(
             CompiledProcessorKind::LadderFilter(filter) => {
                 if let Some(maximum) = maxima.get_mut(filter.parameters.cutoff.index()) {
                     *maximum = maximum.min(filter.effective_max_cutoff_hz);
-                }
-            }
-            CompiledProcessorKind::FrequencyShifter(shifter) => {
-                if let Some(maximum) = maxima.get_mut(shifter.parameters.shift_hz.index()) {
-                    *maximum = maximum.min(shifter.effective_abs_shift_hz);
                 }
             }
             _ => {}

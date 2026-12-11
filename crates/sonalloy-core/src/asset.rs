@@ -56,6 +56,31 @@ pub enum PreparedAudioChannels {
     },
 }
 
+/// Planar channels prepared for convolution.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PreparedConvolutionChannels {
+    /// One response shared by both output channels.
+    Mono { samples: Arc<[f32]> },
+    /// Independent left and right responses.
+    Stereo { left: Arc<[f32]>, right: Arc<[f32]> },
+    /// True-stereo LL, LR, RL, and RR responses.
+    Quad {
+        ll: Arc<[f32]>,
+        lr: Arc<[f32]>,
+        rl: Arc<[f32]>,
+        rr: Arc<[f32]>,
+    },
+}
+
+/// Immutable convolution audio prepared for one engine sample rate.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PreparedConvolutionAsset {
+    pub(crate) sample_rate: f64,
+    pub(crate) frames: usize,
+    pub(crate) source_metadata: SampleMetadata,
+    pub(crate) channels: PreparedConvolutionChannels,
+}
+
 /// Immutable audio prepared for one engine sample rate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedAudio {
@@ -349,6 +374,14 @@ pub(crate) fn load_audio(
     reference: &AssetReference,
     definition_base_dir: &Path,
 ) -> Result<DecodedAudioAsset, AssetError> {
+    load_wav_with_channels(reference, definition_base_dir, &[1, 2])
+}
+
+fn load_wav_with_channels(
+    reference: &AssetReference,
+    definition_base_dir: &Path,
+    allowed_channels: &[usize],
+) -> Result<DecodedAudioAsset, AssetError> {
     let resolved_path = resolve_path(definition_base_dir, &reference.path);
     let bytes =
         std::fs::read(&resolved_path).map_err(|error| AssetError::NotFound(error.to_string()))?;
@@ -367,9 +400,9 @@ pub(crate) fn load_audio(
     }
 
     let decoded = decode_wav(&resolved_path)?;
-    if decoded.channels > 2 {
+    if !allowed_channels.contains(&decoded.channels) {
         return Err(AssetError::Decode(format!(
-            "only mono and stereo WAV assets are supported, got {} channels",
+            "WAV asset has {} channels; supported channel counts are {allowed_channels:?}",
             decoded.channels
         )));
     }
@@ -381,6 +414,58 @@ pub(crate) fn load_audio(
         bits_per_sample: decoded.bits_per_sample,
         source_frames,
         samples: decoded.samples,
+    })
+}
+
+pub(crate) fn prepare_convolution_asset(
+    reference: &AssetReference,
+    definition_base_dir: &Path,
+    target_sample_rate: f64,
+) -> Result<PreparedConvolutionAsset, AssetError> {
+    let decoded = load_wav_with_channels(reference, definition_base_dir, &[1, 2, 4])?;
+    let source_metadata = SampleMetadata {
+        source_sample_rate: decoded.sample_rate,
+        source_channels: decoded.channels,
+        bits_per_sample: decoded.bits_per_sample,
+        source_frames: decoded.source_frames,
+    };
+    let mut planar = prepare_planar_channels(
+        &decoded.samples,
+        decoded.channels,
+        f64::from(decoded.sample_rate),
+        target_sample_rate,
+    )?;
+    let frames = planar.first().map_or(0, Vec::len);
+    if frames == 0 || planar.iter().any(|channel| channel.len() != frames) {
+        return Err(AssetError::Resample(
+            "convolution channels have different prepared frame counts".to_owned(),
+        ));
+    }
+    let channels = match planar.as_mut_slice() {
+        [mono] => PreparedConvolutionChannels::Mono {
+            samples: Arc::from(std::mem::take(mono)),
+        },
+        [left, right] => PreparedConvolutionChannels::Stereo {
+            left: Arc::from(std::mem::take(left)),
+            right: Arc::from(std::mem::take(right)),
+        },
+        [ll, lr, rl, rr] => PreparedConvolutionChannels::Quad {
+            ll: Arc::from(std::mem::take(ll)),
+            lr: Arc::from(std::mem::take(lr)),
+            rl: Arc::from(std::mem::take(rl)),
+            rr: Arc::from(std::mem::take(rr)),
+        },
+        _ => {
+            return Err(AssetError::Decode(
+                "convolution supports mono, stereo, and four-channel WAV assets".to_owned(),
+            ));
+        }
+    };
+    Ok(PreparedConvolutionAsset {
+        sample_rate: target_sample_rate,
+        frames,
+        source_metadata,
+        channels,
     })
 }
 
@@ -418,6 +503,39 @@ fn prepare_channels(
     source_sample_rate: f64,
     target_sample_rate: f64,
 ) -> Result<PreparedAudioChannels, AssetError> {
+    let mut planar = prepare_planar_channels(
+        interleaved,
+        channels,
+        source_sample_rate,
+        target_sample_rate,
+    )?;
+    match planar.as_mut_slice() {
+        [mono] => Ok(PreparedAudioChannels::Mono {
+            samples: Arc::from(std::mem::take(mono)),
+        }),
+        [left, right] => {
+            if left.len() != right.len() {
+                return Err(AssetError::Resample(
+                    "stereo channels have different prepared frame counts".to_owned(),
+                ));
+            }
+            Ok(PreparedAudioChannels::Stereo {
+                left: Arc::from(std::mem::take(left)),
+                right: Arc::from(std::mem::take(right)),
+            })
+        }
+        _ => Err(AssetError::Decode(
+            "only mono and stereo WAV assets are supported".to_owned(),
+        )),
+    }
+}
+
+fn prepare_planar_channels(
+    interleaved: &[f32],
+    channels: usize,
+    source_sample_rate: f64,
+    target_sample_rate: f64,
+) -> Result<Vec<Vec<f32>>, AssetError> {
     let mut planar = (0..channels)
         .map(|channel| {
             interleaved
@@ -438,25 +556,7 @@ fn prepare_channels(
             ));
         }
     }
-    match planar.as_mut_slice() {
-        [mono] => Ok(PreparedAudioChannels::Mono {
-            samples: Arc::from(std::mem::take(mono)),
-        }),
-        [left, right] => {
-            if left.len() != right.len() {
-                return Err(AssetError::Resample(
-                    "stereo channels have different prepared frame counts".to_owned(),
-                ));
-            }
-            Ok(PreparedAudioChannels::Stereo {
-                left: Arc::from(std::mem::take(left)),
-                right: Arc::from(std::mem::take(right)),
-            })
-        }
-        _ => Err(AssetError::Decode(
-            "only mono and stereo WAV assets are supported".to_owned(),
-        )),
-    }
+    Ok(planar)
 }
 
 pub(crate) fn resolved_asset_path(base_dir: &Path, reference: &str) -> PathBuf {
@@ -801,8 +901,9 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        AssetError, PreparedAudio, PreparedAudioChannels, SampleMetadata, downmix,
-        measure_audio_region, prepare_asset, resample_planar,
+        AssetError, PreparedAudio, PreparedAudioChannels, PreparedConvolutionChannels,
+        SampleMetadata, downmix, measure_audio_region, prepare_asset, prepare_convolution_asset,
+        resample_planar,
     };
     #[cfg(windows)]
     use super::{load_audio, resolve_path};
@@ -1291,5 +1392,42 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(r"\\?\")
         );
+    }
+
+    #[test]
+    fn convolution_asset_reads_four_channels_and_rejects_three() {
+        let directory = fixture_directory();
+        let quad_path = directory.path().join("quad.wav");
+        write_float32_wav(
+            &quad_path,
+            4,
+            48_000,
+            &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+        );
+        let prepared =
+            prepare_convolution_asset(&reference_for(&quad_path), Path::new("."), 48_000.0)
+                .expect("four-channel convolution asset prepares");
+        let PreparedConvolutionChannels::Quad { ll, lr, rl, rr } = &prepared.channels else {
+            panic!("four-channel asset prepares as quad");
+        };
+        for (actual, expected) in ll.iter().zip([0.1_f32, 0.5]) {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+        for (actual, expected) in lr.iter().zip([0.2_f32, 0.6]) {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+        for (actual, expected) in rl.iter().zip([0.3_f32, 0.7]) {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+        for (actual, expected) in rr.iter().zip([0.4_f32, 0.8]) {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+
+        let three_path = directory.path().join("three.wav");
+        write_float32_wav(&three_path, 3, 48_000, &[0.1, 0.2, 0.3]);
+        assert!(matches!(
+            prepare_convolution_asset(&reference_for(&three_path), Path::new("."), 48_000.0),
+            Err(AssetError::Decode(_))
+        ));
     }
 }

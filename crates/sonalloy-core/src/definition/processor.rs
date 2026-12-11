@@ -109,6 +109,26 @@ pub(crate) fn default_oversampling_2x() -> OversamplingModeDefinition {
     OversamplingModeDefinition::X2
 }
 
+fn default_delay_low_pass_hz() -> f32 {
+    12_000.0
+}
+
+fn default_delay_high_pass_hz() -> f32 {
+    80.0
+}
+
+fn default_vocoder_unvoiced_mix() -> f32 {
+    0.25
+}
+
+fn default_reverb_low_cut_hz() -> f32 {
+    100.0
+}
+
+fn default_reverb_early_reflections_mix() -> f32 {
+    0.25
+}
+
 /// Output mode selected from the state-variable filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -271,6 +291,9 @@ pub struct FlangerProcessorDefinition {
     pub feedback: f32,
     /// Stereo LFO phase width.
     pub width: f32,
+    /// Whether the wet path crosses zero relative delay.
+    #[serde(default)]
+    pub through_zero: bool,
     /// Dry/wet mix.
     pub mix: f32,
 }
@@ -307,8 +330,22 @@ pub struct FrequencyShifterProcessorDefinition {
     pub id: String,
     /// Constant frequency offset in Hz.
     pub shift_hz: f32,
+    /// Stereo shift direction.
+    #[serde(default)]
+    pub stereo_mode: FrequencyShifterStereoMode,
     /// Dry/wet mix.
     pub mix: f32,
+}
+
+/// Stereo shift direction mode for the frequency shifter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FrequencyShifterStereoMode {
+    /// Shift left and right channels in the same direction.
+    #[default]
+    Linked,
+    /// Shift left by `+shift_hz` and right by `-shift_hz`.
+    Opposite,
 }
 
 /// Convolution processor settings.
@@ -339,6 +376,18 @@ pub struct DelayProcessorDefinition {
     pub feedback: f32,
     /// Additional feed-forward taps.
     pub taps: Vec<DelayTapDefinition>,
+    /// Feedback low-pass cutoff in Hz.
+    #[serde(default = "default_delay_low_pass_hz")]
+    pub low_pass_hz: f32,
+    /// Feedback high-pass cutoff in Hz.
+    #[serde(default = "default_delay_high_pass_hz")]
+    pub high_pass_hz: f32,
+    /// Feedback saturation amount.
+    #[serde(default)]
+    pub drive: f32,
+    /// Wow and flutter modulation amount.
+    #[serde(default)]
+    pub modulation: f32,
     /// Dry/wet mix.
     pub mix: f32,
 }
@@ -429,12 +478,26 @@ pub struct TransientShaperProcessorDefinition {
     pub mix: f32,
 }
 
-/// Stereo plate reverb processor settings.
+/// Reverb topology.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReverbTopology {
+    /// Stereo Dattorro plate topology.
+    #[default]
+    Plate,
+    /// Eight-channel Hadamard feedback delay network for rooms and halls.
+    Hall,
+}
+
+/// Stereo reverb processor settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReverbProcessorDefinition {
     /// Stable processor identifier.
     pub id: String,
+    /// Reverberation network topology.
+    #[serde(default)]
+    pub topology: ReverbTopology,
     /// Static pre-delay in seconds.
     pub pre_delay_seconds: f32,
     /// Decay amount.
@@ -443,6 +506,12 @@ pub struct ReverbProcessorDefinition {
     pub damping: f32,
     /// Wet stereo width.
     pub width: f32,
+    /// Wet feedback low-cut in Hz.
+    #[serde(default = "default_reverb_low_cut_hz")]
+    pub low_cut_hz: f32,
+    /// Early-reflection blend amount.
+    #[serde(default = "default_reverb_early_reflections_mix")]
+    pub early_reflections_mix: f32,
     /// Dry/wet mix.
     pub mix: f32,
 }
@@ -485,6 +554,9 @@ pub struct VocoderProcessorDefinition {
     pub modulator_gain_db: f32,
     /// Wet output gain in decibels.
     pub output_gain_db: f32,
+    /// Unvoiced sibilance path amount.
+    #[serde(default = "default_vocoder_unvoiced_mix")]
+    pub unvoiced_mix: f32,
     /// Dry/wet mix.
     pub mix: f32,
 }
@@ -1041,6 +1113,46 @@ fn validate_processor_values(
             );
             validate_range(
                 diagnostics,
+                format!("{path}.low_pass_hz"),
+                value.low_pass_hz,
+                200.0..=20_000.0,
+                "low_pass_hz must be finite and between 200 and 20000 Hz",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.high_pass_hz"),
+                value.high_pass_hz,
+                20.0..=2_000.0,
+                "high_pass_hz must be finite and between 20 and 2000 Hz",
+            );
+            if value.low_pass_hz.is_finite()
+                && value.high_pass_hz.is_finite()
+                && value.low_pass_hz < value.high_pass_hz
+            {
+                diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::ValueOutOfRange,
+                        "low_pass_hz must be greater than high_pass_hz",
+                    )
+                    .with_path(format!("{path}.low_pass_hz")),
+                );
+            }
+            validate_range(
+                diagnostics,
+                format!("{path}.drive"),
+                value.drive,
+                0.0..=1.0,
+                "drive must be finite and between 0 and 1",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.modulation"),
+                value.modulation,
+                0.0..=1.0,
+                "modulation must be finite and between 0 and 1",
+            );
+            validate_range(
+                diagnostics,
                 format!("{path}.mix"),
                 value.mix,
                 0.0..=1.0,
@@ -1103,6 +1215,20 @@ fn validate_processor_values(
                 value.width,
                 0.0..=1.0,
                 "width must be finite and between 0 and 1",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.low_cut_hz"),
+                value.low_cut_hz,
+                20.0..=500.0,
+                "low_cut_hz must be finite and between 20 and 500 Hz",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.early_reflections_mix"),
+                value.early_reflections_mix,
+                0.0..=1.0,
+                "early_reflections_mix must be finite and between 0 and 1",
             );
             validate_range(
                 diagnostics,
@@ -1209,6 +1335,13 @@ fn validate_processor_values(
                 value.output_gain_db,
                 -24.0..=24.0,
                 "output_gain_db must be finite and between -24 and 24 dB",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.unvoiced_mix"),
+                value.unvoiced_mix,
+                0.0..=1.0,
+                "unvoiced_mix must be finite and between 0 and 1",
             );
             validate_range(
                 diagnostics,
@@ -1493,6 +1626,7 @@ mod tests {
             ProcessorDefinition::FrequencyShifter(FrequencyShifterProcessorDefinition {
                 id: "shift".to_owned(),
                 shift_hz: 420.0,
+                stereo_mode: crate::definition::FrequencyShifterStereoMode::Linked,
                 mix: 0.7,
             }),
             ProcessorDefinition::Convolution(ConvolutionProcessorDefinition {
@@ -1519,6 +1653,10 @@ mod tests {
                     },
                     gain_db: -7.0,
                 }],
+                low_pass_hz: 12_000.0,
+                high_pass_hz: 80.0,
+                drive: 0.0,
+                modulation: 0.0,
                 mix: 0.35,
             }),
         ];
@@ -1536,6 +1674,10 @@ mod tests {
             feedback_mode: DelayFeedbackMode::Stereo,
             feedback: 0.25,
             taps: Vec::new(),
+            low_pass_hz: 12_000.0,
+            high_pass_hz: 80.0,
+            drive: 0.0,
+            modulation: 0.0,
             mix: 0.25,
         })
     }
@@ -1576,6 +1718,10 @@ mod tests {
                 feedback_mode: DelayFeedbackMode::Stereo,
                 feedback: 0.3,
                 taps: vec![],
+                low_pass_hz: 12_000.0,
+                high_pass_hz: 80.0,
+                drive: 0.0,
+                modulation: 0.0,
                 mix: 0.2,
             }),
         ];
@@ -1614,6 +1760,9 @@ mod tests {
             decay: 1.0,
             damping: 0.5,
             width: 0.5,
+            topology: crate::definition::ReverbTopology::Plate,
+            low_cut_hz: 100.0,
+            early_reflections_mix: 0.25,
             mix: 0.5,
         })];
 
@@ -1645,6 +1794,7 @@ mod tests {
                 FrequencyShifterProcessorDefinition {
                     id: "invalid_shift".to_owned(),
                     shift_hz: 100.0,
+                    stereo_mode: crate::definition::FrequencyShifterStereoMode::Linked,
                     mix: 0.5,
                 },
             ));

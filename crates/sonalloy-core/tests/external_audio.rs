@@ -203,6 +203,7 @@ fn external_cross_synthesis_processors_are_finite_and_resettable() {
             release_ms: 80.0,
             modulator_gain_db: 0.0,
             output_gain_db: 0.0,
+            unvoiced_mix: 0.25,
             mix: 1.0,
         }),
         ProcessorDefinition::SpectralMorph(sonalloy_core::SpectralMorphProcessorDefinition {
@@ -309,16 +310,19 @@ fn external_consumer_alignment_follows_preceding_fixed_latency() {
     let cases = [
         (
             vec![
-                ProcessorDefinition::FrequencyShifter(
-                    sonalloy_core::FrequencyShifterProcessorDefinition {
-                        id: "shift".to_owned(),
-                        shift_hz: 0.0,
-                        mix: 0.0,
-                    },
-                ),
+                ProcessorDefinition::Flanger(sonalloy_core::FlangerProcessorDefinition {
+                    id: "flange".to_owned(),
+                    delay_ms: 2.0,
+                    rate_hz: 0.1,
+                    depth: 0.0,
+                    feedback: 0.0,
+                    width: 0.0,
+                    through_zero: true,
+                    mix: 0.0,
+                }),
                 compressor(),
             ],
-            127,
+            96,
         ),
         (
             vec![

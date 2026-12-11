@@ -5,47 +5,31 @@ use std::sync::Arc;
 use super::convolution::{PreparedConvolutionIr, prepare_convolution_ir};
 use super::generator::{CompiledFormantBand, CompiledFormantProfile};
 use super::{
-    AssetCacheKey, BASIC_FREQUENCY_LIMIT_RATIO, SPECTRAL_MORPH_LATENCY_FRAMES, asset_diagnostic,
-    db_to_linear, effective_max_cutoff, effective_max_frequency, prepare_cached_asset,
+    AssetCacheKey, SPECTRAL_MORPH_LATENCY_FRAMES, asset_diagnostic, db_to_linear,
+    effective_max_cutoff, prepare_cached_convolution_asset,
 };
-use crate::asset::{AssetError, PreparedAsset};
+use crate::asset::{AssetError, PreparedConvolutionAsset};
 use crate::definition::{
     BitcrusherProcessorDefinition, ChorusProcessorDefinition, CompressorProcessorDefinition,
     ConvolutionProcessorDefinition, DelayFeedbackMode, DelayProcessorDefinition,
     DelayTimeDefinition, DelayTimeUnit, DriveProcessorDefinition, DynamicsDetectorDefinition,
     EnvelopeTransferProcessorDefinition, EqProcessorDefinition, FilterModeDefinition,
     FilterProcessorDefinition, FlangerProcessorDefinition, FormantProcessorDefinition,
-    FrequencyShifterProcessorDefinition, GateProcessorDefinition, LadderFilterProcessorDefinition,
-    LimiterProcessorDefinition, PhaserProcessorDefinition, ProcessorDefinition,
-    ResonatorProcessorDefinition, ReverbProcessorDefinition, SpectralMorphProcessorDefinition,
-    TransientShaperProcessorDefinition, VocoderProcessorDefinition,
+    FrequencyShifterProcessorDefinition, FrequencyShifterStereoMode, GateProcessorDefinition,
+    LadderFilterProcessorDefinition, LimiterProcessorDefinition, PhaserProcessorDefinition,
+    ProcessorDefinition, ResonatorProcessorDefinition, ReverbProcessorDefinition, ReverbTopology,
+    SpectralMorphProcessorDefinition, TransientShaperProcessorDefinition,
+    VocoderProcessorDefinition,
 };
 use crate::diagnostics::{Diagnostic, DiagnosticCode};
 use crate::parameter::{
     ParameterCatalog, ParameterHandle, global_processor_parameter_id, layer_processor_parameter_id,
     voice_processor_parameter_id,
 };
+use crate::runtime::processor::biquad::one_pole_coeff;
 
 const MAX_DELAY_RUNTIME_SECONDS: f32 = 16.0;
-const HILBERT_TAPS: usize = 255;
-const FREQUENCY_SHIFTER_LATENCY_FRAMES: usize = (HILBERT_TAPS - 1) / 2;
-
-#[allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
-fn build_hilbert_coefficients() -> Vec<f32> {
-    let center = (HILBERT_TAPS - 1) / 2;
-    (0..HILBERT_TAPS)
-        .map(|index| {
-            let offset = index as isize - center as isize;
-            let ideal = if offset != 0 && offset % 2 != 0 {
-                2.0 / (std::f32::consts::PI * offset as f32)
-            } else {
-                0.0
-            };
-            let phase = std::f32::consts::TAU * index as f32 / (HILBERT_TAPS - 1) as f32;
-            ideal * (0.42 - 0.5 * phase.cos() + 0.08 * (phase * 2.0).cos())
-        })
-        .collect()
-}
+const FREQUENCY_SHIFTER_LATENCY_FRAMES: usize = 0;
 
 /// Parameter handles used by a filter processor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,12 +184,10 @@ pub struct CompiledFrequencyShifterParameters {
 pub struct CompiledFrequencyShifterProcessor {
     /// Dynamic parameter bindings.
     pub parameters: CompiledFrequencyShifterParameters,
-    /// Prepared Hilbert transformer coefficients.
-    pub coefficients: Arc<[f32]>,
+    /// Stereo shift direction.
+    pub stereo_mode: FrequencyShifterStereoMode,
     /// Fixed group delay.
     pub latency_frames: usize,
-    /// Effective symmetric shift limit.
-    pub effective_abs_shift_hz: f32,
 }
 
 /// Dynamic parameter handles used by a convolution processor.
@@ -316,6 +298,8 @@ pub struct CompiledVocoderProcessor {
     pub attack_coeff: f32,
     /// Analyzer release coefficient.
     pub release_coeff: f32,
+    /// Unvoiced sibilance path amount.
+    pub unvoiced_mix: f32,
     /// Dynamic parameter bindings.
     pub parameters: CompiledVocoderParameters,
     /// External input delay required to match the carrier timeline.
@@ -427,6 +411,12 @@ pub struct CompiledFlangerProcessor {
     pub max_delay_frames: usize,
     /// Process sample rate.
     pub sample_rate: f32,
+    /// Whether the wet path crosses zero relative delay.
+    pub through_zero: bool,
+    /// Dry-path delay in frames when through-zero is enabled.
+    pub dry_delay_frames: usize,
+    /// Fixed latency in frames.
+    pub latency_frames: usize,
     /// Dynamic parameter bindings.
     pub parameters: CompiledModulationDelayParameters,
 }
@@ -540,6 +530,14 @@ pub struct CompiledDelayProcessor {
     pub max_delay_frames: usize,
     /// Wet tap normalization.
     pub wet_normalization: f32,
+    /// Feedback low-pass coefficient.
+    pub low_pass_coeff: f32,
+    /// Feedback high-pass coefficient.
+    pub high_pass_coeff: f32,
+    /// Feedback saturation amount.
+    pub drive: f32,
+    /// Wow and flutter modulation amount.
+    pub modulation: f32,
     /// Feedback handle.
     pub feedback: ParameterHandle,
     /// Mix handle.
@@ -574,11 +572,78 @@ pub struct ReverbOutputTap {
     pub sign: i8,
 }
 
-/// Compiled plate reverb processor.
+/// One early-reflection tap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReverbEarlyTap {
+    /// Delay length in frames.
+    pub delay_frames: usize,
+    /// Signed tap gain.
+    pub gain: f32,
+    /// Whether the tap reads the opposite input channel.
+    pub cross_channel: bool,
+}
+
+/// Feedback network used by the reverb.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum CompiledReverbTopology {
+    /// Stereo Dattorro plate.
+    Plate {
+        /// Left input diffusion delay lengths.
+        input_diffusion_left: [usize; 4],
+        /// Right input diffusion delay lengths.
+        input_diffusion_right: [usize; 4],
+        /// Left tank delay lengths.
+        tank_left_lengths: [usize; 4],
+        /// Right tank delay lengths.
+        tank_right_lengths: [usize; 4],
+        /// Left stereo output taps.
+        left_output_taps: [ReverbOutputTap; 7],
+        /// Right stereo output taps.
+        right_output_taps: [ReverbOutputTap; 7],
+        /// Per-sample modulation phase increments.
+        lfo_increments: [f32; 4],
+        /// Primary tank all-pass excursion in frames.
+        primary_excursion: f32,
+        /// Secondary tank all-pass excursion in frames.
+        secondary_excursion: f32,
+    },
+    /// Eight-channel Hadamard feedback delay network.
+    Hall {
+        /// Left input diffusion delay lengths.
+        input_diffusion_left: [usize; 4],
+        /// Right input diffusion delay lengths.
+        input_diffusion_right: [usize; 4],
+        /// Feedback delay lengths.
+        delay_lengths: [usize; 8],
+        /// Per-sample modulation phase increments.
+        lfo_increments: [f32; 8],
+        /// Modulation excursion in frames.
+        modulation_excursion: f32,
+        /// Reference delay used by the decay gain.
+        reference_delay_frames: f32,
+    },
+}
+
+/// Compiled stereo reverb processor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledReverbProcessor {
+    /// Process sample rate.
+    pub sample_rate: f32,
     /// Static pre-delay in frames.
     pub pre_delay_frames: usize,
+    /// One-pole input bandwidth coefficient.
+    pub input_bandwidth_coeff: f32,
+    /// One-pole wet low-cut coefficient.
+    pub low_cut_coeff: f32,
+    /// Early-reflection blend amount.
+    pub early_reflections_mix: f32,
+    /// Left early-reflection taps.
+    pub er_left_taps: [ReverbEarlyTap; 6],
+    /// Right early-reflection taps.
+    pub er_right_taps: [ReverbEarlyTap; 6],
+    /// Early-reflection normalization gain.
+    pub er_normalization: f32,
     /// Decay handle.
     pub decay: ParameterHandle,
     /// Damping handle.
@@ -587,20 +652,8 @@ pub struct CompiledReverbProcessor {
     pub width: ParameterHandle,
     /// Mix handle.
     pub mix: ParameterHandle,
-    /// Input diffusion delay lengths.
-    pub input_diffusion_lengths: [usize; 4],
-    /// Left tank delay lengths.
-    pub tank_left_lengths: [usize; 4],
-    /// Right tank delay lengths.
-    pub tank_right_lengths: [usize; 4],
-    /// Left stereo output taps.
-    pub left_output_taps: [ReverbOutputTap; 7],
-    /// Right stereo output taps.
-    pub right_output_taps: [ReverbOutputTap; 7],
-    /// Per-sample internal modulation phase increment.
-    pub modulation_increment: f32,
-    /// Sample-rate-scaled maximum modulation excursion in frames.
-    pub modulation_excursion: f32,
+    /// Selected reverberation network.
+    pub topology: CompiledReverbTopology,
 }
 
 /// Processor kind with all control bindings resolved.
@@ -657,6 +710,7 @@ impl CompiledProcessorKind {
     pub fn intrinsic_latency_frames(&self) -> usize {
         match self {
             Self::FrequencyShifter(value) => value.latency_frames,
+            Self::Flanger(value) => value.latency_frames,
             Self::Convolution(value) => value.latency_frames,
             Self::SpectralMorph(_) => SPECTRAL_MORPH_LATENCY_FRAMES,
             Self::Filter(_)
@@ -667,7 +721,6 @@ impl CompiledProcessorKind {
             | Self::Resonator(_)
             | Self::Bitcrusher(_)
             | Self::Chorus(_)
-            | Self::Flanger(_)
             | Self::Phaser(_)
             | Self::Delay(_)
             | Self::Reverb(_)
@@ -706,7 +759,7 @@ pub(super) fn compile_processor_chain(
     catalog: &ParameterCatalog,
     sample_rate: f64,
     definition_base_dir: &Path,
-    asset_cache: &mut HashMap<AssetCacheKey, Result<PreparedAsset, AssetError>>,
+    ir_cache: &mut HashMap<AssetCacheKey, Result<PreparedConvolutionAsset, AssetError>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Box<[CompiledProcessor]> {
     processors
@@ -721,7 +774,7 @@ pub(super) fn compile_processor_chain(
                 catalog,
                 sample_rate,
                 definition_base_dir,
-                asset_cache,
+                ir_cache,
                 diagnostics,
             )
         })
@@ -738,7 +791,7 @@ fn compile_processor(
     catalog: &ParameterCatalog,
     sample_rate: f64,
     definition_base_dir: &Path,
-    asset_cache: &mut HashMap<AssetCacheKey, Result<PreparedAsset, AssetError>>,
+    ir_cache: &mut HashMap<AssetCacheKey, Result<PreparedConvolutionAsset, AssetError>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledProcessor {
     let id = processor.id().to_owned();
@@ -843,7 +896,7 @@ fn compile_processor(
             path,
             catalog,
             definition_base_dir,
-            asset_cache,
+            ir_cache,
             sample_rate,
             diagnostics,
         ),
@@ -1133,17 +1186,27 @@ fn compile_chorus_processor(
     sample_rate: f64,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledProcessorKind {
-    compile_modulation_delay_processor(
-        value.delay_ms,
-        placement,
-        layer_id,
-        &value.id,
-        path,
-        catalog,
-        sample_rate,
-        diagnostics,
-        true,
-    )
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let sample_rate_f32 = sample_rate as f32;
+    let center_frames = value.delay_ms * sample_rate_f32 / 1_000.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let max_delay_frames = (center_frames * (1.15 + 0.45) + 8.0).ceil() as usize;
+    let parameters = modulation_delay_parameters(placement, layer_id, &value.id, catalog);
+    if max_delay_frames == 0 || !center_frames.is_finite() {
+        diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::CompileError,
+                "modulation delay length cannot be represented",
+            )
+            .with_path(format!("{path}.delay_ms")),
+        );
+    }
+    CompiledProcessorKind::Chorus(CompiledChorusProcessor {
+        delay_frames: center_frames,
+        max_delay_frames: max_delay_frames.max(1),
+        sample_rate: sample_rate_f32,
+        parameters,
+    })
 }
 
 fn compile_flanger_processor(
@@ -1155,38 +1218,45 @@ fn compile_flanger_processor(
     sample_rate: f64,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledProcessorKind {
-    compile_modulation_delay_processor(
-        value.delay_ms,
-        placement,
-        layer_id,
-        &value.id,
-        path,
-        catalog,
-        sample_rate,
-        diagnostics,
-        false,
-    )
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let sample_rate_f32 = sample_rate as f32;
+    let center_frames = value.delay_ms * sample_rate_f32 / 1_000.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let max_delay_frames = (center_frames * 1.95 + 12.0).ceil() as usize;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let dry_delay_frames = if value.through_zero {
+        center_frames.round().max(4.0) as usize
+    } else {
+        0
+    };
+    let parameters = modulation_delay_parameters(placement, layer_id, &value.id, catalog);
+    if max_delay_frames == 0 || !center_frames.is_finite() {
+        diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::CompileError,
+                "modulation delay length cannot be represented",
+            )
+            .with_path(format!("{path}.delay_ms")),
+        );
+    }
+    CompiledProcessorKind::Flanger(CompiledFlangerProcessor {
+        delay_frames: center_frames,
+        max_delay_frames: max_delay_frames.max(1),
+        sample_rate: sample_rate_f32,
+        through_zero: value.through_zero,
+        dry_delay_frames,
+        latency_frames: dry_delay_frames,
+        parameters,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compile_modulation_delay_processor(
-    delay_ms: f32,
+fn modulation_delay_parameters(
     placement: ProcessorPlacement,
     layer_id: Option<&str>,
     processor_id: &str,
-    path: &str,
     catalog: &ParameterCatalog,
-    sample_rate: f64,
-    diagnostics: &mut Vec<Diagnostic>,
-    chorus: bool,
-) -> CompiledProcessorKind {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-    let sample_rate_f32 = sample_rate as f32;
-    let center_frames = delay_ms * sample_rate_f32 / 1_000.0;
-    let modulation_factor = if chorus { 0.9 } else { 0.95 };
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let max_delay_frames = (center_frames * (1.0 + modulation_factor) + 4.0).ceil() as usize;
-    let parameters = CompiledModulationDelayParameters {
+) -> CompiledModulationDelayParameters {
+    CompiledModulationDelayParameters {
         rate_hz: processor_parameter_handle(catalog, placement, layer_id, processor_id, "rate_hz"),
         depth: processor_parameter_handle(catalog, placement, layer_id, processor_id, "depth"),
         feedback: processor_parameter_handle(
@@ -1198,30 +1268,6 @@ fn compile_modulation_delay_processor(
         ),
         width: processor_parameter_handle(catalog, placement, layer_id, processor_id, "width"),
         mix: processor_parameter_handle(catalog, placement, layer_id, processor_id, "mix"),
-    };
-    if max_delay_frames == 0 || !center_frames.is_finite() {
-        diagnostics.push(
-            Diagnostic::error(
-                DiagnosticCode::CompileError,
-                "modulation delay length cannot be represented",
-            )
-            .with_path(format!("{path}.delay_ms")),
-        );
-    }
-    if chorus {
-        CompiledProcessorKind::Chorus(CompiledChorusProcessor {
-            delay_frames: center_frames,
-            max_delay_frames: max_delay_frames.max(1),
-            sample_rate: sample_rate_f32,
-            parameters,
-        })
-    } else {
-        CompiledProcessorKind::Flanger(CompiledFlangerProcessor {
-            delay_frames: center_frames,
-            max_delay_frames: max_delay_frames.max(1),
-            sample_rate: sample_rate_f32,
-            parameters,
-        })
     }
 }
 
@@ -1229,18 +1275,11 @@ fn compile_phaser_processor(
     value: &PhaserProcessorDefinition,
     placement: ProcessorPlacement,
     layer_id: Option<&str>,
-    path: &str,
+    _path: &str,
     catalog: &ParameterCatalog,
     sample_rate: f64,
-    diagnostics: &mut Vec<Diagnostic>,
+    _diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledProcessorKind {
-    let upper_frequency = value.center_hz * 2.0_f32.powf(value.sweep_octaves / 2.0);
-    validate_processor_frequency(
-        upper_frequency,
-        sample_rate,
-        &format!("{path}.sweep_octaves"),
-        diagnostics,
-    );
     CompiledProcessorKind::Phaser(CompiledPhaserProcessor {
         stages: value.stages,
         center_hz: value.center_hz,
@@ -1265,7 +1304,7 @@ fn compile_frequency_shifter_processor(
     layer_id: Option<&str>,
     _path: &str,
     catalog: &ParameterCatalog,
-    sample_rate: f64,
+    _sample_rate: f64,
     _diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledProcessorKind {
     CompiledProcessorKind::FrequencyShifter(CompiledFrequencyShifterProcessor {
@@ -1275,9 +1314,8 @@ fn compile_frequency_shifter_processor(
             ),
             mix: processor_parameter_handle(catalog, placement, layer_id, &value.id, "mix"),
         },
-        coefficients: Arc::from(build_hilbert_coefficients()),
+        stereo_mode: value.stereo_mode,
         latency_frames: FREQUENCY_SHIFTER_LATENCY_FRAMES,
-        effective_abs_shift_hz: effective_max_frequency(sample_rate, BASIC_FREQUENCY_LIMIT_RATIO),
     })
 }
 
@@ -1381,6 +1419,8 @@ fn compile_delay_processor(
     sample_rate: f64,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledProcessorKind {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let sample_rate_f32 = sample_rate as f32;
     let feedback = processor_parameter_handle(catalog, placement, layer_id, &value.id, "feedback");
     let mix = processor_parameter_handle(catalog, placement, layer_id, &value.id, "mix");
     let time = compile_delay_time(value.time, path, diagnostics);
@@ -1424,6 +1464,10 @@ fn compile_delay_processor(
         taps,
         max_delay_frames,
         wet_normalization,
+        low_pass_coeff: one_pole_coeff(value.low_pass_hz, sample_rate_f32),
+        high_pass_coeff: one_pole_coeff(value.high_pass_hz, sample_rate_f32),
+        drive: value.drive,
+        modulation: value.modulation,
         feedback,
         mix,
     })
@@ -1457,32 +1501,36 @@ fn compile_convolution_processor(
     path: &str,
     catalog: &ParameterCatalog,
     definition_base_dir: &Path,
-    asset_cache: &mut HashMap<AssetCacheKey, Result<PreparedAsset, AssetError>>,
+    ir_cache: &mut HashMap<AssetCacheKey, Result<PreparedConvolutionAsset, AssetError>>,
     sample_rate: f64,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledProcessorKind {
-    let prepared_ir =
-        match prepare_cached_asset(&value.ir, definition_base_dir, sample_rate, asset_cache) {
-            Ok(asset) => match prepare_convolution_ir(&asset.audio) {
-                Ok(ir) => Arc::new(ir),
-                Err(error) => {
-                    diagnostics.push(
-                        Diagnostic::error(DiagnosticCode::CompileError, error)
-                            .with_path(format!("{path}.ir")),
-                    );
-                    Arc::new(PreparedConvolutionIr::empty(sample_rate))
-                }
-            },
+    let prepared_ir = match prepare_cached_convolution_asset(
+        &value.ir,
+        definition_base_dir,
+        sample_rate,
+        ir_cache,
+    ) {
+        Ok(asset) => match prepare_convolution_ir(&asset) {
+            Ok(ir) => Arc::new(ir),
             Err(error) => {
-                let (code, message) = asset_diagnostic(&error);
                 diagnostics.push(
-                    Diagnostic::error(code, message)
-                        .with_path(format!("{path}.ir.path"))
-                        .with_detail(error.to_string()),
+                    Diagnostic::error(DiagnosticCode::CompileError, error)
+                        .with_path(format!("{path}.ir")),
                 );
                 Arc::new(PreparedConvolutionIr::empty(sample_rate))
             }
-        };
+        },
+        Err(error) => {
+            let (code, message) = asset_diagnostic(&error);
+            diagnostics.push(
+                Diagnostic::error(code, message)
+                    .with_path(format!("{path}.ir.path"))
+                    .with_detail(error.to_string()),
+            );
+            Arc::new(PreparedConvolutionIr::empty(sample_rate))
+        }
+    };
     CompiledProcessorKind::Convolution(CompiledConvolutionProcessor {
         prepared_ir,
         asset_path: value.ir.path.clone(),
@@ -1543,6 +1591,7 @@ fn compile_vocoder_processor(
     CompiledProcessorKind::Vocoder(CompiledVocoderProcessor {
         attack_coeff: time_constant_coefficient(value.attack_ms / 1_000.0, sample_rate),
         release_coeff: time_constant_coefficient(value.release_ms / 1_000.0, sample_rate),
+        unvoiced_mix: value.unvoiced_mix,
         parameters: CompiledVocoderParameters {
             modulator_gain_db: processor_parameter_handle(
                 catalog,
@@ -1639,6 +1688,7 @@ fn duration_to_frames(seconds: f32, sample_rate: f64) -> usize {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn compile_reverb_processor(
     value: &ReverbProcessorDefinition,
     placement: ProcessorPlacement,
@@ -1652,6 +1702,8 @@ fn compile_reverb_processor(
     let damping = processor_parameter_handle(catalog, placement, layer_id, &value.id, "damping");
     let width = processor_parameter_handle(catalog, placement, layer_id, &value.id, "width");
     let mix = processor_parameter_handle(catalog, placement, layer_id, &value.id, "mix");
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let sample_rate_f32 = sample_rate as f32;
     let pre_delay_frames = processor_seconds_to_frames(
         value.pre_delay_seconds,
         sample_rate,
@@ -1659,73 +1711,173 @@ fn compile_reverb_processor(
         diagnostics,
         0,
     );
-    let input_diffusion_lengths = scale_reverb_lengths(
+    let er_left_taps = scale_early_reflection_taps(
+        [
+            (4.3, 0.84, false),
+            (11.7, -0.71, true),
+            (19.1, 0.62, false),
+            (27.9, -0.53, true),
+            (36.7, 0.45, false),
+            (47.3, -0.38, true),
+        ],
+        sample_rate,
+        &format!("{path}.er_left_taps"),
+        diagnostics,
+    );
+    let er_right_taps = scale_early_reflection_taps(
+        [
+            (5.1, 0.84, false),
+            (13.1, -0.71, true),
+            (21.3, 0.62, false),
+            (30.7, -0.53, true),
+            (40.1, 0.45, false),
+            (50.9, -0.38, true),
+        ],
+        sample_rate,
+        &format!("{path}.er_right_taps"),
+        diagnostics,
+    );
+    let er_energy = er_left_taps
+        .iter()
+        .map(|tap| tap.gain * tap.gain)
+        .sum::<f32>();
+    let er_normalization = 1.0 / er_energy.sqrt();
+    let input_diffusion_left = scale_reverb_lengths(
         [142.0, 107.0, 379.0, 277.0],
         sample_rate,
-        &format!("{path}.input_diffusion"),
+        &format!("{path}.input_diffusion_left"),
         diagnostics,
     );
-    let tank_left_lengths = scale_reverb_lengths(
-        [672.0, 4_453.0, 1_800.0, 3_720.0],
+    let input_diffusion_right = scale_reverb_lengths(
+        [149.0, 113.0, 383.0, 281.0],
         sample_rate,
-        &format!("{path}.tank_left"),
+        &format!("{path}.input_diffusion_right"),
         diagnostics,
     );
-    let tank_right_lengths = scale_reverb_lengths(
-        [908.0, 4_217.0, 2_656.0, 3_163.0],
-        sample_rate,
-        &format!("{path}.tank_right"),
-        diagnostics,
-    );
-    let left_output_taps = scale_reverb_taps(
-        [
-            (ReverbTapSource::RightLongDelay, 266.0, 1),
-            (ReverbTapSource::RightLongDelay, 2_974.0, 1),
-            (ReverbTapSource::RightTankAllpass, 1_913.0, -1),
-            (ReverbTapSource::RightOutputDelay, 1_996.0, 1),
-            (ReverbTapSource::LeftLongDelay, 1_990.0, -1),
-            (ReverbTapSource::LeftTankAllpass, 187.0, -1),
-            (ReverbTapSource::LeftOutputDelay, 1_066.0, -1),
-        ],
-        sample_rate,
-        &format!("{path}.left_output_taps"),
-        diagnostics,
-    );
-    let right_output_taps = scale_reverb_taps(
-        [
-            (ReverbTapSource::LeftLongDelay, 353.0, 1),
-            (ReverbTapSource::LeftLongDelay, 3_627.0, 1),
-            (ReverbTapSource::LeftTankAllpass, 1_228.0, -1),
-            (ReverbTapSource::LeftOutputDelay, 2_673.0, 1),
-            (ReverbTapSource::RightLongDelay, 2_111.0, -1),
-            (ReverbTapSource::RightTankAllpass, 335.0, -1),
-            (ReverbTapSource::RightOutputDelay, 121.0, -1),
-        ],
-        sample_rate,
-        &format!("{path}.right_output_taps"),
-        diagnostics,
-    );
-    #[allow(clippy::cast_possible_truncation)]
-    let modulation_increment = (1.0 / sample_rate) as f32;
-    let modulation_excursion = scale_reverb_excursion(
-        16.0,
-        sample_rate,
-        &format!("{path}.modulation_excursion"),
-        diagnostics,
-    );
+    let topology = match value.topology {
+        ReverbTopology::Plate => {
+            let tank_left_lengths = scale_reverb_lengths(
+                [672.0, 4_453.0, 1_800.0, 3_720.0],
+                sample_rate,
+                &format!("{path}.tank_left"),
+                diagnostics,
+            );
+            let tank_right_lengths = scale_reverb_lengths(
+                [908.0, 4_217.0, 2_656.0, 3_163.0],
+                sample_rate,
+                &format!("{path}.tank_right"),
+                diagnostics,
+            );
+            let left_output_taps = scale_reverb_taps(
+                [
+                    (ReverbTapSource::RightLongDelay, 266.0, 1),
+                    (ReverbTapSource::RightLongDelay, 2_974.0, 1),
+                    (ReverbTapSource::RightTankAllpass, 1_913.0, -1),
+                    (ReverbTapSource::RightOutputDelay, 1_996.0, 1),
+                    (ReverbTapSource::LeftLongDelay, 1_990.0, -1),
+                    (ReverbTapSource::LeftTankAllpass, 187.0, -1),
+                    (ReverbTapSource::LeftOutputDelay, 1_066.0, -1),
+                ],
+                sample_rate,
+                &format!("{path}.left_output_taps"),
+                diagnostics,
+            );
+            let right_output_taps = scale_reverb_taps(
+                [
+                    (ReverbTapSource::LeftLongDelay, 353.0, 1),
+                    (ReverbTapSource::LeftLongDelay, 3_627.0, 1),
+                    (ReverbTapSource::LeftTankAllpass, 1_228.0, -1),
+                    (ReverbTapSource::LeftOutputDelay, 2_673.0, 1),
+                    (ReverbTapSource::RightLongDelay, 2_111.0, -1),
+                    (ReverbTapSource::RightTankAllpass, 335.0, -1),
+                    (ReverbTapSource::RightOutputDelay, 121.0, -1),
+                ],
+                sample_rate,
+                &format!("{path}.right_output_taps"),
+                diagnostics,
+            );
+            let primary_excursion = scale_reverb_excursion(
+                16.0,
+                sample_rate,
+                &format!("{path}.primary_excursion"),
+                diagnostics,
+            );
+            let secondary_excursion = scale_reverb_excursion(
+                4.0,
+                sample_rate,
+                &format!("{path}.secondary_excursion"),
+                diagnostics,
+            );
+            CompiledReverbTopology::Plate {
+                input_diffusion_left,
+                input_diffusion_right,
+                tank_left_lengths,
+                tank_right_lengths,
+                left_output_taps,
+                right_output_taps,
+                lfo_increments: [0.67_f32, 0.83, 1.13, 1.37]
+                    .map(|frequency| frequency / sample_rate_f32),
+                primary_excursion,
+                secondary_excursion,
+            }
+        }
+        ReverbTopology::Hall => {
+            let delay_lengths = scale_hall_lengths(sample_rate);
+            CompiledReverbTopology::Hall {
+                input_diffusion_left,
+                input_diffusion_right,
+                delay_lengths,
+                lfo_increments: [0.43_f32, 0.53, 0.61, 0.71, 0.79, 0.89, 0.97, 1.07]
+                    .map(|frequency| frequency / sample_rate_f32),
+                modulation_excursion: 12.0 * sample_rate_f32 / 48_000.0,
+                reference_delay_frames: 2_400.0 * sample_rate_f32 / 48_000.0,
+            }
+        }
+    };
     CompiledProcessorKind::Reverb(CompiledReverbProcessor {
+        sample_rate: sample_rate_f32,
         pre_delay_frames,
+        input_bandwidth_coeff: one_pole_coeff(12_000.0, sample_rate_f32),
+        low_cut_coeff: one_pole_coeff(value.low_cut_hz, sample_rate_f32),
+        early_reflections_mix: value.early_reflections_mix,
+        er_left_taps,
+        er_right_taps,
+        er_normalization,
         decay,
         damping,
         width,
         mix,
-        input_diffusion_lengths,
-        tank_left_lengths,
-        tank_right_lengths,
-        left_output_taps,
-        right_output_taps,
-        modulation_increment,
-        modulation_excursion,
+        topology,
+    })
+}
+
+fn scale_early_reflection_taps<const N: usize>(
+    reference_taps: [(f64, f32, bool); N],
+    sample_rate: f64,
+    path: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> [ReverbEarlyTap; N] {
+    std::array::from_fn(|index| {
+        let (milliseconds, gain, cross_channel) = reference_taps[index];
+        let frames = milliseconds / 1_000.0 * sample_rate;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let delay_frames = if frames.is_finite() && frames >= 1.0 {
+            frames.round() as usize
+        } else {
+            diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::CompileError,
+                    "reverb early-reflection delay is not finite",
+                )
+                .with_path(format!("{path}[{index}]")),
+            );
+            1
+        };
+        ReverbEarlyTap {
+            delay_frames,
+            gain,
+            cross_channel,
+        }
     })
 }
 
@@ -1830,13 +1982,22 @@ fn scale_reverb_excursion(
     }
 }
 
+fn scale_hall_lengths(sample_rate: f64) -> [usize; 8] {
+    [
+        1_499.0, 1_789.0, 2_089.0, 2_411.0, 2_749.0, 3_109.0, 3_491.0, 3_889.0,
+    ]
+    .map(|reference| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            (reference * sample_rate / 48_000.0).round().max(16.0) as usize
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{context, definition};
-    use super::{
-        CompiledProcessorKind, FREQUENCY_SHIFTER_LATENCY_FRAMES, HILBERT_TAPS, ProcessorDefinition,
-        build_hilbert_coefficients,
-    };
+    use super::{CompiledProcessorKind, FREQUENCY_SHIFTER_LATENCY_FRAMES, ProcessorDefinition};
     use crate::definition::{
         AssetReference, ConvolutionProcessorDefinition, DelayFeedbackMode,
         DelayProcessorDefinition, DelayTimeDefinition, DelayTimeUnit,
@@ -1849,22 +2010,6 @@ mod tests {
         CompileContext, DiagnosticSeverity, ProcessEventKind, ProcessSpec, RenderRequest,
         ScheduledEvent, compile_instrument, render_instrument,
     };
-
-    #[test]
-    fn hilbert_coefficients_are_finite_and_anti_symmetric() {
-        let coefficients = build_hilbert_coefficients();
-
-        assert_eq!(coefficients.len(), HILBERT_TAPS);
-        assert!(
-            coefficients
-                .iter()
-                .all(|coefficient| coefficient.is_finite())
-        );
-        assert!(coefficients[HILBERT_TAPS / 2].abs() < 1.0e-7);
-        for index in 0..HILBERT_TAPS / 2 {
-            assert!((coefficients[index] + coefficients[HILBERT_TAPS - 1 - index]).abs() < 1.0e-7);
-        }
-    }
 
     #[test]
     fn processor_chains_compile_in_definition_order() {
@@ -1899,6 +2044,10 @@ mod tests {
                 feedback_mode: crate::definition::DelayFeedbackMode::Stereo,
                 feedback: 0.3,
                 taps: vec![],
+                low_pass_hz: 12_000.0,
+                high_pass_hz: 80.0,
+                drive: 0.0,
+                modulation: 0.0,
                 mix: 0.15,
             },
         ));
@@ -1952,6 +2101,7 @@ mod tests {
             ProcessorDefinition::FrequencyShifter(FrequencyShifterProcessorDefinition {
                 id: "shift".to_owned(),
                 shift_hz: 420.0,
+                stereo_mode: crate::definition::FrequencyShifterStereoMode::Linked,
                 mix: 0.7,
             }),
             ProcessorDefinition::Delay(DelayProcessorDefinition {
@@ -1963,6 +2113,10 @@ mod tests {
                 feedback_mode: DelayFeedbackMode::PingPong,
                 feedback: 0.45,
                 taps: vec![],
+                low_pass_hz: 12_000.0,
+                high_pass_hz: 80.0,
+                drive: 0.0,
+                modulation: 0.0,
                 mix: 0.35,
             }),
         ];
@@ -2039,6 +2193,9 @@ mod tests {
                 decay: 0.5,
                 damping: 0.2,
                 width: 1.0,
+                topology: crate::definition::ReverbTopology::Plate,
+                low_cut_hz: 100.0,
+                early_reflections_mix: 0.25,
                 mix: 0.3,
             }));
         let context = CompileContext {

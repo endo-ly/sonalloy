@@ -244,7 +244,7 @@ VectorはLayerをConstant-powerで混ぜる専用機能です。2-WayのParamete
 
 **Assetの準備**
 
-Sample、Wavetable、Spectral、Granular、Wave SequenceとConvolutionは、Definitionから参照したWAVをCompile時に読み込みます。Assetとして使うWAVはPCM 16-bit / 24-bit / 32-bitまたはFloat 32-bit / 64-bitで、MonoまたはStereoにします。相対PathはDefinitionファイルのDirectoryを基準とし、絶対Pathも使えます。`sha256`は任意で、指定した場合は元ファイルのSHA-256を照合します。同じAssetを複数のZoneやGeneratorが参照する場合、準備済みの音声データを共有します。
+Sample、Wavetable、Spectral、Granular、Wave SequenceとConvolutionは、Definitionから参照したWAVをCompile時に読み込みます。Assetとして使うWAVはPCM 16-bit / 24-bit / 32-bitまたはFloat 32-bit / 64-bitで、MonoまたはStereoにします。ConvolutionのIRだけはTrue Stereo用の4chも使えます。相対PathはDefinitionファイルのDirectoryを基準とし、絶対Pathも使えます。`sha256`は任意で、指定した場合は元ファイルのSHA-256を照合します。同じAssetを複数のZoneやGeneratorが参照する場合、準備済みの音声データを共有します。
 
 有効なLayerまたはProcessorが参照するAssetの欠落・Hash不一致・Decodeや事前解析の失敗はCompile Errorです。`enabled: false`のLayerはAsset準備と発音の対象外です。Sample RateとChannelの変換はGeneratorごとに異なります。
 
@@ -253,7 +253,7 @@ Sample、Wavetable、Spectral、Granular、Wave SequenceとConvolutionは、Defi
 | Sample / Granular / Wave Sequence | 処理Sample RateへResampleする | Mono / Stereoを保つ。GranularはMonoでもStereo出力 |
 | Wavetable | Compile時にResampleしない | `channel_mode`でMonoへ変換する（`mid` / `left` / `right`） |
 | Spectral | 処理Sample Rateへ変換してSTFT解析し、Rate依存のFrameを作る | A/B AssetのChannel数を一致させる |
-| Convolution Processor | 処理Sample Rateへ準備する | Mono / Stereo IRを使う |
+| Convolution Processor | 処理Sample Rateへ準備する | Mono / Stereo / True Stereo 4ch IRを使う |
 
 **ErrorとWarning**
 

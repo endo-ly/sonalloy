@@ -24,18 +24,18 @@ LayerはGeneratorの出力がMonoでもStereoでも同じChainを使い、出力
 | Resonator | `frequency_hz`: 40〜12000 Hz、`decay_seconds`: 0.02〜10秒、`damping` / `mix`: 0〜1 | `frequency_hz`、`decay_seconds`、`damping`、`mix` | 最大Delay容量（Sample Rate依存） |
 | Bitcrusher | `bit_depth`: 2〜16、`sample_rate_ratio`: 0.01〜1、`mix`: 0〜1 | `bit_depth`、`sample_rate_ratio`、`mix` | なし |
 | Chorus | `delay_ms`: 5〜30、`rate_hz`: 0.01〜8、`depth` / `width` / `mix`: 0〜1、`feedback`: 0〜0.85 | `rate_hz`、`depth`、`feedback`、`width`、`mix` | `delay_ms` |
-| Flanger | `delay_ms`: 0.5〜10、`rate_hz`: 0.01〜10、`depth` / `width` / `mix`: 0〜1、`feedback`: -0.95〜0.95 | Chorusと同じ | `delay_ms` |
+| Flanger | `delay_ms`: 0.5〜10、`rate_hz`: 0.01〜10、`depth` / `width` / `mix`: 0〜1、`feedback`: -0.95〜0.95、`through_zero`: bool（省略時`false`） | Chorusと同じ | `delay_ms`、`through_zero` |
 | Phaser | `stages`: 2 / 4 / 6 / 8、`center_hz`: 100〜5000、`sweep_octaves`: 0.25〜6、`rate_hz`: 0.01〜8、`depth` / `width` / `mix`: 0〜1、`feedback`: -0.9〜0.9 | `rate_hz`、`depth`、`feedback`、`width`、`mix` | `stages`、`center_hz`、`sweep_octaves` |
 | Ladder Filter | `cutoff_hz`: 20〜20000 Hz、`resonance` / `drive`: 0〜1 | `cutoff`、`resonance`、`drive` | なし（cutoffの実効上限はSample Rate依存） |
 | Formant | `vowel_position` / `throat` / `mix`: 0〜1、`formant_shift_cents`: 有限値（移動後の周波数・帯域幅が有限かつ正）、`profiles`: 1〜8個の5帯域Profile | `vowel_position`、`formant_shift`、`throat`、`mix` | `profiles` |
-| Frequency Shifter（Globalのみ） | `shift_hz`: -5000〜5000 Hz、`mix`: 0〜1 | `shift_hz`、`mix` | なし |
-| Delay（Globalのみ） | `time.value`: Secondsは0.001〜8秒、Beatsは0.015625〜2 beats、`feedback`: 0〜0.95、`taps`: 最大8個、`mix`: 0〜1 | `feedback`、`mix` | `time`、`feedback_mode`、`taps`。Delay Processorは最大4個、Runtime bufferは16秒まで |
-| Reverb（Globalのみ） | `pre_delay_seconds`: 0〜0.2秒、`decay`: 0〜0.98（大きいほど残響が長い）、`damping` / `width` / `mix`: 0〜1 | `decay`、`damping`、`width`、`mix` | `pre_delay_seconds` |
-| Convolution（Globalのみ） | `ir`: Mono / Stereo WAV、`gain_db`: -24〜24 dB、`mix`: 0〜1 | `gain_db`、`mix` | IR。最大10秒、最大2個 |
+| Frequency Shifter（Globalのみ） | `shift_hz`: -5000〜5000 Hz、`mix`: 0〜1、`stereo_mode`: `linked` / `opposite`（省略時`linked`） | `shift_hz`、`mix` | `stereo_mode` |
+| Delay（Globalのみ） | `time.value`: Secondsは0.001〜8秒、Beatsは0.015625〜2 beats、`feedback`: 0〜0.95、`taps`: 最大8個、`low_pass_hz`: 200〜20000（省略時12000）、`high_pass_hz`: 20〜2000（省略時80）、`drive` / `modulation`: 0〜1（省略時0）、`mix`: 0〜1。`low_pass_hz`は`high_pass_hz`より大きくする | `feedback`、`mix` | `time`、`feedback_mode`、`taps`、`low_pass_hz`、`high_pass_hz`、`drive`、`modulation`。Delay Processorは最大4個、Runtime bufferは16秒まで |
+| Reverb（Globalのみ） | `topology`: `plate` / `hall`（省略時`plate`）、`pre_delay_seconds`: 0〜0.2秒、`decay`: 0〜0.98（大きいほど残響が長い）、`damping` / `width` / `mix`: 0〜1、`low_cut_hz`: 20〜500（省略時100）、`early_reflections_mix`: 0〜1（省略時0.25） | `decay`、`damping`、`width`、`mix` | `topology`、`pre_delay_seconds`、`low_cut_hz`、`early_reflections_mix` |
+| Convolution（Globalのみ） | `ir`: Mono / Stereo / True Stereo 4ch WAV、`gain_db`: -24〜24 dB、`mix`: 0〜1 | `gain_db`、`mix` | IR。最大10秒、最大2個 |
 | Gate（Voice / Global） | `threshold_db`: -80〜0 dB、`hysteresis_db`: 0〜12 dB、`attack_ms`: 0.1〜100 ms、`hold_ms`: 0〜500 ms、`release_ms`: 5〜2000 ms、`range_db`: -96〜0 dB（0 dBではGate閉時もUnity）、`detector`: `self_signal` / `external_audio`（`external_audio`はGlobalのみ） | `threshold_db`、`range_db` | `detector`、`hysteresis_db`、各Time Field。Globalの`external_audio`は入力整列後に検出 |
 | Transient Shaper（Voice / Global） | `attack` / `sustain`: -1〜1、`mix`: 0〜1 | `attack`、`sustain`、`mix` | Fast / Slow EnvelopeのTime Constant |
 | Compressor（Voice / Global） | `threshold_db`: -60〜0 dB、`ratio`: 1〜20、`attack_ms`: 0.1〜200、`release_ms`: 5〜2000、`knee_db`: 0〜24、`makeup_gain_db`: -12〜24 dB、`mix`: 0〜1、`detector`: `self_signal` / `external_audio`（`external_audio`はGlobalのみ） | `threshold_db`、`ratio`、`makeup_gain_db`、`mix` | `detector`、`attack_ms`、`release_ms`、`knee_db`。Globalの`external_audio`は入力整列後に検出 |
-| Vocoder（Globalのみ） | `attack_ms`: 0.1〜100 ms、`release_ms`: 5〜1000 ms、`modulator_gain_db` / `output_gain_db`: -24〜24 dB、`mix`: 0〜1 | `modulator_gain_db`、`output_gain_db`、`mix` | 24帯域、0 frames |
+| Vocoder（Globalのみ） | `attack_ms`: 0.1〜100 ms、`release_ms`: 5〜1000 ms、`modulator_gain_db` / `output_gain_db`: -24〜24 dB、`unvoiced_mix`: 0〜1（省略時0.25）、`mix`: 0〜1 | `modulator_gain_db`、`output_gain_db`、`mix` | 24帯域、`unvoiced_mix`、0 frames |
 | Envelope Transfer（Globalのみ） | `attack_ms`: 0.1〜200 ms、`release_ms`: 1〜2000 ms、`input_gain_db`: -24〜24 dB、`floor_db`: -96〜0 dB、`mix`: 0〜1 | `input_gain_db`、`floor_db`、`mix` | 0 frames |
 | Spectral Morph（Globalのみ） | `morph`: 0〜1、`output_gain_db`: -24〜24 dB | `morph`、`output_gain_db` | FFT 1024 / Hop 256 |
 | Limiter | `ceiling_db`: -12〜0 dBFS、`release_ms`: 5〜1000、`input_gain_db`: -24〜24 dB | `ceiling_db`、`input_gain_db` | `release_ms` |
@@ -101,9 +101,15 @@ GateとCompressorは検出信号を選ぶ`detector`が必須Fieldです。`self_
 
 **Formant** — Profileは`id`と周波数昇順の5 Bandを持ち、Band FieldはGeneratorのFormantと共通です（`frequency_hz`: 100〜12000 Hz、`bandwidth_hz`: 20〜5000 Hz、`gain_db`: -60〜12 dB）。
 
-**Delay** — `time`は`{"value": ..., "unit": "seconds" | "beats"}`で、`beats`は1 beatを4分音符1つとして現在のProcess Tempoから秒へ変換します。`feedback_mode`は`stereo`または`ping_pong`。Tapは`{"time": <timeと同じ形式>, "gain_db": ...}`を最大8個まで持ち、Wet出力だけへ加算されます。
+**Delay** — `time`は`{"value": ..., "unit": "seconds" | "beats"}`で、`beats`は1 beatを4分音符1つとして現在のProcess Tempoから秒へ変換します。`feedback_mode`は`stereo`または`ping_pong`。Tapは`{"time": <timeと同じ形式>, "gain_db": ...}`を最大8個まで持ち、Wet出力だけへ加算されます。`low_pass_hz` / `high_pass_hz` / `drive`はFeedback経路のToneと飽和、`modulation`はWow / Flutterの深さを決めます。
 
-**Convolution** — `ir`はAsset参照（`{"path": ..., "sha256": ...}`）です。共通のPath・Hash・WAV準備規則は[Definition仕様](definition.md#コンパイル時の変換)を参照してください。
+**Reverb** — `plate`は密度の高いPlate残響、`hall`は8本のDelayをHadamard行列で結合したHall / Room残響です。`low_cut_hz`は残響Feedback内のLow-Cut、`early_reflections_mix`は初期反射のBlend量です。
+
+**Flanger** — `through_zero: true`ではWet DelayがDryの固定遅延を通過し、ゼロ付近の相対遅延によるFlangingを得ます。この場合はDryの固定遅延分がLatencyとして報告されます。
+
+**Frequency Shifter** — `stereo_mode: opposite`ではLeftを`+shift_hz`、Rightを`-shift_hz`へShiftします。
+
+**Convolution** — `ir`はAsset参照（`{"path": ..., "sha256": ...}`）です。1chは両Channelへ同じResponse、2chはLeft / Right、4chはTrue Stereoとして`ch0 = LL`、`ch1 = LR`、`ch2 = RL`、`ch3 = RR`の順に読みます。共通のPath・Hash・WAV準備規則は[Definition仕様](definition.md#コンパイル時の変換)を参照してください。
 
 Gate / Compressorの`detector`と外部Audio入力の宣言条件は[Definition仕様](definition.md#external-audio)を参照してください。
 
@@ -115,8 +121,9 @@ Processorは次の固定Latencyを持ちます。
 
 | Processor | 固定Latency |
 |---|---:|
-| Frequency Shifter | 127 frames |
-| Convolution | 256 frames |
+| Frequency Shifter | 0 frames |
+| Convolution | 0 frames |
+| Flanger | `through_zero: true`のとき`delay_ms`から決まるDry遅延。`false`のとき0 frames |
 | Spectral Morph | 1024 frames |
 
 合計は`instrument inspect`の`reported_latency_frames`へ反映されます。Offline Renderでの補償は[CLI詳細仕様](cli.md#latency補償)を参照してください。
