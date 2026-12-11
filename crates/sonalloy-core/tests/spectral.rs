@@ -1,3 +1,6 @@
+mod common;
+
+use common::{output_stage, output_stage_pole};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -87,32 +90,6 @@ fn tone_samples(frame_count: usize, frequency_hz: f32) -> Vec<i16> {
             #[allow(clippy::cast_possible_truncation)]
             {
                 (f32::sin(std::f32::consts::TAU * frequency_hz * time) * 24_000.0) as i16
-            }
-        })
-        .collect()
-}
-
-const OUTPUT_STAGE_CUTOFF_HZ: f64 = 7.0;
-
-fn output_stage_pole(sample_rate: f64) -> f64 {
-    (-std::f64::consts::TAU * OUTPUT_STAGE_CUTOFF_HZ / sample_rate).exp()
-}
-
-fn output_stage(samples: &[f32], sample_rate: f64) -> Vec<f32> {
-    let pole = output_stage_pole(sample_rate);
-    let gain = f64::midpoint(1.0, pole);
-    let mut previous_input = 0.0;
-    let mut previous_output = 0.0;
-    samples
-        .iter()
-        .map(|sample| {
-            let input = f64::from(*sample);
-            let output = gain * (input - previous_input) + pole * previous_output;
-            previous_input = input;
-            previous_output = output;
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                output as f32
             }
         })
         .collect()
@@ -768,7 +745,7 @@ fn spectral_one_shot_drains_ola_and_finishes_after_source_end() {
         1024,
     );
     let latency = 768;
-    let duration_frames = samples.len() + latency * 2 + 2_048;
+    let duration_frames = samples.len() + 28_000;
     let audio = render_instrument(
         compile(&definition, directory.path(), 257),
         RenderRequest {
@@ -787,13 +764,13 @@ fn spectral_one_shot_drains_ola_and_finishes_after_source_end() {
         }],
     )
     .expect("Spectral render succeeds");
-    let tail_start = latency + samples.len() + 1_024;
+    let tail_start = latency + samples.len() + 20_000;
     let tail_peak = audio.channels[0][tail_start..]
         .iter()
         .copied()
         .map(f32::abs)
         .fold(0.0_f32, f32::max);
-    assert!(tail_peak < 5.0e-3, "OLA tail did not finish: {tail_peak}");
+    assert!(tail_peak < 1.0e-8, "OLA tail did not finish: {tail_peak}");
 }
 
 #[test]

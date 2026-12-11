@@ -1,3 +1,6 @@
+mod common;
+
+use common::output_stage;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -356,12 +359,22 @@ fn wave_sequence_one_shot_keeps_silence_until_step_end() {
     );
     one_shot.region.end_seconds = Some(0.002);
     let definition = base_definition(vec![one_shot], WaveSequenceDirection::Forward, false, 0.0);
-    let audio = render(&definition, directory.path(), 257, 600);
+    let audio = render(&definition, directory.path(), 257, 24_000);
     assert!(audio.channels[0][50].abs() > 0.01);
+    let early = rms(&audio.channels[0][200..280]);
+    let late = rms(&audio.channels[0][400..480]);
+    let reference = output_stage(&[1.0_f32; 480], 48_000.0);
+    let expected_decay = f64::from(reference[400] / reference[200]);
+    assert!((f64::from(late / early) - expected_decay).abs() < 0.01);
     assert!(
         audio.channels[0][200..480]
             .iter()
             .all(|sample| sample.abs() < 1.0e-3)
+    );
+    assert!(
+        audio.channels[0][20_000..]
+            .iter()
+            .all(|sample| sample.abs() < 1.0e-8)
     );
 }
 

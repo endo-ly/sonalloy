@@ -1,4 +1,4 @@
-/// A fixed-rate scalar smoother used for pitch glide and choke fades.
+/// A fixed-rate scalar smoother used for pitch glide and linear parameter ramps.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Smoother {
     start: f32,
@@ -153,9 +153,8 @@ impl ExponentialSmoother {
     }
 }
 
-/// Exponential smoothing is rendered as a chain of fixed-length linear
-/// segments so that any block partition produces identical sample values.
-const PARAMETER_SEGMENT_FRAMES: usize = 4;
+/// Frames over which a nonlinear control is rendered as one linear segment.
+pub(crate) const CONTROL_SEGMENT_FRAMES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ParameterSmootherMode {
@@ -176,8 +175,67 @@ impl LinearSegment {
             return self.start;
         }
         #[allow(clippy::cast_precision_loss)]
-        let position = self.consumed as f32 / PARAMETER_SEGMENT_FRAMES as f32;
+        let position = self.consumed as f32 / CONTROL_SEGMENT_FRAMES as f32;
         self.start + (self.end - self.start) * position
+    }
+}
+
+/// Renders a nonlinear control as a chain of fixed-length linear segments.
+///
+/// Segments are created only after the previous one is fully consumed, so a
+/// block boundary that cuts a segment does not create a new knot.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct SpanSegmenter {
+    segment: Option<LinearSegment>,
+}
+
+impl SpanSegmenter {
+    pub(crate) fn reset(&mut self) {
+        self.segment = None;
+    }
+
+    pub(crate) fn current(&self) -> Option<f32> {
+        self.segment.map(|segment| segment.current())
+    }
+
+    pub(crate) fn span(
+        &mut self,
+        frames: usize,
+        mut next_segment: impl FnMut() -> (f32, f32),
+    ) -> (f32, f32) {
+        debug_assert!(frames > 0);
+        let start = if let Some(segment) = self.segment {
+            segment.current()
+        } else {
+            let (start, end) = next_segment();
+            self.segment = Some(LinearSegment {
+                start,
+                end,
+                consumed: 0,
+            });
+            start
+        };
+        let mut value = start;
+        let mut remaining = frames;
+        while remaining > 0 {
+            if self.segment.is_none() {
+                let (start, end) = next_segment();
+                self.segment = Some(LinearSegment {
+                    start,
+                    end,
+                    consumed: 0,
+                });
+            }
+            let segment = self.segment.as_mut().expect("segment is initialized");
+            let consume = (CONTROL_SEGMENT_FRAMES - segment.consumed).min(remaining);
+            segment.consumed += consume;
+            remaining -= consume;
+            value = segment.current();
+            if segment.consumed == CONTROL_SEGMENT_FRAMES {
+                self.segment = None;
+            }
+        }
+        (start, value)
     }
 }
 
@@ -185,49 +243,46 @@ impl LinearSegment {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ParameterSmoother {
     mode: ParameterSmootherMode,
-    segment: Option<LinearSegment>,
+    segment: SpanSegmenter,
 }
 
 impl ParameterSmoother {
     pub(crate) fn new(value: f32) -> Self {
         Self {
             mode: ParameterSmootherMode::Exponential(ExponentialSmoother::new(value)),
-            segment: None,
+            segment: SpanSegmenter::default(),
         }
     }
 
     pub(crate) fn reset(&mut self, value: f32) {
         self.mode = ParameterSmootherMode::Exponential(ExponentialSmoother::new(value));
-        self.segment = None;
+        self.segment.reset();
     }
 
     pub(crate) fn current(&self) -> f32 {
-        match self.segment {
-            Some(segment) => segment.current(),
-            None => match self.mode {
-                ParameterSmootherMode::Exponential(state) => state.current(),
-                ParameterSmootherMode::LinearRamp(state) => state.current(),
-            },
-        }
+        self.segment.current().unwrap_or(match self.mode {
+            ParameterSmootherMode::Exponential(state) => state.current(),
+            ParameterSmootherMode::LinearRamp(state) => state.current(),
+        })
     }
 
     pub(crate) fn set_target_tau(&mut self, target: f32, tau_seconds: f64, sample_rate: f64) {
         let mut state = ExponentialSmoother::new(self.current());
         state.set_target_tau(target, tau_seconds, sample_rate);
         self.mode = ParameterSmootherMode::Exponential(state);
-        self.segment = None;
+        self.segment.reset();
     }
 
     pub(crate) fn start_ramp_from_current(&mut self, to_normalized: f32, duration_frames: usize) {
         if duration_frames == 0 {
             self.mode = ParameterSmootherMode::Exponential(ExponentialSmoother::new(to_normalized));
-            self.segment = None;
+            self.segment.reset();
             return;
         }
         let mut state = Smoother::new(self.current());
         state.set_target(to_normalized, duration_frames);
         self.mode = ParameterSmootherMode::LinearRamp(state);
-        self.segment = None;
+        self.segment.reset();
     }
 
     pub(crate) fn frames_until_target(&self) -> Option<usize> {
@@ -245,38 +300,17 @@ impl ParameterSmoother {
     }
 
     pub(crate) fn span(&mut self, frames: usize) -> (f32, f32) {
-        let start = self.current();
-        if matches!(self.mode, ParameterSmootherMode::LinearRamp(_)) {
-            let (_, end) = match &mut self.mode {
-                ParameterSmootherMode::LinearRamp(state) => state.span(frames),
-                ParameterSmootherMode::Exponential(_) => unreachable!(),
-            };
-            return (start, end);
+        if frames == 0 {
+            let current = self.current();
+            return (current, current);
         }
-        let mut remaining = frames;
-        while remaining > 0 {
-            if self.segment.is_none() {
-                let (segment_start, segment_end) = match &mut self.mode {
-                    ParameterSmootherMode::Exponential(state) => {
-                        state.span(PARAMETER_SEGMENT_FRAMES)
-                    }
-                    ParameterSmootherMode::LinearRamp(_) => unreachable!(),
-                };
-                self.segment = Some(LinearSegment {
-                    start: segment_start,
-                    end: segment_end,
-                    consumed: 0,
-                });
-            }
-            let segment = self.segment.as_mut().expect("segment is initialized");
-            let consume = (PARAMETER_SEGMENT_FRAMES - segment.consumed).min(remaining);
-            segment.consumed += consume;
-            remaining -= consume;
-            if segment.consumed == PARAMETER_SEGMENT_FRAMES {
-                self.segment = None;
+        let Self { mode, segment } = self;
+        match mode {
+            ParameterSmootherMode::LinearRamp(state) => state.span(frames),
+            ParameterSmootherMode::Exponential(state) => {
+                segment.span(frames, || state.span(CONTROL_SEGMENT_FRAMES))
             }
         }
-        (start, self.current())
     }
 }
 

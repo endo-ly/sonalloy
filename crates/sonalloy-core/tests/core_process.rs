@@ -1906,7 +1906,7 @@ fn sample_pitch_tracking_note_off_and_zone_gain_follow_the_selected_zone() {
     sample.note_off_behavior = sonalloy_core::SampleNoteOffBehavior::Ignore;
     let held = render(&one_shot, 60, None, 4096);
     let short_gate = render(&one_shot, 60, Some(64), 4096);
-    let release = render(&tracked, 60, Some(64), 4096);
+    let release = render(&tracked, 60, Some(64), 20_000);
     assert_eq!(held.channels, short_gate.channels);
     assert!(
         short_gate.channels[0][1_024..2_000]
@@ -1914,9 +1914,9 @@ fn sample_pitch_tracking_note_off_and_zone_gain_follow_the_selected_zone() {
             .any(|value| value.abs() > 1.0e-5)
     );
     assert!(
-        release.channels[0][1_024..]
+        release.channels[0][16_384..]
             .iter()
-            .all(|value| value.abs() < 1.0e-3)
+            .all(|value| value.abs() < 1.0e-8)
     );
 
     let mut stretched_one_shot = fixed_stretched;
@@ -2349,8 +2349,8 @@ fn round_robin_selection_is_captured_before_voice_stealing() {
         1,
         127,
         Some("hits"),
-        0.0,
-        0.08,
+        0.44,
+        0.45,
     );
     first_zone.gain_db = -60.0;
     let mut definition = sample_only_definition(vec![
@@ -2466,7 +2466,7 @@ fn round_robin_selection_is_captured_before_voice_stealing() {
         .iter()
         .zip(&direct.channels[0][drain_frames..drain_frames + 128])
     {
-        assert_relative_eq!(*stolen_sample, *direct_sample, epsilon = 1.0e-5);
+        assert_relative_eq!(*stolen_sample, *direct_sample, epsilon = 1.0e-6);
     }
     assert!(
         stolen.channels[0][96 + drain_frames..96 + drain_frames + 128]

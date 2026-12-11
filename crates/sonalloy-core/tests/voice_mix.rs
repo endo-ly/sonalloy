@@ -297,8 +297,8 @@ fn lfo_free_run_is_continuous_across_notes_and_block_sizes() {
         }],
     });
     let events = [note_on(0, 1, 60, 100), note_on(2_400, 2, 67, 100)];
-    let reference = render(&definition, 32, 5_000, &events);
-    for block_size in [64, 256] {
+    let reference = render(&definition, 16, 5_000, &events);
+    for block_size in [1, 7, 17, 32, 64, 256] {
         let candidate = render(&definition, block_size, 5_000, &events);
         for (expected, actual) in reference.channels[0].iter().zip(&candidate.channels[0]) {
             assert_relative_eq!(*expected, *actual, epsilon = 1.0e-6);
@@ -348,8 +348,8 @@ fn analog_drift_is_deterministic_and_block_size_independent() {
     let first = render(&definition, 64, 24_000, &events);
     let second = render(&definition, 64, 24_000, &events);
     assert_eq!(first.channels, second.channels);
-    let reference = render(&definition, 32, 24_000, &events);
-    for block_size in [64, 256] {
+    let reference = render(&definition, 16, 24_000, &events);
+    for block_size in [1, 7, 17, 32, 64, 256] {
         let candidate = render(&definition, block_size, 24_000, &events);
         for (expected, actual) in reference.channels[0].iter().zip(&candidate.channels[0]) {
             assert_relative_eq!(*expected, *actual, epsilon = 1.0e-6);

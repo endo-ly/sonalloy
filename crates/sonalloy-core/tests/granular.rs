@@ -352,6 +352,13 @@ fn granular_voice_stealing_restarts_grain_state() {
         choke_groups: Vec::new(),
         headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
     };
+    definition.layers[0].trigger.velocity_min = 2;
+    let mut quiet = definition.layers[0].clone();
+    quiet.id = "quiet".to_owned();
+    quiet.gain_db = -60.0;
+    quiet.trigger.velocity_min = 1;
+    quiet.trigger.velocity_max = 1;
+    definition.layers.push(quiet);
     let compiled = compile(&definition, base_dir, 257);
     let mut stolen = compiled.instantiate();
     let mut direct = compiled.instantiate();
@@ -365,7 +372,7 @@ fn granular_voice_stealing_restarts_grain_state() {
         kind: ProcessEventKind::NoteOn {
             note_id: 1,
             note_number: 60,
-            velocity: 100,
+            velocity: 1,
         },
     }];
     let _ = process_runtime(&mut stolen, 64, 0, &first_note);
@@ -383,6 +390,6 @@ fn granular_voice_stealing_restarts_grain_state() {
     assert!(stolen_audio[0].iter().any(|sample| sample.abs() > 1.0e-4));
     for (stolen_sample, direct_sample) in stolen_audio[0][240..].iter().zip(&direct_audio[0][240..])
     {
-        assert_relative_eq!(*stolen_sample, *direct_sample, epsilon = 1.0e-3);
+        assert_relative_eq!(*stolen_sample, *direct_sample, epsilon = 1.0e-6);
     }
 }

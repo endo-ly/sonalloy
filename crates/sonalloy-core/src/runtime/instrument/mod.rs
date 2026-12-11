@@ -18,7 +18,9 @@ use super::modulation::{
     ParameterSpanValue, SharedParameterSpan, ValueSpan, evaluate_parameter_span, route_domain_delta,
 };
 use super::processor::{ProcessorTargetSpan, StereoProcessorChain};
-use super::smoothing::{ExponentialSmoother, ParameterSmoother};
+use super::smoothing::{
+    CONTROL_SEGMENT_FRAMES, ExponentialSmoother, ParameterSmoother, SpanSegmenter,
+};
 use super::source::{ceil_boundary_frames, lfo_value, rate_per_second};
 use super::voice::{PreparedLayerSelection, VoiceRuntime, VoiceState};
 mod event;
@@ -36,6 +38,8 @@ pub(crate) const QUANTUM_FRAMES: usize = 32;
 pub(crate) const SUB_QUANTUM_FRAMES: usize = 4;
 const HIGH_RATE_LFO_THRESHOLD_HZ: f64 = 20.0;
 const FAST_MOD_ENV_THRESHOLD_SECONDS: f64 = 0.010;
+/// Analog drift is evaluated per frame so its frequency curve does not depend on block splits.
+const ANALOG_DRIFT_QUANTUM_FRAMES: usize = 1;
 pub(crate) const STEAL_FADE_OUT_SECONDS: f64 = 0.005;
 const MAX_MONOPHONIC_HELD_NOTES: usize = 128;
 
@@ -89,6 +93,7 @@ pub(crate) struct RuntimeGeneration {
     aftertouch: ExponentialSmoother,
     free_run_lfo_phases: Vec<f64>,
     free_run_lfo_spans: Vec<Option<ValueSpan>>,
+    free_run_lfo_segments: Vec<SpanSegmenter>,
     sustain_down: bool,
     held_notes: Vec<HeldNote>,
     global_processors: Option<StereoProcessorChain>,
@@ -154,6 +159,7 @@ impl RuntimeGeneration {
             aftertouch: ExponentialSmoother::new(0.0),
             free_run_lfo_phases: Vec::new(),
             free_run_lfo_spans: Vec::new(),
+            free_run_lfo_segments: Vec::new(),
             sustain_down: false,
             held_notes: Vec::new(),
             global_processors: None,
@@ -300,7 +306,6 @@ impl RuntimeGeneration {
         Ok(observations)
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_range(
         voices: &mut [VoiceRuntime],
@@ -454,6 +459,7 @@ impl RuntimeGeneration {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn active_quantum_frames(
         &self,
         tempo_bpm: f64,
@@ -470,6 +476,33 @@ impl RuntimeGeneration {
             || self.aftertouch.is_active()
         {
             return SUB_QUANTUM_FRAMES;
+        }
+        let has_active_voice = self
+            .voices
+            .iter()
+            .chain(&self.drain_voices)
+            .any(|voice| voice.state() != VoiceState::Idle);
+        if has_active_voice {
+            let has_free_run_lfo =
+                self.compiled
+                    .sources
+                    .iter()
+                    .enumerate()
+                    .any(|(index, source)| {
+                        used(index)
+                            && matches!(&source.source, CompiledVoiceSource::Lfo(lfo)
+                            if lfo.phase_mode == LfoPhaseMode::FreeRun)
+                    });
+            if has_free_run_lfo {
+                return SUB_QUANTUM_FRAMES;
+            }
+            if self
+                .compiled
+                .analog_drift
+                .is_some_and(|drift| drift.pitch_cents > 0.0 || drift.filter_cents > 0.0)
+            {
+                return ANALOG_DRIFT_QUANTUM_FRAMES;
+            }
         }
         let has_high_rate_lfo = self
             .compiled
@@ -683,6 +716,7 @@ impl RuntimeGeneration {
     }
 
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn advance_shared(
         &mut self,
         frames: usize,
@@ -736,30 +770,41 @@ impl RuntimeGeneration {
                 };
             }
         }
+        let (phases, spans, segments) = (
+            &mut self.free_run_lfo_phases,
+            &mut self.free_run_lfo_spans,
+            &mut self.free_run_lfo_segments,
+        );
         for (index, source) in self.compiled.sources.iter().enumerate() {
             let CompiledVoiceSource::Lfo(lfo) = &source.source else {
-                self.free_run_lfo_spans[index] = None;
+                spans[index] = None;
+                segments[index].reset();
                 continue;
             };
             if lfo.phase_mode != LfoPhaseMode::FreeRun {
-                self.free_run_lfo_spans[index] = None;
+                spans[index] = None;
+                segments[index].reset();
                 continue;
             }
-            let phase = self.free_run_lfo_phases[index];
             let increment = rate_per_second(lfo.rate, lfo.rate_unit, context.tempo_bpm)
-                * frames as f64
+                * CONTROL_SEGMENT_FRAMES as f64
                 / sample_rate;
             if !increment.is_finite() {
                 return Err(ProcessError::InvalidMusicalTime);
             }
-            let next_phase = (phase + increment).fract();
-            #[allow(clippy::cast_possible_truncation)]
-            let span = ValueSpan::linear(
-                lfo_value(lfo.waveform, phase as f32),
-                lfo_value(lfo.waveform, next_phase as f32),
-            );
-            self.free_run_lfo_phases[index] = next_phase;
-            self.free_run_lfo_spans[index] = Some(span);
+            let waveform = lfo.waveform;
+            let phase = &mut phases[index];
+            let (start, end) = segments[index].span(frames, || {
+                let start = *phase;
+                let next = (start + increment).fract();
+                *phase = next;
+                #[allow(clippy::cast_possible_truncation)]
+                (
+                    lfo_value(waveform, start as f32),
+                    lfo_value(waveform, next as f32),
+                )
+            });
+            spans[index] = Some(ValueSpan::linear(start, end));
         }
         for (source, span) in self
             .compiled
@@ -1097,6 +1142,7 @@ impl RuntimeGeneration {
         self.aftertouch.reset(0.0);
         self.free_run_lfo_phases.clear();
         self.free_run_lfo_spans.clear();
+        self.free_run_lfo_segments.clear();
         self.sustain_down = false;
         self.held_notes.clear();
         if self.held_notes.capacity() < MAX_MONOPHONIC_HELD_NOTES {
@@ -1224,6 +1270,7 @@ impl RuntimeGeneration {
             })
             .collect();
         self.free_run_lfo_spans = vec![None; self.compiled.sources.len()];
+        self.free_run_lfo_segments = vec![SpanSegmenter::default(); self.compiled.sources.len()];
         let global_processors = StereoProcessorChain::new(&self.compiled.global_processors, spec)?;
         self.voices = voices;
         self.drain_voices = drain_voices;
@@ -1423,6 +1470,9 @@ impl InstrumentProcessor for RuntimeGeneration {
             };
         }
         self.free_run_lfo_spans.fill(None);
+        for segments in &mut self.free_run_lfo_segments {
+            segments.reset();
+        }
         self.sustain_down = false;
         self.held_notes.clear();
         self.scratch.layer_mono.fill(0.0);
