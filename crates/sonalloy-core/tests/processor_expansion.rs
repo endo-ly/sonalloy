@@ -298,6 +298,7 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             depth: 0.8,
             feedback: 0.55,
             width: 0.5,
+            through_zero: false,
             mix: 0.2,
         }),
         ProcessorDefinition::Phaser(PhaserProcessorDefinition {
@@ -585,6 +586,7 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
             depth: 0.8,
             feedback: 0.55,
             width: 0.5,
+            through_zero: false,
             mix: 0.2,
         }),
         ProcessorDefinition::Phaser(PhaserProcessorDefinition {

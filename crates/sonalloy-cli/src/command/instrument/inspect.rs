@@ -707,10 +707,26 @@ fn inspect_processor(
         ),
         sonalloy_core::compiler::CompiledProcessorKind::Flanger(value) => (
             "flanger",
-            vec![InspectStaticField {
-                id: "delay_frames",
-                value: value.delay_frames,
-            }],
+            vec![
+                InspectStaticField {
+                    id: "delay_frames",
+                    value: value.delay_frames,
+                },
+                InspectStaticField {
+                    id: "through_zero",
+                    value: if value.through_zero { 1.0 } else { 0.0 },
+                },
+                InspectStaticField {
+                    id: "dry_delay_frames",
+                    #[allow(clippy::cast_precision_loss)]
+                    value: value.dry_delay_frames as f32,
+                },
+                InspectStaticField {
+                    id: "latency_frames",
+                    #[allow(clippy::cast_precision_loss)]
+                    value: value.latency_frames as f32,
+                },
+            ],
             vec![
                 value.parameters.rate_hz,
                 value.parameters.depth,
@@ -745,11 +761,23 @@ fn inspect_processor(
         ),
         sonalloy_core::compiler::CompiledProcessorKind::FrequencyShifter(value) => (
             "frequency_shifter",
-            vec![InspectStaticField {
-                id: "latency_frames",
-                #[allow(clippy::cast_precision_loss)]
-                value: value.latency_frames as f32,
-            }],
+            vec![
+                InspectStaticField {
+                    id: "latency_frames",
+                    #[allow(clippy::cast_precision_loss)]
+                    value: value.latency_frames as f32,
+                },
+                InspectStaticField {
+                    id: "stereo_mode_opposite",
+                    value: if value.stereo_mode
+                        == sonalloy_core::FrequencyShifterStereoMode::Opposite
+                    {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                },
+            ],
             vec![value.parameters.shift_hz, value.parameters.mix],
         ),
         sonalloy_core::compiler::CompiledProcessorKind::Delay(value) => (
@@ -782,18 +810,54 @@ fn inspect_processor(
                     #[allow(clippy::cast_precision_loss)]
                     value: value.taps.len() as f32,
                 },
+                InspectStaticField {
+                    id: "low_pass_coeff",
+                    value: value.low_pass_coeff,
+                },
+                InspectStaticField {
+                    id: "high_pass_coeff",
+                    value: value.high_pass_coeff,
+                },
+                InspectStaticField {
+                    id: "drive",
+                    value: value.drive,
+                },
+                InspectStaticField {
+                    id: "modulation",
+                    value: value.modulation,
+                },
             ],
             vec![value.feedback, value.mix],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Reverb(value) => (
-            "reverb",
-            vec![InspectStaticField {
-                id: "pre_delay_frames",
-                #[allow(clippy::cast_precision_loss)]
-                value: value.pre_delay_frames as f32,
-            }],
-            vec![value.decay, value.damping, value.width, value.mix],
-        ),
+        sonalloy_core::compiler::CompiledProcessorKind::Reverb(value) => {
+            let hall = matches!(
+                value.topology,
+                sonalloy_core::CompiledReverbTopology::Hall { .. }
+            );
+            (
+                "reverb",
+                vec![
+                    InspectStaticField {
+                        id: "pre_delay_frames",
+                        #[allow(clippy::cast_precision_loss)]
+                        value: value.pre_delay_frames as f32,
+                    },
+                    InspectStaticField {
+                        id: "low_cut_coeff",
+                        value: value.low_cut_coeff,
+                    },
+                    InspectStaticField {
+                        id: "early_reflections_mix",
+                        value: value.early_reflections_mix,
+                    },
+                    InspectStaticField {
+                        id: "hall_topology",
+                        value: if hall { 1.0 } else { 0.0 },
+                    },
+                ],
+                vec![value.decay, value.damping, value.width, value.mix],
+            )
+        }
         sonalloy_core::compiler::CompiledProcessorKind::Convolution(value) => (
             "convolution",
             vec![
@@ -846,6 +910,10 @@ fn inspect_processor(
                 InspectStaticField {
                     id: "bands",
                     value: sonalloy_core::compiler::VOCODER_BANDS as f32,
+                },
+                InspectStaticField {
+                    id: "unvoiced_mix",
+                    value: value.unvoiced_mix,
                 },
                 InspectStaticField {
                     id: "external_input_alignment_frames",

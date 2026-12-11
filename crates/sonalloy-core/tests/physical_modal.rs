@@ -627,6 +627,9 @@ fn physical_modal_generators_survive_the_existing_processor_chain() {
             decay: 0.42,
             damping: 0.32,
             width: 0.95,
+            topology: sonalloy_core::definition::ReverbTopology::Plate,
+            low_cut_hz: 100.0,
+            early_reflections_mix: 0.25,
             mix: 0.2,
         }),
         ProcessorDefinition::Limiter(LimiterProcessorDefinition {

@@ -563,6 +563,10 @@ mod tests {
                 feedback_mode: crate::definition::DelayFeedbackMode::Stereo,
                 feedback: 0.5,
                 taps: vec![],
+                low_pass_hz: 12_000.0,
+                high_pass_hz: 80.0,
+                drive: 0.0,
+                modulation: 0.0,
                 mix: 0.5,
             }),
             ProcessorDefinition::Reverb(crate::definition::ReverbProcessorDefinition {
@@ -571,6 +575,9 @@ mod tests {
                 decay: 0.5,
                 damping: 0.2,
                 width: 1.0,
+                topology: crate::definition::ReverbTopology::Plate,
+                low_cut_hz: 100.0,
+                early_reflections_mix: 0.25,
                 mix: 0.3,
             }),
         ];

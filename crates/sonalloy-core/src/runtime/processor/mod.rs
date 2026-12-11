@@ -1,4 +1,4 @@
-mod biquad;
+pub(crate) mod biquad;
 mod bitcrusher;
 mod chorus;
 mod compressor;
@@ -44,7 +44,7 @@ pub(crate) use ladder::LadderFilterRuntime;
 pub(crate) use limiter::LimiterRuntime;
 pub(crate) use phaser::PhaserRuntime;
 pub(crate) use resonator::ResonatorRuntime;
-pub(crate) use reverb::PlateReverbRuntime;
+pub(crate) use reverb::ReverbRuntime;
 pub(crate) use spectral_morph::SpectralMorphRuntime;
 pub(crate) use transient_shaper::TransientShaperRuntime;
 pub(crate) use vocoder::VocoderRuntime;
@@ -734,7 +734,7 @@ enum StereoProcessorRuntime {
     Phaser(PhaserRuntime),
     FrequencyShifter(Box<FrequencyShifterRuntime>),
     Delay(StereoDelayRuntime),
-    Reverb(Box<PlateReverbRuntime>),
+    Reverb(Box<ReverbRuntime>),
     Convolution(Box<ConvolutionRuntime>),
     Gate(GateRuntime),
     Vocoder(Box<VocoderRuntime>),
@@ -794,7 +794,7 @@ impl StereoProcessorChain {
                     ));
                 }
                 CompiledProcessorKind::Chorus(value) => {
-                    runtime.push(StereoProcessorRuntime::Chorus(ChorusRuntime::new(value)));
+                    runtime.push(StereoProcessorRuntime::Chorus(ChorusRuntime::new(value)?));
                 }
                 CompiledProcessorKind::Flanger(value) => {
                     runtime.push(StereoProcessorRuntime::Flanger(FlangerRuntime::new(value)));
@@ -806,12 +806,7 @@ impl StereoProcessorChain {
                     #[allow(clippy::cast_possible_truncation)]
                     let sample_rate = spec.sample_rate as f32;
                     runtime.push(StereoProcessorRuntime::FrequencyShifter(Box::new(
-                        FrequencyShifterRuntime::new(
-                            value.coefficients.clone(),
-                            value.latency_frames,
-                            sample_rate,
-                            value.effective_abs_shift_hz,
-                        )?,
+                        FrequencyShifterRuntime::new(value.stereo_mode, sample_rate)?,
                     )));
                 }
                 CompiledProcessorKind::Delay(value) => {
@@ -823,7 +818,7 @@ impl StereoProcessorChain {
                     )));
                 }
                 CompiledProcessorKind::Reverb(value) => runtime.push(
-                    StereoProcessorRuntime::Reverb(Box::new(PlateReverbRuntime::new(value))),
+                    StereoProcessorRuntime::Reverb(Box::new(ReverbRuntime::new(value))),
                 ),
                 CompiledProcessorKind::Convolution(value) => {
                     #[allow(clippy::cast_possible_truncation)]
