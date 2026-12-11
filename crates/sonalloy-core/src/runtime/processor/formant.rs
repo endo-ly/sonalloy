@@ -270,9 +270,9 @@ mod tests {
     use crate::definition::FormantTopologyDefinition;
     use crate::runtime::modulation::ValueSpan;
 
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
+    use super::super::test_support::{
+        assert_block_size_and_reset_determinism, sine, span, subspan,
+    };
 
     fn profile(id: &str, base: f32, gain_db: f32) -> CompiledFormantProfile {
         CompiledFormantProfile {
@@ -298,26 +298,13 @@ mod tests {
         [profile("a", 400.0, 0.0), profile("i", 300.0, -2.0)]
     }
 
-    fn sine(frequency_hz: f64, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64 / 48_000.0;
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    0.5 * phase.sin() as f32
-                }
-            })
-            .collect()
-    }
-
     #[test]
     fn vowel_sweep_has_no_periodic_steps() {
         let profiles = profiles();
         let mut runtime =
             FormantProcessorRuntime::new(&profiles, 48_000.0, FormantTopologyDefinition::Parallel)
                 .expect("formant prepares");
-        let mut buffer = sine(220.0, 24_000);
+        let mut buffer = sine(220.0, 24_000, 48_000.0, 0.5);
         runtime
             .process_mono(
                 ValueSpan::linear(0.0, 1.0),
@@ -337,7 +324,7 @@ mod tests {
     #[test]
     fn cascade_and_parallel_produce_distinct_responses() {
         let profiles = profiles();
-        let input = sine(220.0, 4_096);
+        let input = sine(220.0, 4_096, 48_000.0, 0.5);
         let mut parallel = input.clone();
         let mut cascade = input;
         FormantProcessorRuntime::new(&profiles, 48_000.0, FormantTopologyDefinition::Parallel)
@@ -366,60 +353,31 @@ mod tests {
         let position = ValueSpan::linear(0.0, 1.0);
         let shift = ValueSpan::linear(-1_200.0, 1_200.0);
         let throat = ValueSpan::linear(0.0, 1.0);
-        let frames = input.len();
-
-        let mut whole = input.clone();
-        let mut whole_runtime =
-            FormantProcessorRuntime::new(&profiles, 48_000.0, FormantTopologyDefinition::Cascade)
-                .expect("formant prepares");
-        whole_runtime
-            .process_mono(position, shift, throat, span(1.0), &mut whole)
-            .expect("whole block renders");
-
-        for block_size in [1_usize, 16, 32, 128] {
-            let mut split = input.clone();
-            let mut split_runtime = FormantProcessorRuntime::new(
-                &profiles,
-                48_000.0,
-                FormantTopologyDefinition::Cascade,
-            )
-            .expect("formant prepares");
-            let mut offset = 0;
-            while offset < frames {
-                let end = (offset + block_size).min(frames);
-                split_runtime
+        assert_block_size_and_reset_determinism(
+            &input,
+            &[1, 16, 32, 128],
+            1.0e-5,
+            |_| {
+                FormantProcessorRuntime::new(
+                    &profiles,
+                    48_000.0,
+                    FormantTopologyDefinition::Cascade,
+                )
+                .expect("formant prepares")
+            },
+            |runtime, buffer, offset, frames| {
+                let end = offset + buffer.len();
+                runtime
                     .process_mono(
                         subspan(position, offset, end, frames),
                         subspan(shift, offset, end, frames),
                         subspan(throat, offset, end, frames),
                         span(1.0),
-                        &mut split[offset..end],
+                        buffer,
                     )
-                    .expect("split block renders");
-                offset = end;
-            }
-            let difference = whole
-                .iter()
-                .zip(&split)
-                .map(|(left, right)| (left - right).abs())
-                .fold(0.0_f32, f32::max);
-            assert!(difference < 1.0e-5, "block {block_size}: {difference}");
-        }
-
-        whole_runtime.reset();
-        let mut repeated = input;
-        whole_runtime
-            .process_mono(position, shift, throat, span(1.0), &mut repeated)
-            .expect("reset block renders");
-        assert!(
-            whole
-                .iter()
-                .zip(&repeated)
-                .all(|(left, right)| left.to_bits() == right.to_bits())
+                    .expect("formant renders");
+            },
+            FormantProcessorRuntime::reset,
         );
-    }
-
-    fn subspan(span: ValueSpan, offset: usize, end: usize, frames: usize) -> ValueSpan {
-        ValueSpan::linear(span.value_at(offset, frames), span.value_at(end, frames))
     }
 }

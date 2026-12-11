@@ -285,12 +285,9 @@ mod tests {
     use crate::compiler::{CompiledDelayProcessor, CompiledDelayTap, CompiledDelayTime};
     use crate::definition::DelayFeedbackMode;
     use crate::parameter::ParameterHandle;
-    use crate::runtime::modulation::ValueSpan;
     use crate::runtime::processor::biquad::one_pole_coeff;
 
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
+    use super::super::test_support::span;
 
     fn compiled(mode: DelayFeedbackMode, time: CompiledDelayTime) -> CompiledDelayProcessor {
         CompiledDelayProcessor {

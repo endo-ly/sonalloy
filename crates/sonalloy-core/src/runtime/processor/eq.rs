@@ -327,9 +327,9 @@ mod tests {
     use crate::parameter::ParameterHandle;
     use crate::runtime::modulation::ValueSpan;
 
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
+    use super::super::test_support::{
+        assert_block_size_and_reset_determinism, rms, sine, span, subspan,
+    };
 
     fn compiled(
         high_pass_hz: Option<f32>,
@@ -370,25 +370,6 @@ mod tests {
         .expect("EQ prepares")
     }
 
-    fn sine(frequency_hz: f64, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64 / 48_000.0;
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    0.1 * phase.sin() as f32
-                }
-            })
-            .collect()
-    }
-
-    fn rms(samples: &[f32]) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let count = samples.len() as f32;
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
-    }
-
     fn attenuation_db(
         high_pass_hz: Option<f32>,
         high_pass_slope: EqSlopeDefinition,
@@ -396,7 +377,7 @@ mod tests {
         low_pass_slope: EqSlopeDefinition,
         frequency_hz: f64,
     ) -> f32 {
-        let input = sine(frequency_hz, 48_000);
+        let input = sine(frequency_hz, 48_000, 48_000.0, 0.1);
         let mut runtime = runtime(high_pass_hz, high_pass_slope, low_pass_hz, low_pass_slope);
         let mut buffer = input.clone();
         runtime
@@ -462,7 +443,7 @@ mod tests {
 
     #[test]
     fn shelf_q_changes_the_shelf_shape() {
-        let input = sine(200.0, 16_384);
+        let input = sine(200.0, 16_384, 48_000.0, 0.1);
         let mut low = input.clone();
         let mut high = input;
         let mut low_runtime = runtime(None, EqSlopeDefinition::Db12, None, EqSlopeDefinition::Db12);
@@ -507,64 +488,32 @@ mod tests {
         let high_gain = ValueSpan::linear(0.0, 12.0);
         let low_q = ValueSpan::linear(0.5, 4.0);
         let high_q = ValueSpan::linear(4.0, 0.5);
-        let frames = input.len();
-
-        let mut whole = input.clone();
-        let mut whole_runtime = runtime(
-            Some(200.0),
-            EqSlopeDefinition::Db24,
-            Some(12_000.0),
-            EqSlopeDefinition::Db24,
-        );
-        whole_runtime
-            .process_mono(low_gain, mid_gain, high_gain, low_q, high_q, &mut whole)
-            .expect("whole block renders");
-
-        for block_size in [1_usize, 16, 32, 128] {
-            let mut split = input.clone();
-            let mut split_runtime = runtime(
-                Some(200.0),
-                EqSlopeDefinition::Db24,
-                Some(12_000.0),
-                EqSlopeDefinition::Db24,
-            );
-            let mut offset = 0;
-            while offset < frames {
-                let end = (offset + block_size).min(frames);
-                split_runtime
+        assert_block_size_and_reset_determinism(
+            &input,
+            &[1, 16, 32, 128],
+            1.0e-5,
+            |_| {
+                runtime(
+                    Some(200.0),
+                    EqSlopeDefinition::Db24,
+                    Some(12_000.0),
+                    EqSlopeDefinition::Db24,
+                )
+            },
+            |runtime, buffer, offset, frames| {
+                let end = offset + buffer.len();
+                runtime
                     .process_mono(
                         subspan(low_gain, offset, end, frames),
                         subspan(mid_gain, offset, end, frames),
                         subspan(high_gain, offset, end, frames),
                         subspan(low_q, offset, end, frames),
                         subspan(high_q, offset, end, frames),
-                        &mut split[offset..end],
+                        buffer,
                     )
-                    .expect("split block renders");
-                offset = end;
-            }
-            let difference = whole
-                .iter()
-                .zip(&split)
-                .map(|(left, right)| (left - right).abs())
-                .fold(0.0_f32, f32::max);
-            assert!(difference < 1.0e-5, "block {block_size}: {difference}");
-        }
-
-        whole_runtime.reset();
-        let mut repeated = input;
-        whole_runtime
-            .process_mono(low_gain, mid_gain, high_gain, low_q, high_q, &mut repeated)
-            .expect("reset block renders");
-        assert!(
-            whole
-                .iter()
-                .zip(&repeated)
-                .all(|(left, right)| left.to_bits() == right.to_bits())
+                    .expect("EQ renders");
+            },
+            EqRuntime::reset,
         );
-    }
-
-    fn subspan(span: ValueSpan, offset: usize, end: usize, frames: usize) -> ValueSpan {
-        ValueSpan::linear(span.value_at(offset, frames), span.value_at(end, frames))
     }
 }

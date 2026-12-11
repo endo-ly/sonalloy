@@ -9,5 +9,5 @@ pub(crate) use adaa::{
     Adaa1State, Adaa2State, HardClipShaper, SinWavefolder, TanhShaper, TubeShaper,
 };
 pub(crate) use dc_blocker::DcBlocker;
-pub(crate) use oversampler::{MonoOversampler, OVERSAMPLER_CHUNK_FRAMES, OversamplingFactor};
+pub(crate) use oversampler::{MonoOversampler, OversamplingFactor};
 pub(crate) use svf::{SvfCoefficients, SvfFilter, SvfMode};

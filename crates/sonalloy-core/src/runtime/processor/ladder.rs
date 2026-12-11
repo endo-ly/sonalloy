@@ -1,7 +1,7 @@
 use crate::compiler::CompiledLadderFilterProcessor;
 use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
 
-use super::super::dsp::{MonoOversampler, OVERSAMPLER_CHUNK_FRAMES, OversamplingFactor};
+use super::super::dsp::{MonoOversampler, OversamplingFactor};
 use super::ValueSpan;
 
 /// Nonlinear four-pole ladder filter with trapezoidal integration.
@@ -37,8 +37,10 @@ impl LadderChannel {
 impl LadderFilterRuntime {
     pub(crate) fn new(compiled: &CompiledLadderFilterProcessor, spec: ProcessSpec) -> Self {
         let oversampling = OversamplingFactor::from(compiled.oversampling);
+        #[allow(clippy::cast_precision_loss)]
+        let multiplier = oversampling.multiplier() as f64;
         Self {
-            os_sample_rate: spec.sample_rate * oversampling.multiplier_f64(),
+            os_sample_rate: spec.sample_rate * multiplier,
             passband_compensation: compiled.passband_compensation,
             left: LadderChannel::new(oversampling),
             right: LadderChannel::new(oversampling),
@@ -127,39 +129,29 @@ fn process_channel(
         return Ok(());
     }
     let LadderChannel { s, y, oversampler } = channel;
-    let multiplier = oversampler.factor().multiplier_f32();
-    let mut offset = 0;
-    while offset < frames {
-        let length = (frames - offset).min(OVERSAMPLER_CHUNK_FRAMES);
-        let mut input = [0.0_f32; OVERSAMPLER_CHUNK_FRAMES];
-        input[..length].copy_from_slice(&buffer[offset..offset + length]);
-        oversampler.process_block(
-            &input[..length],
-            &mut buffer[offset..offset + length],
-            |samples, _| {
-                for (index, sample) in samples.iter_mut().enumerate() {
-                    #[allow(clippy::cast_precision_loss)]
-                    let position = (index as f32) / multiplier;
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let frame = offset + position.floor() as usize;
-                    let fraction = position.fract();
-                    let next = (frame + 1).min(frames);
-                    let cutoff = interpolate(cutoff, frame, next, frames, fraction);
-                    let resonance = interpolate(resonance, frame, next, frames, fraction);
-                    let drive = interpolate(drive, frame, next, frames, fraction);
-                    let coefficients = coefficients(
-                        os_sample_rate,
-                        cutoff,
-                        resonance,
-                        drive,
-                        passband_compensation,
-                    );
-                    *sample = process_sample(*sample, coefficients, s, y);
-                }
-            },
-        );
-        offset += length;
-    }
+    #[allow(clippy::cast_precision_loss)]
+    let multiplier = oversampler.factor().multiplier() as f32;
+    oversampler.process_in_place(buffer, |samples, offset| {
+        for (index, sample) in samples.iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let position = (index as f32) / multiplier;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let frame = offset + position.floor() as usize;
+            let fraction = position.fract();
+            let next = (frame + 1).min(frames);
+            let cutoff = interpolate(cutoff, frame, next, frames, fraction);
+            let resonance = interpolate(resonance, frame, next, frames, fraction);
+            let drive = interpolate(drive, frame, next, frames, fraction);
+            let coefficients = coefficients(
+                os_sample_rate,
+                cutoff,
+                resonance,
+                drive,
+                passband_compensation,
+            );
+            *sample = process_sample(*sample, coefficients, s, y);
+        }
+    });
     if buffer.iter().all(|sample| sample.is_finite()) {
         Ok(())
     } else {
@@ -283,9 +275,9 @@ mod tests {
     use crate::process::ProcessSpec;
     use crate::runtime::modulation::ValueSpan;
 
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
+    use super::super::test_support::{
+        assert_block_size_and_reset_determinism, rms, sine, span, subspan,
+    };
 
     fn compiled(oversampling: OversamplingModeDefinition) -> CompiledLadderFilterProcessor {
         CompiledLadderFilterProcessor {
@@ -314,29 +306,6 @@ mod tests {
             &compiled,
             ProcessSpec::new(48_000.0, block_size, 0, 2).expect("valid process spec"),
         )
-    }
-
-    fn sine(frequency_hz: f64, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64 / 48_000.0;
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    0.01 * phase.sin() as f32
-                }
-            })
-            .collect()
-    }
-
-    fn rms(samples: &[f32]) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let count = samples.len() as f32;
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
-    }
-
-    fn subspan(span: ValueSpan, offset: usize, end: usize, frames: usize) -> ValueSpan {
-        ValueSpan::linear(span.value_at(offset, frames), span.value_at(end, frames))
     }
 
     fn zero_crossing_frequency(samples: &[f32]) -> f64 {
@@ -381,7 +350,7 @@ mod tests {
 
     #[test]
     fn passband_compensation_holds_the_low_frequency_gain() {
-        let input = sine(100.0, 48_000);
+        let input = sine(100.0, 48_000, 48_000.0, 0.01);
         let measure = |resonance: f32| {
             let mut runtime = compensated_runtime(4_096);
             let mut buffer = input.clone();
@@ -408,48 +377,23 @@ mod tests {
         let cutoff = ValueSpan::linear(200.0, 8_000.0);
         let resonance = ValueSpan::linear(0.1, 0.9);
         let drive = ValueSpan::linear(0.0, 1.0);
-        let frames = input.len();
-
-        let mut whole = input.clone();
-        let mut whole_runtime = runtime(OversamplingModeDefinition::X4, 256);
-        whole_runtime
-            .process_mono(cutoff, resonance, drive, &mut whole)
-            .expect("whole block renders");
-
-        for block_size in [1_usize, 16, 32, 128] {
-            let mut split = input.clone();
-            let mut split_runtime = runtime(OversamplingModeDefinition::X4, block_size);
-            let mut offset = 0;
-            while offset < frames {
-                let end = (offset + block_size).min(frames);
-                split_runtime
+        assert_block_size_and_reset_determinism(
+            &input,
+            &[1, 16, 32, 128],
+            1.0e-5,
+            |block_size| runtime(OversamplingModeDefinition::X4, block_size),
+            |runtime, buffer, offset, frames| {
+                let end = offset + buffer.len();
+                runtime
                     .process_mono(
                         subspan(cutoff, offset, end, frames),
                         subspan(resonance, offset, end, frames),
                         subspan(drive, offset, end, frames),
-                        &mut split[offset..end],
+                        buffer,
                     )
-                    .expect("split block renders");
-                offset = end;
-            }
-            let difference = whole
-                .iter()
-                .zip(&split)
-                .map(|(left, right)| (left - right).abs())
-                .fold(0.0_f32, f32::max);
-            assert!(difference < 1.0e-5, "block {block_size}: {difference}");
-        }
-
-        whole_runtime.reset();
-        let mut repeated = input;
-        whole_runtime
-            .process_mono(cutoff, resonance, drive, &mut repeated)
-            .expect("reset block renders");
-        assert!(
-            whole
-                .iter()
-                .zip(&repeated)
-                .all(|(left, right)| left.to_bits() == right.to_bits())
+                    .expect("ladder filter renders");
+            },
+            LadderFilterRuntime::reset,
         );
     }
 }

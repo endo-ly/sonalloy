@@ -234,11 +234,11 @@ mod tests {
     use crate::parameter::ParameterHandle;
     use crate::runtime::modulation::ValueSpan;
 
-    const SAMPLE_RATE: f64 = 48_000.0;
+    use super::super::test_support::{
+        assert_block_size_and_reset_determinism, rms, sine, span, subspan,
+    };
 
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
+    const SAMPLE_RATE: f64 = 48_000.0;
 
     fn compiled(dither: bool, post_filter_hz: Option<f32>) -> CompiledBitcrusherProcessor {
         CompiledBitcrusherProcessor {
@@ -256,25 +256,6 @@ mod tests {
         BitcrusherRuntime::new(&compiled(dither, post_filter_hz), SAMPLE_RATE)
     }
 
-    fn sine(frequency_hz: f64, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64 / SAMPLE_RATE;
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    0.5 * phase.sin() as f32
-                }
-            })
-            .collect()
-    }
-
-    fn rms(samples: &[f32]) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let count = samples.len() as f32;
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
-    }
-
     #[test]
     fn one_bit_depth_behaves_as_a_two_level_comparator() {
         let mut runtime = runtime(false, None);
@@ -290,7 +271,7 @@ mod tests {
 
     #[test]
     fn tpdf_dither_is_reproducible_and_resettable() {
-        let input = sine(1_000.0, 512);
+        let input = sine(1_000.0, 512, SAMPLE_RATE, 0.5);
         let mut first_runtime = runtime(true, None);
         let mut first = input.clone();
         first_runtime
@@ -323,7 +304,7 @@ mod tests {
 
     #[test]
     fn reconstruction_filter_attenuates_images() {
-        let input = sine(10_000.0, 48_000);
+        let input = sine(10_000.0, 48_000, SAMPLE_RATE, 0.5);
         let mut filtered = input.clone();
         runtime(false, Some(500.0))
             .process_mono(span(16.0), span(1.0), span(1.0), &mut filtered)
@@ -345,52 +326,23 @@ mod tests {
         let bit_depth = ValueSpan::linear(16.0, 3.0);
         let ratio = ValueSpan::linear(1.0, 0.3);
         let mix = ValueSpan::linear(0.2, 1.0);
-        let frames = input.len();
-
-        let mut whole = input.clone();
-        let mut whole_runtime = runtime(true, Some(8_000.0));
-        whole_runtime
-            .process_mono(bit_depth, ratio, mix, &mut whole)
-            .expect("whole block renders");
-
-        for block_size in [1_usize, 16, 32, 128] {
-            let mut split = input.clone();
-            let mut split_runtime = runtime(true, Some(8_000.0));
-            let mut offset = 0;
-            while offset < frames {
-                let end = (offset + block_size).min(frames);
-                split_runtime
+        assert_block_size_and_reset_determinism(
+            &input,
+            &[1, 16, 32, 128],
+            1.0e-5,
+            |_| runtime(true, Some(8_000.0)),
+            |runtime, buffer, offset, frames| {
+                let end = offset + buffer.len();
+                runtime
                     .process_mono(
                         subspan(bit_depth, offset, end, frames),
                         subspan(ratio, offset, end, frames),
                         subspan(mix, offset, end, frames),
-                        &mut split[offset..end],
+                        buffer,
                     )
-                    .expect("split block renders");
-                offset = end;
-            }
-            let difference = whole
-                .iter()
-                .zip(&split)
-                .map(|(left, right)| (left - right).abs())
-                .fold(0.0_f32, f32::max);
-            assert!(difference < 1.0e-5, "block {block_size}: {difference}");
-        }
-
-        whole_runtime.reset();
-        let mut repeated = input;
-        whole_runtime
-            .process_mono(bit_depth, ratio, mix, &mut repeated)
-            .expect("reset block renders");
-        assert!(
-            whole
-                .iter()
-                .zip(&repeated)
-                .all(|(left, right)| left.to_bits() == right.to_bits())
+                    .expect("bitcrusher renders");
+            },
+            BitcrusherRuntime::reset,
         );
-    }
-
-    fn subspan(span: ValueSpan, offset: usize, end: usize, frames: usize) -> ValueSpan {
-        ValueSpan::linear(span.value_at(offset, frames), span.value_at(end, frames))
     }
 }

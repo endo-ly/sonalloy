@@ -135,10 +135,11 @@ fn non_finite() -> ProcessError {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::span;
+
     use super::GateRuntime;
     use crate::compiler::{CompiledDynamicsDetector, CompiledGateProcessor};
     use crate::runtime::external_audio::ExternalAudioBlock;
-    use crate::runtime::modulation::ValueSpan;
 
     fn compiled(
         detector_attack_coeff: f32,
@@ -162,10 +163,6 @@ mod tests {
                 range_db: crate::parameter::ParameterHandle::new(1),
             },
         }
-    }
-
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
     }
 
     #[test]

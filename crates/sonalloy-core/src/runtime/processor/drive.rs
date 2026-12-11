@@ -3,8 +3,8 @@ use crate::definition::DriveTopologyDefinition;
 use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
 
 use super::super::dsp::{
-    Adaa1State, Adaa2State, DcBlocker, HardClipShaper, MonoOversampler, OVERSAMPLER_CHUNK_FRAMES,
-    OversamplingFactor, SinWavefolder, SvfCoefficients, SvfFilter, SvfMode, TanhShaper, TubeShaper,
+    Adaa1State, Adaa2State, DcBlocker, HardClipShaper, MonoOversampler, OversamplingFactor,
+    SinWavefolder, SvfCoefficients, SvfFilter, SvfMode, TanhShaper, TubeShaper,
 };
 use super::ValueSpan;
 
@@ -197,7 +197,7 @@ fn process_channel(
         }
         *sample = channel.pre.process_with_coeffs(*sample, pre_coefficients);
     }
-    apply_nonlinear(channel, topology, amount, buffer, frames)?;
+    apply_nonlinear(channel, topology, amount, buffer)?;
     for (index, sample) in buffer.iter_mut().enumerate() {
         let wet = channel
             .post
@@ -221,34 +221,23 @@ fn apply_nonlinear(
     topology: DriveTopologyDefinition,
     amount: ValueSpan,
     buffer: &mut [f32],
-    frames: usize,
 ) -> Result<(), ProcessError> {
-    let mut offset = 0;
-    while offset < frames {
-        let length = (frames - offset).min(OVERSAMPLER_CHUNK_FRAMES);
-        let mut input = [0.0_f32; OVERSAMPLER_CHUNK_FRAMES];
-        input[..length].copy_from_slice(&buffer[offset..offset + length]);
-        let DriveChannel {
-            adaa1,
-            adaa2,
-            oversampler,
-            ..
-        } = channel;
-        let multiplier = oversampler.factor().multiplier();
-        oversampler.process_block(
-            &input[..length],
-            &mut buffer[offset..offset + length],
-            |samples, _| {
-                for (index, sample) in samples.iter_mut().enumerate() {
-                    let frame = offset + index / multiplier;
-                    let amount = amount.value_at(frame, frames);
-                    *sample = shaped_sample(topology, amount, *sample, adaa1, adaa2);
-                }
-            },
-        );
-        offset += length;
-    }
-    if buffer[..frames].iter().all(|sample| sample.is_finite()) {
+    let frames = buffer.len();
+    let DriveChannel {
+        adaa1,
+        adaa2,
+        oversampler,
+        ..
+    } = channel;
+    let multiplier = oversampler.factor().multiplier();
+    oversampler.process_in_place(buffer, |samples, offset| {
+        for (index, sample) in samples.iter_mut().enumerate() {
+            let frame = offset + index / multiplier;
+            let amount = amount.value_at(frame, frames);
+            *sample = shaped_sample(topology, amount, *sample, adaa1, adaa2);
+        }
+    });
+    if buffer.iter().all(|sample| sample.is_finite()) {
         Ok(())
     } else {
         Err(non_finite())
@@ -303,12 +292,12 @@ mod tests {
     use crate::process::ProcessSpec;
     use crate::runtime::modulation::ValueSpan;
 
+    use super::super::test_support::{
+        assert_block_size_and_reset_determinism, sine, span, subspan,
+    };
+
     const SAMPLE_RATE: f64 = 48_000.0;
     const ALIAS_FREQUENCIES: [f64; 4] = [21_540.0, 18_600.0, 15_660.0, 12_720.0];
-
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
 
     fn compiled(
         topology: DriveTopologyDefinition,
@@ -335,19 +324,6 @@ mod tests {
             GeneratorOutputMode::Mono,
         )
         .expect("drive prepares")
-    }
-
-    fn sine(frequency_hz: f64, frames: usize, amplitude: f32) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64 / SAMPLE_RATE;
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    amplitude * phase.sin() as f32
-                }
-            })
-            .collect()
     }
 
     fn alias_energy(samples: &[f32]) -> f64 {
@@ -384,7 +360,7 @@ mod tests {
             DriveTopologyDefinition::HardClip,
             DriveTopologyDefinition::Fold,
         ] {
-            let input = sine(2_940.0, 48_000, 0.25);
+            let input = sine(2_940.0, 48_000, SAMPLE_RATE, 0.25);
             let mut plain = input.clone();
             runtime(topology, OversamplingModeDefinition::None, 48_000)
                 .process_mono(span(0.8), span(1.0), &mut plain)
@@ -404,7 +380,7 @@ mod tests {
 
     #[test]
     fn tube_stage_leaves_no_dc_offset() {
-        let input = sine(440.0, 48_000, 0.5);
+        let input = sine(440.0, 48_000, SAMPLE_RATE, 0.5);
         let mut buffer = input;
         runtime(
             DriveTopologyDefinition::Tube,
@@ -426,59 +402,28 @@ mod tests {
             .collect();
         let amount = ValueSpan::linear(0.0, 1.0);
         let mix = ValueSpan::linear(0.2, 0.9);
-        let frames = input.len();
-
-        let mut whole = input.clone();
-        let mut whole_runtime = runtime(
-            DriveTopologyDefinition::HardClip,
-            OversamplingModeDefinition::X4,
-            256,
-        );
-        whole_runtime
-            .process_mono(amount, mix, &mut whole)
-            .expect("whole block renders");
-
-        for block_size in [1_usize, 16, 32, 128] {
-            let mut split = input.clone();
-            let mut split_runtime = runtime(
-                DriveTopologyDefinition::HardClip,
-                OversamplingModeDefinition::X4,
-                block_size,
-            );
-            let mut offset = 0;
-            while offset < frames {
-                let end = (offset + block_size).min(frames);
-                split_runtime
+        assert_block_size_and_reset_determinism(
+            &input,
+            &[1, 16, 32, 128],
+            1.0e-5,
+            |block_size| {
+                runtime(
+                    DriveTopologyDefinition::HardClip,
+                    OversamplingModeDefinition::X4,
+                    block_size,
+                )
+            },
+            |runtime, buffer, offset, frames| {
+                let end = offset + buffer.len();
+                runtime
                     .process_mono(
                         subspan(amount, offset, end, frames),
                         subspan(mix, offset, end, frames),
-                        &mut split[offset..end],
+                        buffer,
                     )
-                    .expect("split block renders");
-                offset = end;
-            }
-            let difference = whole
-                .iter()
-                .zip(&split)
-                .map(|(left, right)| (left - right).abs())
-                .fold(0.0_f32, f32::max);
-            assert!(difference < 1.0e-5, "block {block_size}: {difference}");
-        }
-
-        whole_runtime.reset();
-        let mut repeated = input;
-        whole_runtime
-            .process_mono(amount, mix, &mut repeated)
-            .expect("reset block renders");
-        assert!(
-            whole
-                .iter()
-                .zip(&repeated)
-                .all(|(left, right)| left.to_bits() == right.to_bits())
+                    .expect("drive renders");
+            },
+            DriveRuntime::reset,
         );
-    }
-
-    fn subspan(span: ValueSpan, offset: usize, end: usize, frames: usize) -> ValueSpan {
-        ValueSpan::linear(span.value_at(offset, frames), span.value_at(end, frames))
     }
 }

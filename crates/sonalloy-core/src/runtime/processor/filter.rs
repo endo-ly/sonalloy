@@ -196,9 +196,7 @@ mod tests {
     use crate::definition::FilterModeDefinition;
     use crate::runtime::modulation::ValueSpan;
 
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
+    use super::super::test_support::{assert_block_size_and_reset_determinism, sine, span};
 
     fn runtime() -> SvfProcessorRuntime {
         SvfProcessorRuntime::new(
@@ -206,16 +204,6 @@ mod tests {
             FilterModeDefinition::LowPass,
             GeneratorOutputMode::Mono,
         )
-    }
-
-    fn input(frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f32::consts::TAU * 440.0 * index as f32 / 48_000.0;
-                0.5 * phase.sin()
-            })
-            .collect()
     }
 
     #[test]
@@ -226,49 +214,24 @@ mod tests {
 
     #[test]
     fn block_partitioning_and_reset_do_not_change_the_output() {
-        let source = input(128);
-        let mut whole_runtime = runtime();
-        let mut whole = source.clone();
-        whole_runtime
-            .process_mono(span(2_000.0), span(0.6), &mut whole)
-            .expect("whole block processes");
-
-        let mut split_runtime = runtime();
-        let mut split = source.clone();
-        let mut offset = 0;
-        for chunk in [1_usize, 7, 32] {
-            let end = (offset + chunk).min(split.len());
-            split_runtime
-                .process_mono(span(2_000.0), span(0.6), &mut split[offset..end])
-                .expect("split block processes");
-            offset = end;
-        }
-        split_runtime
-            .process_mono(span(2_000.0), span(0.6), &mut split[offset..])
-            .expect("last split block processes");
-        assert!(
-            whole
-                .iter()
-                .zip(&split)
-                .all(|(expected, actual)| (expected - actual).abs() < 1.0e-6)
-        );
-
-        whole_runtime.reset();
-        let mut repeated = source;
-        whole_runtime
-            .process_mono(span(2_000.0), span(0.6), &mut repeated)
-            .expect("reset block processes");
-        assert!(
-            whole
-                .iter()
-                .zip(&repeated)
-                .all(|(expected, actual)| expected.to_bits() == actual.to_bits())
+        let source = sine(440.0, 128, 48_000.0, 0.5);
+        assert_block_size_and_reset_determinism(
+            &source,
+            &[1, 7, 32],
+            1.0e-6,
+            |_| runtime(),
+            |runtime, buffer, _, _| {
+                runtime
+                    .process_mono(span(2_000.0), span(0.6), buffer)
+                    .expect("filter renders");
+            },
+            SvfProcessorRuntime::reset,
         );
     }
 
     #[test]
     fn ramped_cutoff_is_independent_of_span_partitioning() {
-        let source = input(64);
+        let source = sine(440.0, 64, 48_000.0, 0.5);
         let mut whole_runtime = runtime();
         let mut whole = source.clone();
         whole_runtime
@@ -307,7 +270,7 @@ mod tests {
 
     #[test]
     fn stereo_processing_matches_independent_mono_processing() {
-        let source = input(64);
+        let source = sine(440.0, 64, 48_000.0, 0.5);
         let mut reversed = source.clone();
         reversed.reverse();
         let cutoff = ValueSpan::geometric(500.0, 4_000.0);

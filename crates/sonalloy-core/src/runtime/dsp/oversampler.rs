@@ -3,9 +3,9 @@
 use crate::definition::OversamplingModeDefinition;
 
 /// Number of 1x frames grouped into one oversampled processing chunk.
-pub(crate) const OVERSAMPLER_CHUNK_FRAMES: usize = 32;
+const OVERSAMPLER_CHUNK_FRAMES: usize = 32;
 /// Largest oversampled chunk produced by [`MonoOversampler`].
-pub(crate) const MAX_OVERSAMPLED_FRAMES: usize = OVERSAMPLER_CHUNK_FRAMES * 4;
+const MAX_OVERSAMPLED_FRAMES: usize = OVERSAMPLER_CHUNK_FRAMES * 4;
 
 const STAGE1_A0: [f64; 4] = [
     0.040_633_460_924,
@@ -42,26 +42,6 @@ impl OversamplingFactor {
             Self::None => 1,
             Self::X2 => 2,
             Self::X4 => 4,
-        }
-    }
-
-    /// Oversampling factor as a `f64` scale for sample-rate arithmetic.
-    #[inline]
-    pub(crate) const fn multiplier_f64(self) -> f64 {
-        match self {
-            Self::None => 1.0,
-            Self::X2 => 2.0,
-            Self::X4 => 4.0,
-        }
-    }
-
-    /// Oversampling factor as an `f32` scale for chunk arithmetic.
-    #[inline]
-    pub(crate) const fn multiplier_f32(self) -> f32 {
-        match self {
-            Self::None => 1.0,
-            Self::X2 => 2.0,
-            Self::X4 => 4.0,
         }
     }
 }
@@ -212,45 +192,62 @@ impl MonoOversampler {
         self.buf_4x = [0.0; MAX_OVERSAMPLED_FRAMES];
     }
 
-    /// Process engine-rate frames with `process_os` applied at the oversampled rate.
+    /// Process `buffer` in place at the oversampled rate.
     ///
     /// `process_os` receives the oversampled chunk and the engine-rate offset of the chunk
-    /// within the supplied block.
-    pub(crate) fn process_block<F>(&mut self, input: &[f32], output: &mut [f32], mut process_os: F)
+    /// within `buffer`.
+    pub(crate) fn process_in_place<F>(&mut self, buffer: &mut [f32], mut process_os: F)
     where
         F: FnMut(&mut [f32], usize),
     {
-        let frames = input.len().min(output.len());
+        let mut input = [0.0_f32; OVERSAMPLER_CHUNK_FRAMES];
         let mut offset = 0;
-        while offset < frames {
-            let chunk = (frames - offset).min(OVERSAMPLER_CHUNK_FRAMES);
-            let input_chunk = &input[offset..offset + chunk];
-            let output_chunk = &mut output[offset..offset + chunk];
-            match self.factor {
-                OversamplingFactor::None => {
-                    output_chunk.copy_from_slice(input_chunk);
-                    process_os(output_chunk, offset);
-                }
-                OversamplingFactor::X2 => {
-                    self.stage1
-                        .upsample_slice(input_chunk, &mut self.buf_2x[..chunk * 2]);
-                    process_os(&mut self.buf_2x[..chunk * 2], offset);
-                    self.stage1
-                        .downsample_slice(&self.buf_2x[..chunk * 2], output_chunk);
-                }
-                OversamplingFactor::X4 => {
-                    self.stage1
-                        .upsample_slice(input_chunk, &mut self.buf_2x[..chunk * 2]);
-                    self.stage2
-                        .upsample_slice(&self.buf_2x[..chunk * 2], &mut self.buf_4x[..chunk * 4]);
-                    process_os(&mut self.buf_4x[..chunk * 4], offset);
-                    self.stage2
-                        .downsample_slice(&self.buf_4x[..chunk * 4], &mut self.buf_2x[..chunk * 2]);
-                    self.stage1
-                        .downsample_slice(&self.buf_2x[..chunk * 2], output_chunk);
-                }
-            }
+        while offset < buffer.len() {
+            let chunk = (buffer.len() - offset).min(OVERSAMPLER_CHUNK_FRAMES);
+            input[..chunk].copy_from_slice(&buffer[offset..offset + chunk]);
+            self.process_chunk(
+                &input[..chunk],
+                &mut buffer[offset..offset + chunk],
+                &mut process_os,
+                offset,
+            );
             offset += chunk;
+        }
+    }
+
+    fn process_chunk<F>(
+        &mut self,
+        input_chunk: &[f32],
+        output_chunk: &mut [f32],
+        process_os: &mut F,
+        offset: usize,
+    ) where
+        F: FnMut(&mut [f32], usize),
+    {
+        let chunk = input_chunk.len();
+        match self.factor {
+            OversamplingFactor::None => {
+                output_chunk.copy_from_slice(input_chunk);
+                process_os(output_chunk, offset);
+            }
+            OversamplingFactor::X2 => {
+                self.stage1
+                    .upsample_slice(input_chunk, &mut self.buf_2x[..chunk * 2]);
+                process_os(&mut self.buf_2x[..chunk * 2], offset);
+                self.stage1
+                    .downsample_slice(&self.buf_2x[..chunk * 2], output_chunk);
+            }
+            OversamplingFactor::X4 => {
+                self.stage1
+                    .upsample_slice(input_chunk, &mut self.buf_2x[..chunk * 2]);
+                self.stage2
+                    .upsample_slice(&self.buf_2x[..chunk * 2], &mut self.buf_4x[..chunk * 4]);
+                process_os(&mut self.buf_4x[..chunk * 4], offset);
+                self.stage2
+                    .downsample_slice(&self.buf_4x[..chunk * 4], &mut self.buf_2x[..chunk * 2]);
+                self.stage1
+                    .downsample_slice(&self.buf_2x[..chunk * 2], output_chunk);
+            }
         }
     }
 
@@ -314,8 +311,8 @@ mod tests {
         for factor in [OversamplingFactor::X2, OversamplingFactor::X4] {
             let mut oversampler = MonoOversampler::new(factor);
             let input = sine(2_000.0, SAMPLE_RATE, 8_192);
-            let mut output = vec![0.0; input.len()];
-            oversampler.process_block(&input, &mut output, identity);
+            let mut output = input.clone();
+            oversampler.process_in_place(&mut output, identity);
             let settled = &output[2_048..];
             assert!(settled.iter().all(|sample| sample.is_finite()));
             assert!((rms(settled) / rms(&input[2_048..]) - 1.0).abs() < 0.01);
@@ -343,10 +340,10 @@ mod tests {
     #[test]
     fn block_partitioning_does_not_change_the_output() {
         let input = sine(3_000.0, SAMPLE_RATE, 512);
-        let mut reference = vec![0.0; input.len()];
+        let mut reference = input.clone();
         let mut whole = MonoOversampler::new(OversamplingFactor::X4);
         let mut state = 0.0_f32;
-        whole.process_block(&input, &mut reference, |samples, _| {
+        whole.process_in_place(&mut reference, |samples, _| {
             for sample in samples {
                 state = 0.7 * state + 0.3 * *sample;
                 *sample = (2.0 * state).tanh();
@@ -354,22 +351,18 @@ mod tests {
         });
 
         for chunk in [1_usize, 7, OVERSAMPLER_CHUNK_FRAMES, 128] {
-            let mut candidate = vec![0.0; input.len()];
+            let mut candidate = input.clone();
             let mut split = MonoOversampler::new(OversamplingFactor::X4);
             let mut state = 0.0_f32;
             let mut offset = 0;
             while offset < input.len() {
                 let end = (offset + chunk).min(input.len());
-                split.process_block(
-                    &input[offset..end],
-                    &mut candidate[offset..end],
-                    |samples, _| {
-                        for sample in samples {
-                            state = 0.7 * state + 0.3 * *sample;
-                            *sample = (2.0 * state).tanh();
-                        }
-                    },
-                );
+                split.process_in_place(&mut candidate[offset..end], |samples, _| {
+                    for sample in samples {
+                        state = 0.7 * state + 0.3 * *sample;
+                        *sample = (2.0 * state).tanh();
+                    }
+                });
                 offset = end;
             }
             for (expected, actual) in reference.iter().zip(&candidate) {
@@ -385,11 +378,11 @@ mod tests {
     fn reset_reproduces_the_initial_output() {
         let input = sine(7_000.0, SAMPLE_RATE, 256);
         let mut oversampler = MonoOversampler::new(OversamplingFactor::X2);
-        let mut first = vec![0.0; input.len()];
-        oversampler.process_block(&input, &mut first, identity);
+        let mut first = input.clone();
+        oversampler.process_in_place(&mut first, identity);
         oversampler.reset();
-        let mut second = vec![0.0; input.len()];
-        oversampler.process_block(&input, &mut second, identity);
+        let mut second = input;
+        oversampler.process_in_place(&mut second, identity);
         assert_eq!(first, second);
     }
 }

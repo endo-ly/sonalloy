@@ -18,6 +18,8 @@ mod phaser;
 mod resonator;
 mod reverb;
 mod spectral_morph;
+#[cfg(test)]
+mod test_support;
 mod transient_shaper;
 mod vocoder;
 
@@ -1149,9 +1151,10 @@ impl StereoProcessorChain {
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::span;
     use super::{
         BitcrusherRuntime, CompressorRuntime, DriveRuntime, EqRuntime, ExternalAudioBlock,
-        GeneratorOutputMode, ResonatorRuntime, ValueSpan,
+        GeneratorOutputMode, ResonatorRuntime,
     };
     use crate::compiler::{
         CompiledBitcrusherParameters, CompiledBitcrusherProcessor, CompiledCompressorParameters,
@@ -1161,10 +1164,6 @@ mod tests {
     };
     use crate::parameter::ParameterHandle;
     use crate::process::ProcessSpec;
-
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
 
     type ChannelProcess = fn(&mut [f32], &mut [f32]);
 

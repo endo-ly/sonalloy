@@ -36,7 +36,6 @@ struct PhaseDomainOscillatorComponent {
 struct WavefolderStage {
     adaa: Adaa2State,
     oversampler: Box<MonoOversampler>,
-    scratch: Vec<f32>,
 }
 
 enum WavefolderRuntime {
@@ -130,10 +129,11 @@ impl OscillatorRuntime {
             compiled.parameters.waveshape.is_some().then(|| {
                 WaveshaperRuntime::new(spec.sample_rate, voices, compiled.nonlinear_scope)
             });
-        let wavefolder =
-            compiled.parameters.wavefold.is_some().then(|| {
-                WavefolderRuntime::new(spec.max_block_size, voices, compiled.nonlinear_scope)
-            });
+        let wavefolder = compiled
+            .parameters
+            .wavefold
+            .is_some()
+            .then(|| WavefolderRuntime::new(voices, compiled.nonlinear_scope));
         let dc_blocker = compiled
             .dc_blocker
             .then(|| [DcBlocker::new(spec.sample_rate, 10.0); 2]);
@@ -747,17 +747,15 @@ fn phase_distortion_phase(phase: f32, amount: f32) -> f32 {
 }
 
 impl WavefolderRuntime {
-    fn new(scratch_frames: usize, voices: usize, scope: NonlinearScopeDefinition) -> Self {
+    fn new(voices: usize, scope: NonlinearScopeDefinition) -> Self {
         match scope {
             NonlinearScopeDefinition::PostMix => Self::PostMix {
-                left: WavefolderStage::new(scratch_frames),
-                right: (voices > 1).then(|| WavefolderStage::new(scratch_frames)),
+                left: WavefolderStage::new(),
+                right: (voices > 1).then(WavefolderStage::new),
             },
-            NonlinearScopeDefinition::PerVoice => Self::PerVoice(
-                (0..voices)
-                    .map(|_| WavefolderStage::new(scratch_frames))
-                    .collect(),
-            ),
+            NonlinearScopeDefinition::PerVoice => {
+                Self::PerVoice((0..voices).map(|_| WavefolderStage::new()).collect())
+            }
         }
     }
 
@@ -787,37 +785,26 @@ impl WavefolderRuntime {
 }
 
 impl WavefolderStage {
-    fn new(scratch_frames: usize) -> Self {
+    fn new() -> Self {
         Self {
             adaa: Adaa2State::default(),
             oversampler: Box::new(MonoOversampler::new(OversamplingFactor::X2)),
-            scratch: vec![0.0; scratch_frames],
         }
     }
 
     fn process(&mut self, amount: ValueSpan, buffer: &mut [f32]) {
-        debug_assert!(buffer.len() <= self.scratch.len());
         let frames = buffer.len();
         let factor = self.oversampler.factor().multiplier();
-        let Self {
-            adaa,
-            oversampler,
-            scratch,
-        } = self;
-        scratch[..frames].copy_from_slice(&buffer[..frames]);
+        let Self { adaa, oversampler } = self;
         let sine = SinWavefolder;
-        oversampler.process_block(
-            &scratch[..frames],
-            &mut buffer[..frames],
-            |samples, offset| {
-                for (index, sample) in samples.iter_mut().enumerate() {
-                    let frame = offset + index / factor;
-                    let amount = amount.value_at(frame, frames);
-                    let folded = adaa.process(&sine, (1.0 + 4.0 * amount) * *sample);
-                    *sample += (folded - *sample) * amount;
-                }
-            },
-        );
+        oversampler.process_in_place(buffer, |samples, offset| {
+            for (index, sample) in samples.iter_mut().enumerate() {
+                let frame = offset + index / factor;
+                let amount = amount.value_at(frame, frames);
+                let folded = adaa.process(&sine, (1.0 + 4.0 * amount) * *sample);
+                *sample += (folded - *sample) * amount;
+            }
+        });
     }
 
     fn reset(&mut self) {
@@ -961,11 +948,11 @@ mod tests {
     fn wavefolder_is_block_size_independent_and_deterministic() {
         let input = sine(3_000.0, 256);
         let amount = ValueSpan::linear(0.2, 0.9);
-        let mut whole_stage = WavefolderStage::new(input.len());
+        let mut whole_stage = WavefolderStage::new();
         let mut whole = input.clone();
         whole_stage.process(amount, &mut whole);
 
-        let mut split_stage = WavefolderStage::new(input.len());
+        let mut split_stage = WavefolderStage::new();
         let mut split = input.clone();
         split_stage.process(ValueSpan::linear(0.2, 0.2875), &mut split[..32]);
         split_stage.process(ValueSpan::linear(0.2875, 0.4625), &mut split[32..96]);
@@ -1031,7 +1018,7 @@ mod tests {
         let input = sine(11_000.0, 16_384);
         let lead_in = 4_096;
         let naive: Vec<f32> = input.iter().map(|sample| (5.0 * sample).sin()).collect();
-        let mut stage = WavefolderStage::new(input.len());
+        let mut stage = WavefolderStage::new();
         let mut folded = input;
         stage.process(ValueSpan::linear(1.0, 1.0), &mut folded);
 
@@ -1054,8 +1041,8 @@ mod tests {
     fn wavefolder_state_is_continuous_when_amount_leaves_zero() {
         let input = sine(441.0, 256);
         let boundary = 33;
-        let mut zero_stage = WavefolderStage::new(input.len());
-        let mut reference_stage = WavefolderStage::new(input.len());
+        let mut zero_stage = WavefolderStage::new();
+        let mut reference_stage = WavefolderStage::new();
         let mut zero = input.clone();
         let mut reference = input;
         zero_stage.process(ValueSpan::linear(0.0, 0.0), &mut zero[..boundary]);
