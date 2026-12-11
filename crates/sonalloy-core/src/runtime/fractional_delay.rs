@@ -31,6 +31,88 @@ impl FractionalDelayReader {
         self.y1 = 0.0;
         self.y2 = 0.0;
     }
+
+    /// Effective phase delay of the selected allpass interpolation.
+    ///
+    /// Cubic interpolation reports `None` because its phase response is not
+    /// modelled here.
+    pub(crate) fn phase_delay(&self, delay_frames: f32, omega_rad: f64) -> Option<f64> {
+        let terms = match self.mode {
+            DelayInterpolationMode::Cubic => return None,
+            DelayInterpolationMode::Thiran1 => thiran1_terms(delay_frames).ok()?,
+            DelayInterpolationMode::Thiran2 => thiran2_terms(delay_frames).ok()?,
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let integer_delay = terms.integer_delay as f64;
+        let phase_delay = if terms.second_order {
+            allpass_phase_delay(
+                &[terms.a2, terms.a1, 1.0],
+                &[1.0, terms.a1, terms.a2],
+                omega_rad,
+            )
+        } else {
+            allpass_phase_delay(&[terms.a1, 1.0], &[1.0, terms.a1], omega_rad)
+        };
+        Some(integer_delay + phase_delay)
+    }
+}
+
+struct ThiranTerms {
+    integer_delay: usize,
+    a1: f32,
+    a2: f32,
+    second_order: bool,
+}
+
+fn thiran1_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
+    if !delay_frames.is_finite() || delay_frames < 1.5 {
+        return Err(invalid_state());
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let integer_delay = (delay_frames - 0.5).floor() as usize;
+    #[allow(clippy::cast_precision_loss)]
+    let fraction = delay_frames - integer_delay as f32;
+    Ok(ThiranTerms {
+        integer_delay,
+        a1: (1.0 - fraction) / (1.0 + fraction),
+        a2: 0.0,
+        second_order: false,
+    })
+}
+
+fn thiran2_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
+    if !delay_frames.is_finite() || delay_frames < 2.5 {
+        return Err(invalid_state());
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let integer_delay = (delay_frames - 1.5).floor() as usize;
+    #[allow(clippy::cast_precision_loss)]
+    let fraction = delay_frames - integer_delay as f32;
+    Ok(ThiranTerms {
+        integer_delay,
+        a1: -2.0 * (fraction - 2.0) / (fraction + 1.0),
+        a2: (fraction - 1.0) * (fraction - 2.0) / ((fraction + 1.0) * (fraction + 2.0)),
+        second_order: true,
+    })
+}
+
+fn allpass_phase_delay(numerator: &[f32], denominator: &[f32], omega_rad: f64) -> f64 {
+    let response = |coefficients: &[f32]| {
+        let mut real = 0.0;
+        let mut imaginary = 0.0;
+        for (index, coefficient) in coefficients.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let phase = omega_rad * index as f64;
+            real += f64::from(*coefficient) * phase.cos();
+            imaginary -= f64::from(*coefficient) * phase.sin();
+        }
+        (real, imaginary)
+    };
+    let (numerator_real, numerator_imaginary) = response(numerator);
+    let (denominator_real, denominator_imaginary) = response(denominator);
+    let numerator_phase = numerator_imaginary.atan2(numerator_real);
+    let denominator_phase = denominator_imaginary.atan2(denominator_real);
+    (denominator_phase - numerator_phase) / omega_rad
 }
 
 pub(crate) struct FractionalDelayLine {
@@ -107,20 +189,13 @@ impl FractionalDelayLine {
     ) -> Result<f32, ProcessError> {
         let length = self.buffer.len();
         let limit = length.saturating_sub(2);
-        if !delay_frames.is_finite() || delay_frames < 1.5 {
+        let terms = thiran1_terms(delay_frames)?;
+        if terms.integer_delay < 1 || terms.integer_delay >= limit {
             return Err(invalid_state());
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let integer_delay = (delay_frames - 0.5).floor() as usize;
-        if integer_delay < 1 || integer_delay >= limit {
-            return Err(invalid_state());
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let fraction = delay_frames - integer_delay as f32;
-        let a1 = (1.0 - fraction) / (1.0 + fraction);
-        let x0 = self.sample_at(integer_delay);
-        let x1 = self.sample_at(integer_delay + 1);
-        let output = flush_denormal(a1 * x0 + x1 - a1 * reader.y1);
+        let x0 = self.sample_at(terms.integer_delay);
+        let x1 = self.sample_at(terms.integer_delay + 1);
+        let output = flush_denormal(terms.a1 * x0 + x1 - terms.a1 * reader.y1);
         reader.y1 = output;
         finite(output)
     }
@@ -132,22 +207,16 @@ impl FractionalDelayLine {
     ) -> Result<f32, ProcessError> {
         let length = self.buffer.len();
         let limit = length.saturating_sub(3);
-        if !delay_frames.is_finite() || delay_frames < 2.5 {
+        let terms = thiran2_terms(delay_frames)?;
+        if terms.integer_delay < 1 || terms.integer_delay >= limit {
             return Err(invalid_state());
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let integer_delay = (delay_frames - 1.5).floor() as usize;
-        if integer_delay < 1 || integer_delay >= limit {
-            return Err(invalid_state());
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let fraction = delay_frames - integer_delay as f32;
-        let a1 = -2.0 * (fraction - 2.0) / (fraction + 1.0);
-        let a2 = (fraction - 1.0) * (fraction - 2.0) / ((fraction + 1.0) * (fraction + 2.0));
-        let x0 = self.sample_at(integer_delay);
-        let x1 = self.sample_at(integer_delay + 1);
-        let x2 = self.sample_at(integer_delay + 2);
-        let output = flush_denormal(a2 * x0 + a1 * x1 + x2 - a1 * reader.y1 - a2 * reader.y2);
+        let x0 = self.sample_at(terms.integer_delay);
+        let x1 = self.sample_at(terms.integer_delay + 1);
+        let x2 = self.sample_at(terms.integer_delay + 2);
+        let output = flush_denormal(
+            terms.a2 * x0 + terms.a1 * x1 + x2 - terms.a1 * reader.y1 - terms.a2 * reader.y2,
+        );
         reader.y2 = reader.y1;
         reader.y1 = output;
         finite(output)

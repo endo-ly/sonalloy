@@ -2,7 +2,9 @@ use crate::compiler::{CompiledResonatorProcessor, GeneratorOutputMode};
 use crate::process::{ProcessError, ProcessorFailureKind};
 
 use super::super::dsp::DcBlocker;
-use super::super::fractional_delay::{FractionalDelayLine, cubic_phase_delay};
+use super::super::fractional_delay::{
+    DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
+};
 use super::ValueSpan;
 
 const LOOP_DC_CUTOFF_HZ: f64 = 5.0;
@@ -16,6 +18,7 @@ pub(crate) struct ResonatorRuntime {
 
 struct ResonatorChannel {
     delay: FractionalDelayLine,
+    reader: FractionalDelayReader,
     damping_state: f32,
     dc_blocker: DcBlocker,
 }
@@ -110,6 +113,7 @@ impl ResonatorChannel {
     fn new(max_delay_frames: usize, sample_rate: f32) -> Self {
         Self {
             delay: FractionalDelayLine::new(max_delay_frames),
+            reader: FractionalDelayReader::new(DelayInterpolationMode::Thiran1),
             damping_state: 0.0,
             dc_blocker: DcBlocker::new(f64::from(sample_rate), LOOP_DC_CUTOFF_HZ),
         }
@@ -117,6 +121,7 @@ impl ResonatorChannel {
 
     fn reset(&mut self) {
         self.delay.reset();
+        self.reader.reset();
         self.damping_state = 0.0;
         self.dc_blocker.reset();
     }
@@ -162,7 +167,9 @@ fn process_channel(
         )
         .clamp(1.0, f64::from(max_delay));
         #[allow(clippy::cast_possible_truncation)]
-        let delayed = channel.delay.read(delay_frames as f32)?;
+        let delayed = channel
+            .delay
+            .read_with(&mut channel.reader, delay_frames as f32)?;
         let damping_coefficient = damping.clamp(0.0, 1.0) * 0.85;
         channel.damping_state =
             (1.0 - damping_coefficient) * delayed + damping_coefficient * channel.damping_state;
@@ -199,8 +206,10 @@ fn compensated_delay(
     let mut delay = target;
     for _ in 0..3 {
         #[allow(clippy::cast_possible_truncation)]
-        let interpolated = cubic_phase_delay(delay as f32, omega);
-        delay += target - interpolated;
+        let Some(effective) = channel.reader.phase_delay(delay as f32, omega) else {
+            break;
+        };
+        delay += target - effective;
     }
     delay
 }
@@ -222,7 +231,9 @@ mod tests {
     use crate::parameter::ParameterHandle;
     use crate::runtime::modulation::ValueSpan;
 
-    use super::super::test_support::{assert_block_size_and_reset_determinism, span, subspan};
+    fn span(value: f32) -> ValueSpan {
+        ValueSpan::linear(value, value)
+    }
 
     fn runtime() -> ResonatorRuntime {
         ResonatorRuntime::new(
@@ -288,6 +299,7 @@ mod tests {
             (440.0, 0.5),
             (2_000.0, 0.0),
             (6_000.0, 0.0),
+            (10_000.0, 0.0),
         ] {
             let mut runtime = runtime();
             let mut buffer = vec![0.0; 96_000];
@@ -336,24 +348,53 @@ mod tests {
         let decay = ValueSpan::linear(0.1, 2.0);
         let damping = ValueSpan::linear(0.0, 0.9);
         let mix = ValueSpan::linear(0.2, 1.0);
-        assert_block_size_and_reset_determinism(
-            &input,
-            &[1, 16, 32, 128],
-            1.0e-5,
-            |_| runtime(),
-            |runtime, buffer, offset, frames| {
-                let end = offset + buffer.len();
-                runtime
+        let frames = input.len();
+
+        let mut whole = input.clone();
+        let mut whole_runtime = runtime();
+        whole_runtime
+            .process_mono(frequency, decay, damping, mix, &mut whole)
+            .expect("whole block renders");
+
+        for block_size in [1_usize, 16, 32, 128] {
+            let mut split = input.clone();
+            let mut split_runtime = runtime();
+            let mut offset = 0;
+            while offset < frames {
+                let end = (offset + block_size).min(frames);
+                split_runtime
                     .process_mono(
                         subspan(frequency, offset, end, frames),
                         subspan(decay, offset, end, frames),
                         subspan(damping, offset, end, frames),
                         subspan(mix, offset, end, frames),
-                        buffer,
+                        &mut split[offset..end],
                     )
-                    .expect("resonator renders");
-            },
-            ResonatorRuntime::reset,
+                    .expect("split block renders");
+                offset = end;
+            }
+            let difference = whole
+                .iter()
+                .zip(&split)
+                .map(|(left, right)| (left - right).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(difference < 1.0e-5, "block {block_size}: {difference}");
+        }
+
+        whole_runtime.reset();
+        let mut repeated = input;
+        whole_runtime
+            .process_mono(frequency, decay, damping, mix, &mut repeated)
+            .expect("reset block renders");
+        assert!(
+            whole
+                .iter()
+                .zip(&repeated)
+                .all(|(left, right)| left.to_bits() == right.to_bits())
         );
+    }
+
+    fn subspan(span: ValueSpan, offset: usize, end: usize, frames: usize) -> ValueSpan {
+        ValueSpan::linear(span.value_at(offset, frames), span.value_at(end, frames))
     }
 }
