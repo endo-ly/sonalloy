@@ -27,7 +27,6 @@ struct OperatorComponentRuntime {
     previous_output_2: [f32; MAX_OPERATORS],
     oversampler: MonoOversampler,
     previous_frame: Option<OperatorFrameParameters>,
-    max_frequency: f32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -75,6 +74,7 @@ pub(crate) struct OperatorModulationRuntime {
     topology: CompiledOperatorTopology,
     phase_reset: bool,
     unison: Arc<CompiledUnison>,
+    max_frequency: f32,
 }
 
 impl OperatorModulationRuntime {
@@ -102,7 +102,6 @@ impl OperatorModulationRuntime {
                 previous_output_2: [0.0; MAX_OPERATORS],
                 oversampler: MonoOversampler::new(oversampling),
                 previous_frame: None,
-                max_frequency: compiled.effective_max_frequency,
             });
         }
         let envelopes =
@@ -115,6 +114,7 @@ impl OperatorModulationRuntime {
             topology: compiled.topology,
             phase_reset: compiled.phase_reset,
             unison: Arc::clone(&compiled.unison),
+            max_frequency: compiled.effective_max_frequency,
         })
     }
 
@@ -180,6 +180,7 @@ impl OperatorModulationRuntime {
         let topology = self.topology;
         let mode = self.mode;
         let normalization = self.unison.normalization;
+        let max_frequency = self.max_frequency;
         let distribution = self.unison.position_distribution.as_ref();
 
         if self.components.len() == 1 {
@@ -196,7 +197,14 @@ impl OperatorModulationRuntime {
                     envelopes,
                 );
                 let component = self.components.first_mut().ok_or_else(invalid_state)?;
-                *output = render_frame(component, &parameters, mode, topology, sample_rate)?;
+                *output = render_frame(
+                    component,
+                    &parameters,
+                    mode,
+                    topology,
+                    sample_rate,
+                    max_frequency,
+                )?;
             }
             return ensure_finite(&mono[..frames]);
         }
@@ -220,7 +228,14 @@ impl OperatorModulationRuntime {
                     operators,
                     envelopes,
                 );
-                let sample = render_frame(component, &parameters, mode, topology, sample_rate)?;
+                let sample = render_frame(
+                    component,
+                    &parameters,
+                    mode,
+                    topology,
+                    sample_rate,
+                    max_frequency,
+                )?;
                 let (left_gain, right_gain) =
                     constant_power_pan(component_distribution * current_spread);
                 if !mix_component_sample(
@@ -307,6 +322,7 @@ fn render_frame(
     mode: OperatorModulationMode,
     topology: CompiledOperatorTopology,
     sample_rate: f64,
+    max_frequency: f32,
 ) -> Result<f32, ProcessError> {
     let factor = component.oversampler.factor().multiplier();
     #[allow(clippy::cast_precision_loss)]
@@ -322,7 +338,13 @@ fn render_frame(
             }
             None => *parameters,
         };
-        *sample = component.render_os_sample(&interpolated, mode, topology, os_sample_rate)?;
+        *sample = component.render_os_sample(
+            &interpolated,
+            mode,
+            topology,
+            os_sample_rate,
+            max_frequency,
+        )?;
     }
     component.previous_frame = Some(*parameters);
     let mut output = [0.0_f32; 1];
@@ -340,6 +362,7 @@ impl OperatorComponentRuntime {
         mode: OperatorModulationMode,
         topology: CompiledOperatorTopology,
         os_sample_rate: f64,
+        max_frequency: f32,
     ) -> Result<f32, ProcessError> {
         let mut current_outputs = [0.0_f32; MAX_OPERATORS];
         for operator_index in topology.evaluation_order {
@@ -348,7 +371,7 @@ impl OperatorComponentRuntime {
                 parameters.base_frequency,
                 parameters.ratio[index],
                 parameters.detune_cents[index],
-                self.max_frequency,
+                max_frequency,
             )?;
             let incoming = topology.incoming_masks[index];
             let feedback = parameters.feedback[index]
@@ -375,7 +398,7 @@ impl OperatorComponentRuntime {
                         &current_outputs,
                     )?;
                     let instantaneous = frequency * (1.0 + modulation + feedback);
-                    let instantaneous = clamp_frequency(instantaneous, self.max_frequency)?;
+                    let instantaneous = clamp_frequency(instantaneous, max_frequency)?;
                     let signal = sine_value(self.phases[index], parameters.envelope[index]);
                     self.advance_phase(index, instantaneous, os_sample_rate)?;
                     signal

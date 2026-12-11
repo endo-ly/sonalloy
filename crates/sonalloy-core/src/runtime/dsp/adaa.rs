@@ -232,11 +232,11 @@ mod tests {
     fn nearly_equal_samples_fall_back_to_midpoint_evaluation() {
         let mut first = Adaa1State::default();
         let mut second = Adaa2State::default();
-        let analyst_first = TanhShaper;
-        let analyst_second = SinWavefolder;
+        let tanh_shaper = TanhShaper;
+        let sine_wavefolder = SinWavefolder;
         for input in [0.25_f32, 0.25 + 1.0e-8, 0.25 - 1.0e-8] {
-            let first_output = first.process(&analyst_first, input);
-            let second_output = second.process(&analyst_second, input);
+            let first_output = first.process(&tanh_shaper, input);
+            let second_output = second.process(&sine_wavefolder, input);
             assert!(first_output.is_finite());
             assert!(second_output.is_finite());
             assert!((first_output - tanh_reference(input)).abs() < 2.0e-5);

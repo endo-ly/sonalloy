@@ -64,9 +64,9 @@ Dynamic Parameter：`pulse_width`
 | Field | Range | Dynamic | 意味 |
 |---|---|---|---|
 | `hard_sync.ratio` | 1〜16 | Yes | Masterに対するSlaveの周波数比。Log2 |
-| `waveshaping.amount` | 0〜1 | Yes | Saturationの深さ。0で原形、大きいほど強く歪む。Dry / Wetを`amount`でCrossfadeする |
+| `waveshaping.amount` | 0〜1 | Yes | Saturationの深さ。0で無歪み、大きいほど強く歪む。Dry / Wetを`amount`でCrossfadeする |
 | `phase_distortion.amount` | 0〜1 | Yes | 位相曲線の歪み。0で原形、1で最大 |
-| `wavefold.amount` | 0〜1 | Yes | 波形の折り返し量。0で原形、大きいほど折り返しが増える |
+| `wavefold.amount` | 0〜1 | Yes | 波形の折り返し量。0で折り返しなし、大きいほど折り返しが増える |
 | `feedback.amount` | 0〜1 | Yes | 直前Sampleを入力側へ戻す量。0で無効 |
 | `unison.voices` | 2〜8 | No | UnisonのVoice数 |
 | `unison.detune_cents` | 有限の非負値 | Yes | 各VoiceのDetune幅。正負両側のPitch比率が有限かつ正であること |

@@ -37,21 +37,11 @@ impl SvfProcessorRuntime {
         resonance: ValueSpan,
         buffer: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let constant = constant_coefficients(self.sample_rate, self.mode, cutoff, resonance)?;
-        let frames = buffer.len();
-        for (index, sample) in buffer.iter_mut().enumerate() {
-            let coefficients = match constant {
-                Some(coefficients) => coefficients,
-                None => coefficients_at(
-                    self.sample_rate,
-                    self.mode,
-                    cutoff,
-                    resonance,
-                    index,
-                    frames,
-                )?,
-            };
-            *sample = self.left.process_with_coeffs(*sample, &coefficients);
+        let mut coefficients =
+            CoefficientResolver::new(self.sample_rate, self.mode, cutoff, resonance, buffer.len())?;
+        for sample in buffer {
+            let current = coefficients.next()?;
+            *sample = self.left.process_with_coeffs(*sample, &current);
             if !sample.is_finite() {
                 return Err(non_finite());
             }
@@ -73,22 +63,13 @@ impl SvfProcessorRuntime {
         let Some(right_filter) = self.right.as_mut() else {
             return Err(invalid_state());
         };
-        let constant = constant_coefficients(self.sample_rate, self.mode, cutoff, resonance)?;
         let frames = left.len();
+        let mut coefficients =
+            CoefficientResolver::new(self.sample_rate, self.mode, cutoff, resonance, frames)?;
         for index in 0..frames {
-            let coefficients = match constant {
-                Some(coefficients) => coefficients,
-                None => coefficients_at(
-                    self.sample_rate,
-                    self.mode,
-                    cutoff,
-                    resonance,
-                    index,
-                    frames,
-                )?,
-            };
-            left[index] = self.left.process_with_coeffs(left[index], &coefficients);
-            right[index] = right_filter.process_with_coeffs(right[index], &coefficients);
+            let current = coefficients.next()?;
+            left[index] = self.left.process_with_coeffs(left[index], &current);
+            right[index] = right_filter.process_with_coeffs(right[index], &current);
             if !left[index].is_finite() || !right[index].is_finite() {
                 return Err(non_finite());
             }
@@ -114,33 +95,58 @@ fn svf_mode(mode: FilterModeDefinition) -> SvfMode {
     }
 }
 
-fn constant_coefficients(
+struct CoefficientResolver {
     sample_rate: f64,
     mode: SvfMode,
     cutoff: ValueSpan,
     resonance: ValueSpan,
-) -> Result<Option<SvfCoefficients>, ProcessError> {
-    if cutoff.is_constant() && resonance.is_constant() {
-        coefficients(sample_rate, mode, cutoff.start, resonance.start).map(Some)
-    } else {
-        Ok(None)
-    }
+    frames: usize,
+    constant: Option<SvfCoefficients>,
+    index: usize,
 }
 
-fn coefficients_at(
-    sample_rate: f64,
-    mode: SvfMode,
-    cutoff: ValueSpan,
-    resonance: ValueSpan,
-    index: usize,
-    frames: usize,
-) -> Result<SvfCoefficients, ProcessError> {
-    coefficients(
-        sample_rate,
-        mode,
-        cutoff.value_at(index, frames),
-        resonance.value_at(index, frames),
-    )
+impl CoefficientResolver {
+    fn new(
+        sample_rate: f64,
+        mode: SvfMode,
+        cutoff: ValueSpan,
+        resonance: ValueSpan,
+        frames: usize,
+    ) -> Result<Self, ProcessError> {
+        let constant = if cutoff.is_constant() && resonance.is_constant() {
+            Some(coefficients(
+                sample_rate,
+                mode,
+                cutoff.start,
+                resonance.start,
+            )?)
+        } else {
+            None
+        };
+        Ok(Self {
+            sample_rate,
+            mode,
+            cutoff,
+            resonance,
+            frames,
+            constant,
+            index: 0,
+        })
+    }
+
+    fn next(&mut self) -> Result<SvfCoefficients, ProcessError> {
+        let coefficients = match self.constant {
+            Some(coefficients) => coefficients,
+            None => coefficients(
+                self.sample_rate,
+                self.mode,
+                self.cutoff.value_at(self.index, self.frames),
+                self.resonance.value_at(self.index, self.frames),
+            )?,
+        };
+        self.index += 1;
+        Ok(coefficients)
+    }
 }
 
 fn coefficients(
@@ -294,23 +300,51 @@ mod tests {
     }
 
     #[test]
-    fn stereo_channels_share_coefficients_but_keep_independent_state() {
-        let mut runtime = SvfProcessorRuntime::new(
+    fn stereo_processing_matches_independent_mono_processing() {
+        let source = input(64);
+        let mut reversed = source.clone();
+        reversed.reverse();
+        let cutoff = ValueSpan::geometric(500.0, 4_000.0);
+        let resonance = ValueSpan::linear(0.2, 0.7);
+        let mono = |samples: &[f32]| {
+            let mut runtime = SvfProcessorRuntime::new(
+                48_000.0,
+                FilterModeDefinition::BandPass,
+                GeneratorOutputMode::Mono,
+            );
+            let mut output = samples.to_vec();
+            runtime
+                .process_mono(cutoff, resonance, &mut output)
+                .expect("mono block processes");
+            output
+        };
+        let mono_source = mono(&source);
+        let mono_reversed = mono(&reversed);
+
+        let mut stereo = SvfProcessorRuntime::new(
             48_000.0,
             FilterModeDefinition::BandPass,
             GeneratorOutputMode::Stereo,
         );
-        let mut left = input(64);
-        let mut right = input(64);
-        right.reverse();
-        runtime
-            .process_stereo(span(1_000.0), span(0.5), &mut left, &mut right)
+        let mut left = source.clone();
+        let mut right = source.clone();
+        stereo
+            .process_stereo(cutoff, resonance, &mut left, &mut right)
             .expect("stereo block processes");
-        assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
-        assert!(
-            left.iter()
-                .zip(&right)
-                .any(|(left, right)| (left - right).abs() > 1.0e-4)
+        assert_eq!(left, mono_source);
+        assert_eq!(right, mono_source);
+
+        let mut stereo = SvfProcessorRuntime::new(
+            48_000.0,
+            FilterModeDefinition::BandPass,
+            GeneratorOutputMode::Stereo,
         );
+        let mut left = source;
+        let mut right = reversed;
+        stereo
+            .process_stereo(cutoff, resonance, &mut left, &mut right)
+            .expect("independent stereo block processes");
+        assert_eq!(left, mono_source);
+        assert_eq!(right, mono_reversed);
     }
 }

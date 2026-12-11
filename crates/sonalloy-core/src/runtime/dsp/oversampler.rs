@@ -196,11 +196,10 @@ impl MonoOversampler {
     ///
     /// `process_os` receives the oversampled chunk and the engine-rate offset of the chunk
     /// within the supplied block.
-    pub(crate) fn process_block<F>(&mut self, input: &[f32], output: &mut [f32], process_os: F)
+    pub(crate) fn process_block<F>(&mut self, input: &[f32], output: &mut [f32], mut process_os: F)
     where
         F: FnMut(&mut [f32], usize),
     {
-        let mut process_os = process_os;
         let frames = input.len().min(output.len());
         let mut offset = 0;
         while offset < frames {

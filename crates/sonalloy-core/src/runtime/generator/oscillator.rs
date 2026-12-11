@@ -200,7 +200,7 @@ impl OscillatorRuntime {
         } else {
             None
         };
-        let wavefold = if self.parameters.wavefold.is_some() {
+        let wavefold = if self.wavefolder.is_some() {
             Some(wavefold.ok_or_else(invalid_state)?)
         } else {
             None
@@ -712,9 +712,6 @@ impl WavefolderStage {
     }
 
     fn process(&mut self, amount: ValueSpan, buffer: &mut [f32]) {
-        if amount.is_constant() && same_value(amount.start, 0.0) {
-            return;
-        }
         debug_assert!(buffer.len() <= self.scratch.len());
         let frames = buffer.len();
         let factor = self.oversampler.factor().multiplier();
@@ -732,9 +729,6 @@ impl WavefolderStage {
                 for (index, sample) in samples.iter_mut().enumerate() {
                     let frame = offset + index / factor;
                     let amount = amount.value_at(frame, frames);
-                    if same_value(amount, 0.0) {
-                        continue;
-                    }
                     let folded = adaa.process(&sine, (1.0 + 4.0 * amount) * *sample);
                     *sample += (folded - *sample) * amount;
                 }
@@ -766,9 +760,6 @@ impl WaveshaperStage {
     }
 
     fn process(&mut self, amount: ValueSpan, buffer: &mut [f32]) -> Result<(), ProcessError> {
-        if amount.is_constant() && same_value(amount.start, 0.0) {
-            return Ok(());
-        }
         let frames = buffer.len();
         let tanh = TanhShaper;
         for (index, sample) in buffer.iter_mut().enumerate() {
@@ -937,20 +928,63 @@ mod tests {
         }
     }
 
-    #[test]
-    fn zero_wavefolder_and_waveshaper_amount_pass_the_signal_unchanged() {
-        let input = sine(1_500.0, 64);
-        let mut wavefolder = WavefolderStage::new(input.len());
-        let mut folded = input.clone();
-        wavefolder.process(ValueSpan::linear(0.0, 0.0), &mut folded);
-        assert_eq!(folded, input);
+    fn max_absolute_difference(left: &[f32], right: &[f32]) -> f32 {
+        left.iter()
+            .zip(right)
+            .map(|(left, right)| (left - right).abs())
+            .fold(0.0, f32::max)
+    }
 
-        let mut waveshaper = WaveshaperStage::new(48_000.0);
-        let mut shaped = input.clone();
-        waveshaper
-            .process(ValueSpan::linear(0.0, 0.0), &mut shaped)
+    #[test]
+    fn wavefolder_state_is_continuous_when_amount_leaves_zero() {
+        let input = sine(441.0, 256);
+        let boundary = 33;
+        let mut zero_stage = WavefolderStage::new(input.len());
+        let mut reference_stage = WavefolderStage::new(input.len());
+        let mut zero = input.clone();
+        let mut reference = input;
+        zero_stage.process(ValueSpan::linear(0.0, 0.0), &mut zero[..boundary]);
+        reference_stage.process(
+            ValueSpan::linear(1.0e-6, 1.0e-6),
+            &mut reference[..boundary],
+        );
+        zero_stage.process(ValueSpan::linear(0.0, 0.8), &mut zero[boundary..]);
+        reference_stage.process(ValueSpan::linear(0.0, 0.8), &mut reference[boundary..]);
+        let difference = max_absolute_difference(&zero, &reference);
+        assert!(
+            difference < 1.0e-4,
+            "amount leaving zero changed the state: {difference}"
+        );
+    }
+
+    #[test]
+    fn waveshaper_state_is_continuous_when_amount_leaves_zero() {
+        let input = sine(441.0, 256);
+        let boundary = 33;
+        let mut zero_stage = WaveshaperStage::new(48_000.0);
+        let mut reference_stage = WaveshaperStage::new(48_000.0);
+        let mut zero = input.clone();
+        let mut reference = input;
+        zero_stage
+            .process(ValueSpan::linear(0.0, 0.0), &mut zero[..boundary])
             .expect("zero amount processes");
-        assert_eq!(shaped, input);
+        reference_stage
+            .process(
+                ValueSpan::linear(1.0e-6, 1.0e-6),
+                &mut reference[..boundary],
+            )
+            .expect("small amount processes");
+        zero_stage
+            .process(ValueSpan::linear(0.0, 0.8), &mut zero[boundary..])
+            .expect("zero amount ramp processes");
+        reference_stage
+            .process(ValueSpan::linear(0.0, 0.8), &mut reference[boundary..])
+            .expect("reference amount ramp processes");
+        let difference = max_absolute_difference(&zero, &reference);
+        assert!(
+            difference < 1.0e-4,
+            "amount leaving zero changed the state: {difference}"
+        );
     }
 
     #[test]
