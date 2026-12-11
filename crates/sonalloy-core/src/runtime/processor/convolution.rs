@@ -593,7 +593,6 @@ mod tests {
         let samples: Vec<f32> = (0..frames)
             .map(|index| {
                 #[allow(clippy::cast_precision_loss)]
-                #[allow(clippy::cast_precision_loss)]
                 {
                     let value = (index % 13) as f32 / 130.0 - 0.05;
                     value * (-(index as f32) / 1_000.0).exp()
