@@ -381,6 +381,7 @@ fn pulse_definition(with_modulation: bool) -> InstrumentDefinition {
         wavefold: None,
         feedback: None,
         unison: None,
+        nonlinear_scope: sonalloy_core::NonlinearScopeDefinition::default(),
     });
     if with_modulation {
         value.modulation = Some(ModulationDefinition {
@@ -778,6 +779,10 @@ fn stereo_layer_processors_and_balance_preserve_the_generator_contract() {
             id: "drive".to_owned(),
             amount: 0.2,
             mix: 0.4,
+            topology: sonalloy_core::DriveTopologyDefinition::default(),
+            oversampling: sonalloy_core::OversamplingModeDefinition::default(),
+            pre_high_pass_hz: 20.0,
+            post_low_pass_hz: 18_000.0,
         }),
     ];
     let centered = render_basic_generator(&definition, 257, 2_048);

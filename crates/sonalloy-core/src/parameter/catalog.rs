@@ -794,6 +794,17 @@ fn push_processor_descriptors(
             );
             push_processor_descriptor(
                 descriptors,
+                format!("{base}.low_q"),
+                owner,
+                ParameterUnit::Ratio,
+                ParameterScale::Log2,
+                0.25,
+                4.0,
+                value.low_q,
+                0.010,
+            );
+            push_processor_descriptor(
+                descriptors,
                 format!("{base}.mid_gain_db"),
                 owner,
                 ParameterUnit::Decibels,
@@ -813,6 +824,17 @@ fn push_processor_descriptors(
                 24.0,
                 value.high_gain_db,
                 0.005,
+            );
+            push_processor_descriptor(
+                descriptors,
+                format!("{base}.high_q"),
+                owner,
+                ParameterUnit::Ratio,
+                ParameterScale::Log2,
+                0.25,
+                4.0,
+                value.high_q,
+                0.010,
             );
         }
         ProcessorDefinition::Formant(value) => {
@@ -899,7 +921,7 @@ fn push_processor_descriptors(
                 owner,
                 ParameterUnit::Index,
                 ParameterScale::Linear,
-                2.0,
+                1.0,
                 16.0,
                 value.bit_depth,
                 0.005,
@@ -1401,6 +1423,10 @@ mod tests {
                 id: "drive".to_owned(),
                 amount: 0.5,
                 mix: 0.5,
+                topology: crate::definition::DriveTopologyDefinition::default(),
+                oversampling: crate::definition::OversamplingModeDefinition::default(),
+                pre_high_pass_hz: 20.0,
+                post_low_pass_hz: 18_000.0,
             },
         ));
         source.voice_processors.push(ProcessorDefinition::Filter(
@@ -1495,6 +1521,7 @@ mod tests {
                     stereo_spread: 0.8,
                     phase_spread: 0.2,
                 }),
+                nonlinear_scope: crate::definition::NonlinearScopeDefinition::default(),
             });
         let mut noise_layer = source.layers[0].clone();
         noise_layer.id = "texture".to_owned();

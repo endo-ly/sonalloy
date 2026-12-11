@@ -642,6 +642,7 @@ fn default_definition() -> InstrumentDefinition {
                 wavefold: None,
                 feedback: None,
                 unison: None,
+                nonlinear_scope: sonalloy_core::NonlinearScopeDefinition::default(),
             }),
             processors: Vec::new(),
         }],

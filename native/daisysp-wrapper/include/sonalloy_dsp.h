@@ -92,6 +92,10 @@ int32_t sonalloy_dsp_variable_oscillator_prepare(
 int32_t sonalloy_dsp_variable_oscillator_reset(
     sonalloy_dsp_variable_oscillator* handle
 );
+int32_t sonalloy_dsp_variable_oscillator_reset_phase(
+    sonalloy_dsp_variable_oscillator* handle,
+    float phase
+);
 int32_t sonalloy_dsp_variable_oscillator_process(
     sonalloy_dsp_variable_oscillator* handle,
     float master_frequency_hz,

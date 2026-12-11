@@ -44,6 +44,26 @@ impl OversamplingFactor {
             Self::X4 => 4,
         }
     }
+
+    /// Oversampling factor as a `f64` scale for sample-rate arithmetic.
+    #[inline]
+    pub(crate) const fn multiplier_f64(self) -> f64 {
+        match self {
+            Self::None => 1.0,
+            Self::X2 => 2.0,
+            Self::X4 => 4.0,
+        }
+    }
+
+    /// Oversampling factor as an `f32` scale for chunk arithmetic.
+    #[inline]
+    pub(crate) const fn multiplier_f32(self) -> f32 {
+        match self {
+            Self::None => 1.0,
+            Self::X2 => 2.0,
+            Self::X4 => 4.0,
+        }
+    }
 }
 
 impl From<OversamplingModeDefinition> for OversamplingFactor {

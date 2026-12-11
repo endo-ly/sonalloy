@@ -63,6 +63,22 @@ impl DspVariableOscillator {
         result_from_code(code)
     }
 
+    /// Reset the oscillator to an arbitrary normalized phase.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the phase is outside the inclusive zero-to-one range, before
+    /// preparation, or when the native implementation reports an exception.
+    pub fn reset_phase(&mut self, phase: f32) -> Result<(), DspError> {
+        if !self.prepared {
+            return Err(DspError::NotPrepared);
+        }
+        let code = unsafe {
+            ffi::sonalloy_dsp_variable_oscillator_reset_phase(self.handle.as_ptr(), phase)
+        };
+        result_from_code(code)
+    }
+
     /// Render a block with fixed master and slave frequencies.
     ///
     /// # Errors

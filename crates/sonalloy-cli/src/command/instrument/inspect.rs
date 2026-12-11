@@ -124,6 +124,7 @@ enum InspectGenerator {
         #[serde(skip_serializing_if = "Option::is_none")]
         unison_spread_parameter: Option<String>,
         phase_spread: f32,
+        nonlinear_scope: &'static str,
         effective_max_frequency_hz: f32,
         #[serde(skip_serializing_if = "Option::is_none")]
         pulse_width: Option<f32>,
@@ -417,6 +418,12 @@ struct InspectProcessor {
     #[serde(skip_serializing_if = "Option::is_none")]
     detector: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    topology: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oversampling: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dither: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     resource: Option<&'static str>,
     static_fields: Vec<InspectStaticField>,
     parameters: Vec<InspectProcessorParameter>,
@@ -615,22 +622,38 @@ fn inspect_processor(
         ),
         sonalloy_core::compiler::CompiledProcessorKind::LadderFilter(value) => (
             "ladder_filter",
-            vec![InspectStaticField {
-                id: "effective_max_cutoff_hz",
-                value: value.effective_max_cutoff_hz,
-            }],
+            vec![
+                InspectStaticField {
+                    id: "effective_max_cutoff_hz",
+                    value: value.effective_max_cutoff_hz,
+                },
+                InspectStaticField {
+                    id: "passband_compensation",
+                    value: value.passband_compensation,
+                },
+            ],
             vec![
                 value.parameters.cutoff,
                 value.parameters.resonance,
                 value.parameters.drive,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Drive(value) => {
-            ("drive", Vec::new(), vec![value.amount, value.mix])
-        }
-        sonalloy_core::compiler::CompiledProcessorKind::Eq(value) => (
-            "eq",
+        sonalloy_core::compiler::CompiledProcessorKind::Drive(value) => (
+            "drive",
             vec![
+                InspectStaticField {
+                    id: "pre_high_pass_hz",
+                    value: value.pre_high_pass_hz,
+                },
+                InspectStaticField {
+                    id: "post_low_pass_hz",
+                    value: value.post_low_pass_hz,
+                },
+            ],
+            vec![value.amount, value.mix],
+        ),
+        sonalloy_core::compiler::CompiledProcessorKind::Eq(value) => {
+            let mut fields = vec![
                 InspectStaticField {
                     id: "low_frequency_hz",
                     value: value.low_frequency_hz,
@@ -647,13 +670,39 @@ fn inspect_processor(
                     id: "high_frequency_hz",
                     value: value.high_frequency_hz,
                 },
-            ],
-            vec![
-                value.parameters.low_gain_db,
-                value.parameters.mid_gain_db,
-                value.parameters.high_gain_db,
-            ],
-        ),
+            ];
+            if let Some(cutoff_hz) = value.high_pass_hz {
+                fields.push(InspectStaticField {
+                    id: "high_pass_hz",
+                    value: cutoff_hz,
+                });
+                fields.push(InspectStaticField {
+                    id: "high_pass_slope_db_per_oct",
+                    value: slope_db_per_oct(value.high_pass_slope),
+                });
+            }
+            if let Some(cutoff_hz) = value.low_pass_hz {
+                fields.push(InspectStaticField {
+                    id: "low_pass_hz",
+                    value: cutoff_hz,
+                });
+                fields.push(InspectStaticField {
+                    id: "low_pass_slope_db_per_oct",
+                    value: slope_db_per_oct(value.low_pass_slope),
+                });
+            }
+            (
+                "eq",
+                fields,
+                vec![
+                    value.parameters.low_gain_db,
+                    value.parameters.low_q,
+                    value.parameters.mid_gain_db,
+                    value.parameters.high_gain_db,
+                    value.parameters.high_q,
+                ],
+            )
+        }
         sonalloy_core::compiler::CompiledProcessorKind::Formant(value) => (
             "formant",
             vec![InspectStaticField {
@@ -684,7 +733,15 @@ fn inspect_processor(
         ),
         sonalloy_core::compiler::CompiledProcessorKind::Bitcrusher(value) => (
             "bitcrusher",
-            Vec::new(),
+            value
+                .post_filter_hz
+                .map(|cutoff_hz| {
+                    vec![InspectStaticField {
+                        id: "post_filter_hz",
+                        value: cutoff_hz,
+                    }]
+                })
+                .unwrap_or_default(),
             vec![
                 value.parameters.bit_depth,
                 value.parameters.sample_rate_ratio,
@@ -1070,6 +1127,36 @@ fn inspect_processor(
         }
         _ => None,
     };
+    let topology = match &processor.processor {
+        sonalloy_core::compiler::CompiledProcessorKind::Drive(value) => {
+            Some(match value.topology {
+                sonalloy_core::DriveTopologyDefinition::SoftClip => "soft_clip",
+                sonalloy_core::DriveTopologyDefinition::Tube => "tube",
+                sonalloy_core::DriveTopologyDefinition::HardClip => "hard_clip",
+                sonalloy_core::DriveTopologyDefinition::Fold => "fold",
+            })
+        }
+        sonalloy_core::compiler::CompiledProcessorKind::Formant(value) => {
+            Some(match value.topology {
+                sonalloy_core::FormantTopologyDefinition::Parallel => "parallel",
+                sonalloy_core::FormantTopologyDefinition::Cascade => "cascade",
+            })
+        }
+        _ => None,
+    };
+    let oversampling = match &processor.processor {
+        sonalloy_core::compiler::CompiledProcessorKind::LadderFilter(value) => {
+            Some(oversampling_name(value.oversampling))
+        }
+        sonalloy_core::compiler::CompiledProcessorKind::Drive(value) => {
+            Some(oversampling_name(value.oversampling))
+        }
+        _ => None,
+    };
+    let dither = match &processor.processor {
+        sonalloy_core::compiler::CompiledProcessorKind::Bitcrusher(value) => Some(value.dither),
+        _ => None,
+    };
     let resource = match &processor.processor {
         sonalloy_core::compiler::CompiledProcessorKind::Vocoder(_) => {
             Some("fixed_24_band_filter_bank")
@@ -1088,6 +1175,9 @@ fn inspect_processor(
         asset_path,
         asset_sha256_specified,
         detector,
+        topology,
+        oversampling,
+        dither,
         resource,
         static_fields,
         parameters: handles
@@ -1907,6 +1997,10 @@ fn inspect_oscillator_generator(
                 .unison_spread
                 .map(|handle| parameter_descriptor_id(compiled, handle)),
             phase_spread: oscillator.unison.phase_spread,
+            nonlinear_scope: match oscillator.nonlinear_scope {
+                sonalloy_core::NonlinearScopeDefinition::PostMix => "post_mix",
+                sonalloy_core::NonlinearScopeDefinition::PerVoice => "per_voice",
+            },
             effective_max_frequency_hz: oscillator
                 .backend
                 .effective_max_frequency(compiled.process_sample_rate),
@@ -2097,6 +2191,13 @@ fn inspect_operator_generator(
         },
         "enabled",
     )
+}
+
+fn slope_db_per_oct(slope: sonalloy_core::EqSlopeDefinition) -> f32 {
+    match slope {
+        sonalloy_core::EqSlopeDefinition::Db12 => 12.0,
+        sonalloy_core::EqSlopeDefinition::Db24 => 24.0,
+    }
 }
 
 fn oversampling_name(mode: sonalloy_core::OversamplingModeDefinition) -> &'static str {
@@ -2655,6 +2756,7 @@ fn print_oscillator_generator(layer_id: &str, generator: &InspectGenerator) {
         unison_detune_parameter,
         unison_spread_parameter,
         phase_spread,
+        nonlinear_scope,
         effective_max_frequency_hz,
         pulse_width,
     } = generator
@@ -2683,7 +2785,9 @@ fn print_oscillator_generator(layer_id: &str, generator: &InspectGenerator) {
     );
     print_parameter_reference("unison_detune", unison_detune_parameter.as_ref());
     print_parameter_reference("unison_spread", unison_spread_parameter.as_ref());
-    println!("  unison_voices: {unison_voices} phase_spread: {phase_spread:.3}");
+    println!(
+        "  unison_voices: {unison_voices} phase_spread: {phase_spread:.3} nonlinear_scope: {nonlinear_scope}"
+    );
 }
 
 #[allow(clippy::too_many_lines)]
@@ -3229,6 +3333,15 @@ fn print_processor_reports(processors: &[InspectProcessor], placement: &'static 
         }
         if let Some(detector) = report.detector {
             println!("    detector: {detector}");
+        }
+        if let Some(topology) = report.topology {
+            println!("    topology: {topology}");
+        }
+        if let Some(oversampling) = report.oversampling {
+            println!("    oversampling: {oversampling}");
+        }
+        if let Some(dither) = report.dither {
+            println!("    dither: {dither}");
         }
         if let Some(resource) = report.resource {
             println!("    resource: {resource}");

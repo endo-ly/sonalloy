@@ -598,6 +598,10 @@ fn physical_modal_generators_survive_the_existing_processor_chain() {
             id: "voice_edge".to_owned(),
             amount: 0.15,
             mix: 0.2,
+            topology: sonalloy_core::DriveTopologyDefinition::default(),
+            oversampling: sonalloy_core::OversamplingModeDefinition::default(),
+            pre_high_pass_hz: 20.0,
+            post_low_pass_hz: 18_000.0,
         }),
         ProcessorDefinition::Compressor(CompressorProcessorDefinition {
             id: "voice_glue".to_owned(),

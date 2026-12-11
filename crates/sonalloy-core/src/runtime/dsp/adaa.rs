@@ -35,6 +35,63 @@ impl Adaa1Kernel for TanhShaper {
     }
 }
 
+/// Asymmetric tube saturation with even harmonics.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TubeShaper;
+
+impl Adaa1Kernel for TubeShaper {
+    #[inline]
+    fn eval(&self, x: f64) -> f64 {
+        if x >= 0.0 {
+            x.tanh()
+        } else {
+            x / (1.0 - 0.5 * x)
+        }
+    }
+
+    #[inline]
+    fn antiderivative1(&self, x: f64) -> f64 {
+        if x >= 0.0 {
+            TanhShaper.antiderivative1(x)
+        } else {
+            -2.0 * x - 4.0 * (1.0 - 0.5 * x).ln()
+        }
+    }
+}
+
+/// Symmetric hard clip used for aggressive distortion.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct HardClipShaper;
+
+impl Adaa1Kernel for HardClipShaper {
+    #[inline]
+    fn eval(&self, x: f64) -> f64 {
+        x.clamp(-1.0, 1.0)
+    }
+
+    #[inline]
+    fn antiderivative1(&self, x: f64) -> f64 {
+        if x.abs() <= 1.0 {
+            0.5 * x * x
+        } else {
+            x.abs() - 0.5
+        }
+    }
+}
+
+impl Adaa2Kernel for HardClipShaper {
+    #[inline]
+    fn antiderivative2(&self, x: f64) -> f64 {
+        if x > 1.0 {
+            0.5 * x * x - 0.5 * x + 1.0 / 6.0
+        } else if x < -1.0 {
+            -0.5 * x * x - 0.5 * x - 1.0 / 6.0
+        } else {
+            x * x * x / 6.0
+        }
+    }
+}
+
 /// `sin(x)` fold used as a wavefolder.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct SinWavefolder;
@@ -179,17 +236,9 @@ fn fallback2<K: Adaa2Kernel>(kernel: &K, x: f64, x1: f64, x2: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Adaa1State, Adaa2State, SinWavefolder, TanhShaper};
-
-    #[allow(clippy::cast_possible_truncation)]
-    fn tanh_reference(input: f32) -> f32 {
-        f64::from(input).tanh() as f32
-    }
-
-    #[allow(clippy::cast_possible_truncation)]
-    fn sine_reference(input: f32) -> f32 {
-        f64::from(input).sin() as f32
-    }
+    use super::{
+        Adaa1Kernel, Adaa1State, Adaa2State, HardClipShaper, SinWavefolder, TanhShaper, TubeShaper,
+    };
 
     fn slow_sine(frames: usize) -> Vec<f32> {
         (0..frames)
@@ -204,27 +253,35 @@ mod tests {
             .collect()
     }
 
+    #[allow(clippy::cast_possible_truncation)]
+    fn reference<K: Adaa1Kernel>(kernel: &K, input: f32) -> f32 {
+        kernel.eval(f64::from(input)) as f32
+    }
+
     #[test]
     fn first_order_variants_track_the_kernel_for_slow_inputs() {
         let mut tanh = Adaa1State::default();
+        let mut tube = Adaa1State::default();
         let mut sine = Adaa1State::default();
         for input in slow_sine(256) {
             let tanh_output = tanh.process(&TanhShaper, input);
+            let tube_output = tube.process(&TubeShaper, input);
             let sine_output = sine.process(&SinWavefolder, input);
-            assert!(tanh_output.is_finite());
-            assert!(sine_output.is_finite());
-            assert!((tanh_output - tanh_reference(input)).abs() < 2.0e-5);
-            assert!((sine_output - sine_reference(input)).abs() < 2.0e-5);
+            assert!((tanh_output - reference(&TanhShaper, input)).abs() < 2.0e-5);
+            assert!((tube_output - reference(&TubeShaper, input)).abs() < 2.0e-5);
+            assert!((sine_output - reference(&SinWavefolder, input)).abs() < 2.0e-5);
         }
     }
 
     #[test]
     fn second_order_variants_track_the_kernel_for_slow_inputs() {
+        let mut hard_clip = Adaa2State::default();
         let mut sine = Adaa2State::default();
         for input in slow_sine(256) {
-            let output = sine.process(&SinWavefolder, input);
-            assert!(output.is_finite());
-            assert!((output - sine_reference(input)).abs() < 2.0e-5);
+            let hard_clip_output = hard_clip.process(&HardClipShaper, input);
+            let sine_output = sine.process(&SinWavefolder, input);
+            assert!((hard_clip_output - reference(&HardClipShaper, input)).abs() < 2.0e-5);
+            assert!((sine_output - reference(&SinWavefolder, input)).abs() < 2.0e-5);
         }
     }
 
@@ -232,15 +289,15 @@ mod tests {
     fn nearly_equal_samples_fall_back_to_midpoint_evaluation() {
         let mut first = Adaa1State::default();
         let mut second = Adaa2State::default();
-        let tanh_shaper = TanhShaper;
-        let sine_wavefolder = SinWavefolder;
+        for input in [-0.75_f32, -0.75 + 1.0e-8, -0.75 - 1.0e-8] {
+            let output = first.process(&TubeShaper, input);
+            assert!(output.is_finite());
+            assert!((output - reference(&TubeShaper, input)).abs() < 2.0e-5);
+        }
         for input in [0.25_f32, 0.25 + 1.0e-8, 0.25 - 1.0e-8] {
-            let first_output = first.process(&tanh_shaper, input);
-            let second_output = second.process(&sine_wavefolder, input);
-            assert!(first_output.is_finite());
-            assert!(second_output.is_finite());
-            assert!((first_output - tanh_reference(input)).abs() < 2.0e-5);
-            assert!((second_output - sine_reference(input)).abs() < 2.0e-5);
+            let output = second.process(&HardClipShaper, input);
+            assert!(output.is_finite());
+            assert!((output - reference(&HardClipShaper, input)).abs() < 2.0e-5);
         }
     }
 

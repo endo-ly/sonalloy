@@ -12,11 +12,12 @@ use crate::asset::{AssetError, PreparedConvolutionAsset};
 use crate::definition::{
     BitcrusherProcessorDefinition, ChorusProcessorDefinition, CompressorProcessorDefinition,
     ConvolutionProcessorDefinition, DelayFeedbackMode, DelayProcessorDefinition,
-    DelayTimeDefinition, DelayTimeUnit, DriveProcessorDefinition, DynamicsDetectorDefinition,
-    EnvelopeTransferProcessorDefinition, EqProcessorDefinition, FilterModeDefinition,
-    FilterProcessorDefinition, FlangerProcessorDefinition, FormantProcessorDefinition,
-    FrequencyShifterProcessorDefinition, FrequencyShifterStereoMode, GateProcessorDefinition,
-    LadderFilterProcessorDefinition, LimiterProcessorDefinition, PhaserProcessorDefinition,
+    DelayTimeDefinition, DelayTimeUnit, DriveProcessorDefinition, DriveTopologyDefinition,
+    DynamicsDetectorDefinition, EnvelopeTransferProcessorDefinition, EqProcessorDefinition,
+    EqSlopeDefinition, FilterModeDefinition, FilterProcessorDefinition, FlangerProcessorDefinition,
+    FormantProcessorDefinition, FormantTopologyDefinition, FrequencyShifterProcessorDefinition,
+    FrequencyShifterStereoMode, GateProcessorDefinition, LadderFilterProcessorDefinition,
+    LimiterProcessorDefinition, OversamplingModeDefinition, PhaserProcessorDefinition,
     ProcessorDefinition, ResonatorProcessorDefinition, ReverbProcessorDefinition, ReverbTopology,
     SpectralMorphProcessorDefinition, TransientShaperProcessorDefinition,
     VocoderProcessorDefinition,
@@ -52,12 +53,20 @@ pub struct CompiledFilterProcessor {
 }
 
 /// Compiled drive processor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompiledDriveProcessor {
     /// Amount handle.
     pub amount: ParameterHandle,
     /// Mix handle.
     pub mix: ParameterHandle,
+    /// Nonlinear transfer curve.
+    pub topology: DriveTopologyDefinition,
+    /// Oversampling applied by the nonlinear stage.
+    pub oversampling: OversamplingModeDefinition,
+    /// High-pass cutoff applied before the nonlinear stage.
+    pub pre_high_pass_hz: f32,
+    /// Low-pass cutoff applied after the nonlinear stage.
+    pub post_low_pass_hz: f32,
 }
 
 /// Dynamic parameter handles used by a three-band equalizer.
@@ -65,10 +74,14 @@ pub struct CompiledDriveProcessor {
 pub struct CompiledEqParameters {
     /// Low-shelf gain handle.
     pub low_gain_db: ParameterHandle,
+    /// Low-shelf Q handle.
+    pub low_q: ParameterHandle,
     /// Mid peaking gain handle.
     pub mid_gain_db: ParameterHandle,
     /// High-shelf gain handle.
     pub high_gain_db: ParameterHandle,
+    /// High-shelf Q handle.
+    pub high_q: ParameterHandle,
 }
 
 /// Compiled three-band equalizer processor.
@@ -82,7 +95,15 @@ pub struct CompiledEqProcessor {
     pub mid_q: f32,
     /// High-shelf midpoint.
     pub high_frequency_hz: f32,
-    /// Dynamic gain bindings.
+    /// High-pass cutoff applied before the shelves.
+    pub high_pass_hz: Option<f32>,
+    /// High-pass slope.
+    pub high_pass_slope: EqSlopeDefinition,
+    /// Low-pass cutoff applied after the shelves.
+    pub low_pass_hz: Option<f32>,
+    /// Low-pass slope.
+    pub low_pass_slope: EqSlopeDefinition,
+    /// Dynamic gain and Q bindings.
     pub parameters: CompiledEqParameters,
 }
 
@@ -122,10 +143,14 @@ pub struct CompiledBitcrusherParameters {
 }
 
 /// Compiled bitcrusher processor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompiledBitcrusherProcessor {
     /// Dynamic parameter bindings.
     pub parameters: CompiledBitcrusherParameters,
+    /// Whether TPDF dither is applied before quantization.
+    pub dither: bool,
+    /// Optional reconstruction low-pass cutoff.
+    pub post_filter_hz: Option<f32>,
 }
 
 /// Dynamic parameter handles used by a ladder filter.
@@ -146,6 +171,10 @@ pub struct CompiledLadderFilterProcessor {
     pub parameters: CompiledLadderFilterParameters,
     /// Process-rate-specific safe cutoff maximum.
     pub effective_max_cutoff_hz: f32,
+    /// Passband gain compensation applied with the resonance feedback.
+    pub passband_compensation: f32,
+    /// Oversampling applied by the nonlinear filter core.
+    pub oversampling: OversamplingModeDefinition,
 }
 
 /// Dynamic parameter handles used by a formant processor.
@@ -168,6 +197,8 @@ pub struct CompiledFormantProcessor {
     pub profiles: Box<[CompiledFormantProfile]>,
     /// Dynamic parameter bindings.
     pub parameters: CompiledFormantProcessorParameters,
+    /// Band-pass ordering used by the filter bank.
+    pub topology: FormantTopologyDefinition,
 }
 
 /// Dynamic parameter handles used by a frequency shifter.
@@ -997,6 +1028,8 @@ fn compile_ladder_filter_processor(
             drive: processor_parameter_handle(catalog, placement, layer_id, &value.id, "drive"),
         },
         effective_max_cutoff_hz: effective_max_cutoff(sample_rate),
+        passband_compensation: value.passband_compensation,
+        oversampling: value.oversampling,
     })
 }
 
@@ -1008,7 +1041,14 @@ fn compile_drive_processor(
 ) -> CompiledProcessorKind {
     let amount = processor_parameter_handle(catalog, placement, layer_id, &value.id, "amount");
     let mix = processor_parameter_handle(catalog, placement, layer_id, &value.id, "mix");
-    CompiledProcessorKind::Drive(CompiledDriveProcessor { amount, mix })
+    CompiledProcessorKind::Drive(CompiledDriveProcessor {
+        amount,
+        mix,
+        topology: value.topology,
+        oversampling: value.oversampling,
+        pre_high_pass_hz: value.pre_high_pass_hz,
+        post_low_pass_hz: value.post_low_pass_hz,
+    })
 }
 
 fn compile_eq_processor(
@@ -1034,6 +1074,7 @@ fn compile_eq_processor(
             &value.id,
             "low_gain_db",
         ),
+        low_q: processor_parameter_handle(catalog, placement, layer_id, &value.id, "low_q"),
         mid_gain_db: processor_parameter_handle(
             catalog,
             placement,
@@ -1048,12 +1089,17 @@ fn compile_eq_processor(
             &value.id,
             "high_gain_db",
         ),
+        high_q: processor_parameter_handle(catalog, placement, layer_id, &value.id, "high_q"),
     };
     CompiledProcessorKind::Eq(CompiledEqProcessor {
         low_frequency_hz: value.low_frequency_hz,
         mid_frequency_hz: value.mid_frequency_hz,
         mid_q: value.mid_q,
         high_frequency_hz: value.high_frequency_hz,
+        high_pass_hz: value.high_pass_hz,
+        high_pass_slope: value.high_pass_slope,
+        low_pass_hz: value.low_pass_hz,
+        low_pass_slope: value.low_pass_slope,
         parameters,
     })
 }
@@ -1103,6 +1149,7 @@ fn compile_formant_processor(
             throat: processor_parameter_handle(catalog, placement, layer_id, &value.id, "throat"),
             mix: processor_parameter_handle(catalog, placement, layer_id, &value.id, "mix"),
         },
+        topology: value.topology,
     })
 }
 
@@ -1174,6 +1221,8 @@ fn compile_bitcrusher_processor(
             ),
             mix: processor_parameter_handle(catalog, placement, layer_id, &value.id, "mix"),
         },
+        dither: value.dither,
+        post_filter_hz: value.post_filter_hz,
     })
 }
 
@@ -2025,6 +2074,10 @@ mod tests {
                 id: "layer_drive".to_owned(),
                 amount: 0.2,
                 mix: 0.4,
+                topology: crate::definition::DriveTopologyDefinition::default(),
+                oversampling: crate::definition::OversamplingModeDefinition::default(),
+                pre_high_pass_hz: 20.0,
+                post_low_pass_hz: 18_000.0,
             }),
         ];
         source.voice_processors.push(ProcessorDefinition::Drive(
@@ -2032,6 +2085,10 @@ mod tests {
                 id: "glue".to_owned(),
                 amount: 0.1,
                 mix: 0.2,
+                topology: crate::definition::DriveTopologyDefinition::default(),
+                oversampling: crate::definition::OversamplingModeDefinition::default(),
+                pre_high_pass_hz: 20.0,
+                post_low_pass_hz: 18_000.0,
             },
         ));
         source.global_processors.push(ProcessorDefinition::Delay(
@@ -2077,6 +2134,8 @@ mod tests {
                     cutoff_hz: 850.0,
                     resonance: 0.7,
                     drive: 0.3,
+                    passband_compensation: 0.5,
+                    oversampling: crate::definition::OversamplingModeDefinition::default(),
                 },
             ));
         source.voice_processors = vec![
@@ -2265,6 +2324,10 @@ mod tests {
                 id: "master_drive".to_owned(),
                 amount: 0.1,
                 mix: 0.2,
+                topology: crate::definition::DriveTopologyDefinition::default(),
+                oversampling: crate::definition::OversamplingModeDefinition::default(),
+                pre_high_pass_hz: 20.0,
+                post_low_pass_hz: 18_000.0,
             },
         ));
         source.modulation = Some(crate::definition::ModulationDefinition {

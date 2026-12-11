@@ -129,6 +129,63 @@ fn default_reverb_early_reflections_mix() -> f32 {
     0.25
 }
 
+fn default_ladder_passband_compensation() -> f32 {
+    0.5
+}
+
+fn default_eq_q() -> f32 {
+    std::f32::consts::FRAC_1_SQRT_2
+}
+
+fn default_drive_pre_high_pass_hz() -> f32 {
+    20.0
+}
+
+fn default_drive_post_low_pass_hz() -> f32 {
+    18_000.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Slope of an equalizer high-pass or low-pass section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EqSlopeDefinition {
+    /// Single second-order Butterworth section.
+    #[default]
+    Db12,
+    /// Two cascaded second-order Butterworth sections.
+    Db24,
+}
+
+/// Ordering of the five formant band-pass filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FormantTopologyDefinition {
+    /// Summed band-pass filters with alternating polarity.
+    #[default]
+    Parallel,
+    /// Cascaded peaking filters.
+    Cascade,
+}
+
+/// Nonlinear transfer curve used by the drive processor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveTopologyDefinition {
+    /// Symmetric `tanh` saturation.
+    #[default]
+    SoftClip,
+    /// Asymmetric tube saturation with even harmonics.
+    Tube,
+    /// Hard clipping.
+    HardClip,
+    /// Sine wavefolding.
+    Fold,
+}
+
 /// Output mode selected from the state-variable filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -171,6 +228,12 @@ pub struct LadderFilterProcessorDefinition {
     pub resonance: f32,
     /// Normalized input drive.
     pub drive: f32,
+    /// Passband gain compensation applied with the resonance feedback.
+    #[serde(default = "default_ladder_passband_compensation")]
+    pub passband_compensation: f32,
+    /// Oversampling applied by the nonlinear filter core.
+    #[serde(default = "default_oversampling_2x")]
+    pub oversampling: OversamplingModeDefinition,
 }
 
 /// Soft-clipping drive processor settings.
@@ -179,10 +242,22 @@ pub struct LadderFilterProcessorDefinition {
 pub struct DriveProcessorDefinition {
     /// Stable processor identifier.
     pub id: String,
-    /// Soft-clipping amount.
+    /// Saturation amount.
     pub amount: f32,
     /// Dry/wet mix.
     pub mix: f32,
+    /// Nonlinear transfer curve.
+    #[serde(default)]
+    pub topology: DriveTopologyDefinition,
+    /// Oversampling applied by the nonlinear stage.
+    #[serde(default = "default_oversampling_2x")]
+    pub oversampling: OversamplingModeDefinition,
+    /// High-pass cutoff applied before the nonlinear stage in Hz.
+    #[serde(default = "default_drive_pre_high_pass_hz")]
+    pub pre_high_pass_hz: f32,
+    /// Low-pass cutoff applied after the nonlinear stage in Hz.
+    #[serde(default = "default_drive_post_low_pass_hz")]
+    pub post_low_pass_hz: f32,
 }
 
 /// Fixed three-band equalizer processor settings.
@@ -205,6 +280,24 @@ pub struct EqProcessorDefinition {
     pub high_frequency_hz: f32,
     /// High-shelf gain in dB.
     pub high_gain_db: f32,
+    /// Low-shelf Q factor.
+    #[serde(default = "default_eq_q")]
+    pub low_q: f32,
+    /// High-shelf Q factor.
+    #[serde(default = "default_eq_q")]
+    pub high_q: f32,
+    /// High-pass cutoff applied before the shelves in Hz.
+    #[serde(default)]
+    pub high_pass_hz: Option<f32>,
+    /// High-pass slope.
+    #[serde(default)]
+    pub high_pass_slope: EqSlopeDefinition,
+    /// Low-pass cutoff applied after the shelves in Hz.
+    #[serde(default)]
+    pub low_pass_hz: Option<f32>,
+    /// Low-pass slope.
+    #[serde(default)]
+    pub low_pass_slope: EqSlopeDefinition,
 }
 
 /// Five-band formant filter bank settings.
@@ -223,6 +316,9 @@ pub struct FormantProcessorDefinition {
     pub profiles: Vec<FormantProfileDefinition>,
     /// Dry/wet mix.
     pub mix: f32,
+    /// Band-pass ordering used by the filter bank.
+    #[serde(default)]
+    pub topology: FormantTopologyDefinition,
 }
 
 /// Tuned feedback resonator processor settings.
@@ -253,6 +349,12 @@ pub struct BitcrusherProcessorDefinition {
     pub sample_rate_ratio: f32,
     /// Dry/wet mix.
     pub mix: f32,
+    /// TPDF dither applied before quantization.
+    #[serde(default = "default_true")]
+    pub dither: bool,
+    /// Optional low-pass cutoff applied to the reduced-rate output in Hz.
+    #[serde(default)]
+    pub post_filter_hz: Option<f32>,
 }
 
 /// Chorus processor settings.
@@ -826,6 +928,13 @@ fn validate_processor_values(
                 0.0..=1.0,
                 "drive must be finite and between 0 and 1",
             );
+            validate_range(
+                diagnostics,
+                format!("{path}.passband_compensation"),
+                value.passband_compensation,
+                0.0..=1.0,
+                "passband_compensation must be finite and between 0 and 1",
+            );
         }
         ProcessorDefinition::Drive(value) => {
             validate_range(
@@ -841,6 +950,20 @@ fn validate_processor_values(
                 value.mix,
                 0.0..=1.0,
                 "mix must be finite and between 0 and 1",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.pre_high_pass_hz"),
+                value.pre_high_pass_hz,
+                10.0..=2_000.0,
+                "pre_high_pass_hz must be finite and between 10 and 2000 Hz",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.post_low_pass_hz"),
+                value.post_low_pass_hz,
+                1_000.0..=20_000.0,
+                "post_low_pass_hz must be finite and between 1000 and 20000 Hz",
             );
         }
         ProcessorDefinition::Eq(value) => {
@@ -893,6 +1016,38 @@ fn validate_processor_values(
                 -24.0..=24.0,
                 "high_gain_db must be finite and between -24 and 24 dB",
             );
+            validate_range(
+                diagnostics,
+                format!("{path}.low_q"),
+                value.low_q,
+                0.25..=4.0,
+                "low_q must be finite and between 0.25 and 4",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.high_q"),
+                value.high_q,
+                0.25..=4.0,
+                "high_q must be finite and between 0.25 and 4",
+            );
+            if let Some(high_pass_hz) = value.high_pass_hz {
+                validate_range(
+                    diagnostics,
+                    format!("{path}.high_pass_hz"),
+                    high_pass_hz,
+                    10.0..=20_000.0,
+                    "high_pass_hz must be finite and between 10 and 20000 Hz",
+                );
+            }
+            if let Some(low_pass_hz) = value.low_pass_hz {
+                validate_range(
+                    diagnostics,
+                    format!("{path}.low_pass_hz"),
+                    low_pass_hz,
+                    20.0..=20_000.0,
+                    "low_pass_hz must be finite and between 20 and 20000 Hz",
+                );
+            }
             if value.low_frequency_hz >= value.mid_frequency_hz
                 || value.mid_frequency_hz >= value.high_frequency_hz
             {
@@ -969,8 +1124,8 @@ fn validate_processor_values(
                 diagnostics,
                 format!("{path}.bit_depth"),
                 value.bit_depth,
-                2.0..=16.0,
-                "bit_depth must be finite and between 2 and 16",
+                1.0..=16.0,
+                "bit_depth must be finite and between 1 and 16",
             );
             validate_range(
                 diagnostics,
@@ -986,6 +1141,15 @@ fn validate_processor_values(
                 0.0..=1.0,
                 "mix must be finite and between 0 and 1",
             );
+            if let Some(post_filter_hz) = value.post_filter_hz {
+                validate_range(
+                    diagnostics,
+                    format!("{path}.post_filter_hz"),
+                    post_filter_hz,
+                    500.0..=20_000.0,
+                    "post_filter_hz must be finite and between 500 and 20000 Hz",
+                );
+            }
         }
         ProcessorDefinition::Chorus(value) => {
             validate_chorus_values(
@@ -1594,6 +1758,8 @@ mod tests {
                 cutoff_hz: 850.0,
                 resonance: 0.7,
                 drive: 0.3,
+                passband_compensation: 0.5,
+                oversampling: crate::definition::OversamplingModeDefinition::default(),
             }),
             ProcessorDefinition::Formant(FormantProcessorDefinition {
                 id: "vowel".to_owned(),
@@ -1602,6 +1768,7 @@ mod tests {
                 throat: 0.55,
                 profiles: vec![extended_formant_profile()],
                 mix: 0.65,
+                topology: FormantTopologyDefinition::default(),
             }),
         ];
         value.voice_processors = vec![
@@ -1697,7 +1864,8 @@ mod tests {
         AssetReference, ConvolutionProcessorDefinition, DelayFeedbackMode,
         DelayProcessorDefinition, DelayTapDefinition, DelayTimeDefinition, DelayTimeUnit,
         DriveProcessorDefinition, FilterModeDefinition, FilterProcessorDefinition,
-        FrequencyShifterProcessorDefinition, ProcessorDefinition, ReverbProcessorDefinition,
+        FormantTopologyDefinition, FrequencyShifterProcessorDefinition, ProcessorDefinition,
+        ReverbProcessorDefinition,
     };
 
     #[test]
@@ -1708,6 +1876,10 @@ mod tests {
                 id: "drive".to_owned(),
                 amount: 0.2,
                 mix: 0.4,
+                topology: crate::definition::DriveTopologyDefinition::default(),
+                oversampling: crate::definition::OversamplingModeDefinition::default(),
+                pre_high_pass_hz: 20.0,
+                post_low_pass_hz: 18_000.0,
             }),
             ProcessorDefinition::Delay(DelayProcessorDefinition {
                 id: "echo".to_owned(),
@@ -1736,6 +1908,10 @@ mod tests {
                 id: "tone".to_owned(),
                 amount: 0.2,
                 mix: 0.4,
+                topology: crate::definition::DriveTopologyDefinition::default(),
+                oversampling: crate::definition::OversamplingModeDefinition::default(),
+                pre_high_pass_hz: 20.0,
+                post_low_pass_hz: 18_000.0,
             }),
         ];
 

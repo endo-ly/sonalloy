@@ -20,12 +20,12 @@ use crate::asset::{
 };
 use crate::definition::{
     AdditiveDefinition, AssetReference, FormantDefinition, GeneratorDefinition, GranularDefinition,
-    ModalDefinition, MonoChannelMode, NoiseColor, OperatorAlgorithm, OperatorModulationDefinition,
-    OperatorModulationMode, OscillatorDefinition, OscillatorWaveform, OversamplingModeDefinition,
-    PhysicalExciterDefinition, PhysicalStringDefinition, SampleNormalizationDefinition,
-    SampleNormalizationMeasure, SampleNormalizationScope, SampleNoteOffBehavior,
-    SamplePlaybackDirection, SampleTimeDefinition, SampleZoneDefinition, SpectralDefinition,
-    UnisonDefinition, WaveSequenceDefinition, WaveSequenceDirection,
+    ModalDefinition, MonoChannelMode, NoiseColor, NonlinearScopeDefinition, OperatorAlgorithm,
+    OperatorModulationDefinition, OperatorModulationMode, OscillatorDefinition, OscillatorWaveform,
+    OversamplingModeDefinition, PhysicalExciterDefinition, PhysicalStringDefinition,
+    SampleNormalizationDefinition, SampleNormalizationMeasure, SampleNormalizationScope,
+    SampleNoteOffBehavior, SamplePlaybackDirection, SampleTimeDefinition, SampleZoneDefinition,
+    SpectralDefinition, UnisonDefinition, WaveSequenceDefinition, WaveSequenceDirection,
     WaveSequenceDurationDefinition, WaveSequenceStepPlayback, WavetableDefinition,
 };
 use crate::diagnostics::{Diagnostic, DiagnosticCode};
@@ -240,6 +240,8 @@ pub struct CompiledOscillator {
     pub dc_blocker: bool,
     /// Static Unison component configuration.
     pub unison: Arc<CompiledUnison>,
+    /// Scope of the nonlinear oscillator stages.
+    pub nonlinear_scope: NonlinearScopeDefinition,
 }
 
 /// Compiled noise settings.
@@ -931,6 +933,7 @@ pub(super) fn compile_generator(
             wavefold,
             feedback,
             unison,
+            nonlinear_scope,
         }) => {
             let pulse_width = matches!(waveform, OscillatorWaveform::Pulse { .. })
                 .then(|| generator_parameter_handle(catalog, layer_id, PULSE_WIDTH));
@@ -975,6 +978,7 @@ pub(super) fn compile_generator(
                     unison_detune,
                     unison_spread,
                 },
+                nonlinear_scope: *nonlinear_scope,
                 dc_blocker: phase_distortion.is_some()
                     || wavefold.is_some()
                     || oscillator_feedback.is_some(),
@@ -2470,6 +2474,7 @@ mod tests {
                 wavefold: None,
                 feedback: None,
                 unison: None,
+                nonlinear_scope: crate::definition::NonlinearScopeDefinition::default(),
             });
         let pulse = compile_instrument(&pulse_definition, &context())
             .instrument

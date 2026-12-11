@@ -1,8 +1,11 @@
 use crate::compiler::{CompiledResonatorProcessor, GeneratorOutputMode};
 use crate::process::{ProcessError, ProcessorFailureKind};
 
-use super::super::fractional_delay::FractionalDelayLine;
+use super::super::dsp::DcBlocker;
+use super::super::fractional_delay::{FractionalDelayLine, cubic_phase_delay};
 use super::ValueSpan;
+
+const LOOP_DC_CUTOFF_HZ: f64 = 5.0;
 
 pub(crate) struct ResonatorRuntime {
     sample_rate: f32,
@@ -14,6 +17,7 @@ pub(crate) struct ResonatorRuntime {
 struct ResonatorChannel {
     delay: FractionalDelayLine,
     damping_state: f32,
+    dc_blocker: DcBlocker,
 }
 
 impl ResonatorRuntime {
@@ -24,12 +28,13 @@ impl ResonatorRuntime {
         Self {
             sample_rate: compiled.sample_rate,
             max_delay_frames: compiled.max_delay_frames,
-            left: ResonatorChannel::new(compiled.max_delay_frames),
+            left: ResonatorChannel::new(compiled.max_delay_frames, compiled.sample_rate),
             right: match output_mode {
                 GeneratorOutputMode::Mono => None,
-                GeneratorOutputMode::Stereo => {
-                    Some(ResonatorChannel::new(compiled.max_delay_frames))
-                }
+                GeneratorOutputMode::Stereo => Some(ResonatorChannel::new(
+                    compiled.max_delay_frames,
+                    compiled.sample_rate,
+                )),
             },
         }
     }
@@ -102,16 +107,18 @@ impl ResonatorRuntime {
 }
 
 impl ResonatorChannel {
-    fn new(max_delay_frames: usize) -> Self {
+    fn new(max_delay_frames: usize, sample_rate: f32) -> Self {
         Self {
             delay: FractionalDelayLine::new(max_delay_frames),
             damping_state: 0.0,
+            dc_blocker: DcBlocker::new(f64::from(sample_rate), LOOP_DC_CUTOFF_HZ),
         }
     }
 
     fn reset(&mut self) {
         self.delay.reset();
         self.damping_state = 0.0;
+        self.dc_blocker.reset();
     }
 }
 
@@ -126,6 +133,8 @@ fn process_channel(
     mix: ValueSpan,
     buffer: &mut [f32],
 ) -> Result<(), ProcessError> {
+    #[allow(clippy::cast_precision_loss)]
+    let max_delay = max_delay_frames as f32 - 1.0;
     for index in 0..buffer.len() {
         let input = buffer[index];
         let frequency = frequency_hz.value_at(index, buffer.len());
@@ -137,26 +146,31 @@ fn process_channel(
             || !decay.is_finite()
             || !damping.is_finite()
             || !mix.is_finite()
+            || frequency <= 0.0
+            || decay <= 0.0
         {
             return Err(ProcessError::ProcessorFailure {
                 kind: ProcessorFailureKind::NonFinite,
             });
         }
-        #[allow(clippy::cast_precision_loss)]
-        let max_delay = max_delay_frames as f32 - 1.0;
-        let delay_frames = (sample_rate / frequency).clamp(1.0, max_delay);
-        let delayed = channel.delay.read(delay_frames)?;
-        let max_cutoff = 18_000.0_f32.min(sample_rate * 0.45);
-        let cutoff = 200.0 + (1.0 - damping).powi(2) * (max_cutoff - 200.0);
-        let damping_coefficient = (-2.0 * std::f32::consts::PI * cutoff / sample_rate).exp();
+
+        let delay_frames = compensated_delay(
+            channel,
+            f64::from(sample_rate),
+            f64::from(frequency),
+            f64::from(damping),
+        )
+        .clamp(1.0, f64::from(max_delay));
+        #[allow(clippy::cast_possible_truncation)]
+        let delayed = channel.delay.read(delay_frames as f32)?;
+        let damping_coefficient = damping.clamp(0.0, 1.0) * 0.85;
         channel.damping_state =
             (1.0 - damping_coefficient) * delayed + damping_coefficient * channel.damping_state;
-        let loop_period = 1.0 / frequency;
-        let feedback = 10.0_f32.powf(-3.0 * loop_period / decay);
-        channel
-            .delay
-            .write(input + channel.damping_state * feedback)?;
-        let output = input * (1.0 - mix) + channel.damping_state * mix;
+        let dc_free = channel.dc_blocker.process(channel.damping_state);
+        let feedback = 10.0_f32.powf(-3.0 / (decay * frequency));
+        let next = soft_limit(input + feedback * dc_free);
+        channel.delay.write(next)?;
+        let output = input + (dc_free - input) * mix;
         if !output.is_finite() {
             return Err(ProcessError::ProcessorFailure {
                 kind: ProcessorFailureKind::NonFinite,
@@ -165,6 +179,38 @@ fn process_channel(
         buffer[index] = output;
     }
     Ok(())
+}
+
+fn compensated_delay(
+    channel: &ResonatorChannel,
+    sample_rate: f64,
+    frequency: f64,
+    damping: f64,
+) -> f64 {
+    let omega = std::f64::consts::TAU * frequency / sample_rate;
+    if omega <= 0.0 {
+        return 1.0;
+    }
+    let coefficient = damping.clamp(0.0, 1.0) * 0.85;
+    let phase_delay = (coefficient * omega.sin()).atan2(1.0 - coefficient * omega.cos()) / omega;
+    let dc_delay = -channel.dc_blocker.phase_lead_rad(omega) / omega;
+    let target = sample_rate / frequency - phase_delay - dc_delay;
+    #[allow(clippy::cast_possible_truncation)]
+    let mut delay = target;
+    for _ in 0..3 {
+        #[allow(clippy::cast_possible_truncation)]
+        let interpolated = cubic_phase_delay(delay as f32, omega);
+        delay += target - interpolated;
+    }
+    delay
+}
+
+fn soft_limit(value: f32) -> f32 {
+    if value.abs() <= 1.0 {
+        value
+    } else {
+        value.signum() * (1.0 + (value.abs() - 1.0).tanh())
+    }
 }
 
 #[cfg(test)]
@@ -176,9 +222,7 @@ mod tests {
     use crate::parameter::ParameterHandle;
     use crate::runtime::modulation::ValueSpan;
 
-    fn span(value: f32) -> ValueSpan {
-        ValueSpan::linear(value, value)
-    }
+    use super::super::test_support::{assert_block_size_and_reset_determinism, span, subspan};
 
     fn runtime() -> ResonatorRuntime {
         ResonatorRuntime::new(
@@ -196,41 +240,120 @@ mod tests {
         )
     }
 
-    fn impulse_response(frequency_hz: f32, decay_seconds: f32) -> Vec<f32> {
-        let mut runtime = runtime();
-        let mut buffer = vec![0.0; 4_096];
-        buffer[0] = 1.0;
-        runtime
-            .process_mono(
-                span(frequency_hz),
-                span(decay_seconds),
-                span(0.35),
-                span(1.0),
-                &mut buffer,
-            )
-            .expect("resonator processes");
-        buffer
+    fn measured_frequency(samples: &[f32], expected_hz: f64) -> f64 {
+        let length = samples.len().min(32_768);
+        let start = (samples.len() - length) / 2;
+        let window: Vec<f64> = (0..length)
+            .map(|index| {
+                #[allow(clippy::cast_precision_loss)]
+                let phase = std::f64::consts::TAU * index as f64 / (length - 1) as f64;
+                0.5 - 0.5 * phase.cos()
+            })
+            .collect();
+        let magnitude = |frequency_hz: f64| {
+            let omega = std::f64::consts::TAU * frequency_hz / 48_000.0;
+            let mut real = 0.0;
+            let mut imaginary = 0.0;
+            for (index, sample) in samples[start..start + length].iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let phase = omega * (start + index) as f64;
+                real += f64::from(*sample) * window[index] * phase.cos();
+                imaginary -= f64::from(*sample) * window[index] * phase.sin();
+            }
+            real.hypot(imaginary)
+        };
+        let step = expected_hz * 0.04 / 400.0;
+        let mut best = expected_hz * 0.98;
+        let mut best_value = f64::NEG_INFINITY;
+        for index in 0..=400 {
+            #[allow(clippy::cast_precision_loss)]
+            let frequency = expected_hz * 0.98 + step * f64::from(index);
+            let value = magnitude(frequency);
+            if value > best_value {
+                best_value = value;
+                best = frequency;
+            }
+        }
+        let left = magnitude(best - step);
+        let center = magnitude(best);
+        let right = magnitude(best + step);
+        let denominator = left - 2.0 * center + right;
+        best + 0.5 * step * (left - right) / denominator
     }
 
     #[test]
-    fn frequency_and_decay_change_the_impulse_response() {
-        let low = impulse_response(220.0, 0.55);
-        let high = impulse_response(440.0, 0.55);
-        let short = impulse_response(330.0, 0.05);
-        let long = impulse_response(330.0, 1.0);
-        assert!(
-            low.iter()
-                .zip(&high)
-                .any(|(left, right)| (left - right).abs() > 1.0e-4)
+    fn impulse_response_tracks_the_requested_pitch() {
+        for (frequency_hz, damping) in [
+            (110.0_f32, 0.5_f32),
+            (440.0, 0.5),
+            (2_000.0, 0.0),
+            (6_000.0, 0.0),
+        ] {
+            let mut runtime = runtime();
+            let mut buffer = vec![0.0; 96_000];
+            buffer[0] = 1.0;
+            runtime
+                .process_mono(
+                    span(frequency_hz),
+                    span(50.0),
+                    span(damping),
+                    span(1.0),
+                    &mut buffer,
+                )
+                .expect("resonator renders");
+            let measured = measured_frequency(&buffer, f64::from(frequency_hz));
+            let cents = 1_200.0 * (measured / f64::from(frequency_hz)).log2();
+            assert!(
+                cents.abs() < 1.0,
+                "{frequency_hz} Hz measured at {measured} Hz ({cents} cents)"
+            );
+        }
+    }
+
+    #[test]
+    fn sustained_overdrive_stays_bounded_and_centered() {
+        let mut runtime = runtime();
+        let mut buffer = vec![2.0; 48_000];
+        runtime
+            .process_mono(span(220.0), span(5.0), span(0.2), span(1.0), &mut buffer)
+            .expect("overdriven resonator renders");
+        let maximum = buffer
+            .iter()
+            .fold(0.0_f32, |value, sample| value.max(sample.abs()));
+        #[allow(clippy::cast_precision_loss)]
+        let mean = buffer[44_000..].iter().sum::<f32>() / 4_000.0;
+        assert!(maximum < 2.1, "maximum {maximum}");
+        assert!(mean.abs() < 1.0e-3, "dc offset {mean}");
+    }
+
+    #[test]
+    fn process_is_block_size_independent_and_deterministic() {
+        #[allow(clippy::cast_precision_loss)]
+        let input: Vec<f32> = (0..256)
+            .map(|index| (index as f32 * 0.19).sin() * 0.3)
+            .collect();
+        let frequency = ValueSpan::linear(120.0, 4_000.0);
+        let decay = ValueSpan::linear(0.1, 2.0);
+        let damping = ValueSpan::linear(0.0, 0.9);
+        let mix = ValueSpan::linear(0.2, 1.0);
+        assert_block_size_and_reset_determinism(
+            &input,
+            &[1, 16, 32, 128],
+            1.0e-5,
+            |_| runtime(),
+            |runtime, buffer, offset, frames| {
+                let end = offset + buffer.len();
+                runtime
+                    .process_mono(
+                        subspan(frequency, offset, end, frames),
+                        subspan(decay, offset, end, frames),
+                        subspan(damping, offset, end, frames),
+                        subspan(mix, offset, end, frames),
+                        buffer,
+                    )
+                    .expect("resonator renders");
+            },
+            ResonatorRuntime::reset,
         );
-        let short_tail = short[1_024..]
-            .iter()
-            .map(|sample| sample * sample)
-            .sum::<f32>();
-        let long_tail = long[1_024..]
-            .iter()
-            .map(|sample| sample * sample)
-            .sum::<f32>();
-        assert!(long_tail > short_tail * 2.0);
     }
 }

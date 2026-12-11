@@ -370,3 +370,99 @@ fn backend_reports_capabilities() {
         }
     );
 }
+
+#[test]
+fn triangle_reset_at_arbitrary_phase_has_no_transient() {
+    for phase in [0.13_f32, 0.37, 0.71] {
+        let mut oscillator = DspOscillator::new().expect("oscillator allocation");
+        oscillator
+            .prepare(48_000.0, DspOscillatorWaveform::Triangle)
+            .expect("triangle preparation");
+        oscillator.reset_phase(phase).expect("triangle phase reset");
+        let mut output = [0.0_f32; 480];
+        oscillator
+            .process(100.0, &mut output)
+            .expect("triangle process");
+        assert!(output.iter().all(|sample| sample.is_finite()));
+        let maximum = output
+            .iter()
+            .fold(0.0_f32, |value, sample| value.max(sample.abs()));
+        #[allow(clippy::cast_precision_loss)]
+        let mean = output.iter().sum::<f32>() / output.len() as f32;
+        assert!(maximum > 0.9 && maximum < 1.1, "phase {phase}: {maximum}");
+        assert!(mean.abs() < 0.01, "phase {phase}: {mean}");
+    }
+}
+
+#[test]
+fn hard_sync_initial_phase_is_applied_and_deterministic() {
+    let mut oscillator = sonalloy_dsp_sys::DspVariableOscillator::new().expect("oscillator");
+    oscillator
+        .prepare(48_000.0, DspOscillatorWaveform::Saw)
+        .expect("hard sync preparation");
+
+    oscillator.reset_phase(0.25).expect("initial phase");
+    let mut first = [0.0_f32; 256];
+    oscillator
+        .process(220.0, 660.0, 0.5, &mut first)
+        .expect("hard sync process");
+    oscillator.reset_phase(0.25).expect("repeated phase");
+    let mut repeated = [0.0_f32; 256];
+    oscillator
+        .process(220.0, 660.0, 0.5, &mut repeated)
+        .expect("hard sync repeat");
+    assert!(
+        first
+            .iter()
+            .zip(&repeated)
+            .all(|(left, right)| left.to_bits() == right.to_bits())
+    );
+
+    oscillator.reset_phase(0.75).expect("shifted phase");
+    let mut shifted = [0.0_f32; 256];
+    oscillator
+        .process(220.0, 660.0, 0.5, &mut shifted)
+        .expect("hard sync shifted");
+    assert!(
+        first
+            .iter()
+            .zip(&shifted)
+            .any(|(left, right)| (left - right).abs() > 0.01)
+    );
+    assert_eq!(oscillator.reset_phase(1.5), Err(DspError::InvalidArgument));
+}
+
+#[test]
+fn frequency_ramp_tracks_the_double_precision_geometric_curve() {
+    let mut oscillator = DspOscillator::new().expect("oscillator allocation");
+    oscillator
+        .prepare(48_000.0, DspOscillatorWaveform::Sine)
+        .expect("oscillator preparation");
+    let mut ramped = [0.0_f32; 4_096];
+    oscillator
+        .process_ramp(1_000.0, 2_000.0, &mut ramped)
+        .expect("frequency ramp");
+
+    let mut reference_oscillator = DspOscillator::new().expect("oscillator allocation");
+    reference_oscillator
+        .prepare(48_000.0, DspOscillatorWaveform::Sine)
+        .expect("oscillator preparation");
+    let log_ratio = (2_000.0_f64 / 1_000.0).ln();
+    let mut reference = [0.0_f32; 4_096];
+    let reference_frames = reference.len();
+    for (index, sample) in reference.iter_mut().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let position = index as f64 / reference_frames as f64;
+        #[allow(clippy::cast_possible_truncation)]
+        let frequency = (1_000.0 * (log_ratio * position).exp()) as f32;
+        reference_oscillator
+            .process(frequency, std::slice::from_mut(sample))
+            .expect("reference process");
+    }
+    let difference = ramped
+        .iter()
+        .zip(&reference)
+        .map(|(left, right)| (left - right).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(difference < 1.0e-4, "ramp difference {difference}");
+}

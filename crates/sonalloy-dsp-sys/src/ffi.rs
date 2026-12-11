@@ -99,6 +99,10 @@ unsafe extern "C" {
     pub(crate) fn sonalloy_dsp_variable_oscillator_reset(
         handle: *mut DspVariableOscillator,
     ) -> c_int;
+    pub(crate) fn sonalloy_dsp_variable_oscillator_reset_phase(
+        handle: *mut DspVariableOscillator,
+        phase: c_float,
+    ) -> c_int;
     pub(crate) fn sonalloy_dsp_variable_oscillator_process(
         handle: *mut DspVariableOscillator,
         master_frequency_hz: c_float,

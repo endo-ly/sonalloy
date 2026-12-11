@@ -663,6 +663,7 @@ pub(crate) mod tests {
                     wavefold: None,
                     feedback: None,
                     unison: None,
+                    nonlinear_scope: crate::definition::NonlinearScopeDefinition::default(),
                 }),
                 processors: Vec::new(),
             }],

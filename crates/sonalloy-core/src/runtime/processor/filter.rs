@@ -164,7 +164,13 @@ fn coefficients(
         });
     }
     let q = q_for_resonance(resonance);
-    Ok(SvfCoefficients::compute(sample_rate, mode, cutoff_hz, q))
+    Ok(SvfCoefficients::compute(
+        sample_rate,
+        mode,
+        cutoff_hz,
+        q,
+        0.0,
+    ))
 }
 
 fn q_for_resonance(resonance: f32) -> f32 {

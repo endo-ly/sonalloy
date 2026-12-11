@@ -641,6 +641,7 @@ fn missing_required_wavetable_asset_rejects_the_instrument() {
             wavefold: None,
             feedback: None,
             unison: None,
+            nonlinear_scope: sonalloy_core::NonlinearScopeDefinition::default(),
         });
     definition.layers.push(fallback);
     let result = compile_instrument(

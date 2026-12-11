@@ -93,6 +93,20 @@ pub struct OscillatorDefinition {
     /// Optional unison configuration.
     #[serde(default)]
     pub unison: Option<UnisonDefinition>,
+    /// Scope of the nonlinear waveshaping and wavefolding stages.
+    #[serde(default)]
+    pub nonlinear_scope: NonlinearScopeDefinition,
+}
+
+/// Scope of the nonlinear oscillator stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NonlinearScopeDefinition {
+    /// Apply the nonlinear stages once after the unison sum.
+    #[default]
+    PostMix,
+    /// Apply the nonlinear stages to each unison voice before the sum.
+    PerVoice,
 }
 
 /// Hard-sync oscillator settings.
@@ -1609,15 +1623,6 @@ pub(super) fn validate_oscillator(
                 .with_path(format!("{path}.generator.oscillator.hard_sync")),
             );
         }
-        if oscillator.phase.is_finite() && oscillator.phase.total_cmp(&0.0).is_ne() {
-            diagnostics.push(
-                Diagnostic::error(
-                    DiagnosticCode::DefinitionError,
-                    "hard sync requires zero oscillator phase",
-                )
-                .with_path(format!("{path}.generator.oscillator.phase")),
-            );
-        }
     }
     if let Some(waveshaping) = oscillator.waveshaping {
         validate_range(
@@ -1635,15 +1640,6 @@ pub(super) fn validate_oscillator(
             &format!("{path}.generator.oscillator.unison"),
             unison,
         );
-        if oscillator.hard_sync.is_some() && unison.phase_spread.total_cmp(&0.0).is_ne() {
-            diagnostics.push(
-                Diagnostic::error(
-                    DiagnosticCode::DefinitionError,
-                    "hard sync does not support non-zero phase spread",
-                )
-                .with_path(format!("{path}.generator.oscillator.unison.phase_spread")),
-            );
-        }
     }
 }
 
@@ -2776,6 +2772,7 @@ mod tests {
             wavefold: None,
             feedback: None,
             unison: None,
+            nonlinear_scope: crate::definition::NonlinearScopeDefinition::default(),
         });
         assert_eq!(value.validate(), Vec::new());
 
