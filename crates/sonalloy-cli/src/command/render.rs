@@ -2278,6 +2278,7 @@ fn analyze_audio(
         audio,
         AudioAnalysisOptions {
             reference_frequency_hz,
+            max_fft_size: None,
         },
     )
     .map_err(|error| CliFailure {

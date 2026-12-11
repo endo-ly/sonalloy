@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod asset;
 pub mod compiler;
+mod correlation;
 pub mod definition;
 pub mod diagnostics;
 pub mod parameter;
@@ -11,8 +12,8 @@ pub mod trace;
 
 pub use analysis::{
     ActivityAnalysis, AudioAnalysis, AudioAnalysisError, AudioAnalysisOptions, ContinuityAnalysis,
-    LevelAnalysis, SpectralBand, SpectralPeak, SpectrumAnalysis, StereoAnalysis,
-    analyze_rendered_audio,
+    LevelAnalysis, SegmentMetrics, SpectralBand, SpectralPeak, SpectrumAnalysis, StereoAnalysis,
+    TemporalSegmentAnalysis, analyze_rendered_audio,
 };
 pub use asset::{
     AudioFileError, AudioFileMetadata, PreparedAudio, PreparedAudioChannels, SampleMetadata,
@@ -64,9 +65,9 @@ pub use definition::{
     InstrumentRecommendedRange, LayerDefinition, LayerTriggerDefinition, LayerTriggerEvent,
     LimiterProcessorDefinition, ModalDefinition, ModulationDepthControl, ModulationDepthDefinition,
     ModulationDurationDefinition, ModulationDurationUnit, ModulationRateDefinition,
-    ModulationRateUnit, ModulationSegmentCurve, MsegDefinition, MsegLoopDefinition,
-    MsegSegmentDefinition, NoiseColor, NoiseDefinition, OperatorAlgorithm, OperatorDefinition,
-    OperatorModulationDefinition, OperatorModulationMode, OscillatorDefinition,
+    ModulationRateUnit, ModulationSegmentCurve, MonoChannelMode, MsegDefinition,
+    MsegLoopDefinition, MsegSegmentDefinition, NoiseColor, NoiseDefinition, OperatorAlgorithm,
+    OperatorDefinition, OperatorModulationDefinition, OperatorModulationMode, OscillatorDefinition,
     OscillatorFeedbackDefinition, OscillatorWaveform, PerformanceDefinition,
     PhaseDistortionDefinition, PhaserProcessorDefinition, PhysicalExciterDefinition,
     PhysicalStringDefinition, PortamentoDefinition, ProcessorDefinition,

@@ -454,6 +454,19 @@ pub enum WaveSequenceStepPlayback {
     Loop,
 }
 
+/// Channel selection mode used when preparing mono assets from stereo WAV files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonoChannelMode {
+    /// Average left and right channels `(L + R) / 2`.
+    #[default]
+    Mid,
+    /// Extract the left channel only.
+    Left,
+    /// Extract the right channel only.
+    Right,
+}
+
 /// Wavetable generator settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -462,6 +475,9 @@ pub struct WavetableDefinition {
     pub asset: AssetReference,
     /// Number of samples in one periodic frame.
     pub frame_length: u16,
+    /// Channel extraction mode applied when the source WAV is stereo.
+    #[serde(default)]
+    pub channel_mode: MonoChannelMode,
     /// Initial position between the first and last frame.
     pub position: f32,
     /// Whether Note On restores the initial phase.
@@ -2447,13 +2463,13 @@ mod tests {
     use crate::definition::tests::definition;
     use crate::definition::{
         AdsrDefinition, AssetReference, GeneratorDefinition, InstrumentDefinition,
-        LayerTriggerDefinition, LayerTriggerEvent, NoiseColor, NoiseDefinition, OperatorAlgorithm,
-        OperatorDefinition, OperatorModulationDefinition, OperatorModulationMode,
-        OscillatorDefinition, OscillatorWaveform, SampleDefinition, SampleInterpolation,
-        SampleLoopDefinition, SampleNormalizationDefinition, SampleNormalizationMeasure,
-        SampleNormalizationScope, SampleNoteOffBehavior, SamplePlaybackDirection,
-        SampleRegionDefinition, SampleTimeDefinition, SampleZoneDefinition,
-        SampleZonePlaybackDefinition, UnisonDefinition, WavetableDefinition,
+        LayerTriggerDefinition, LayerTriggerEvent, MonoChannelMode, NoiseColor, NoiseDefinition,
+        OperatorAlgorithm, OperatorDefinition, OperatorModulationDefinition,
+        OperatorModulationMode, OscillatorDefinition, OscillatorWaveform, SampleDefinition,
+        SampleInterpolation, SampleLoopDefinition, SampleNormalizationDefinition,
+        SampleNormalizationMeasure, SampleNormalizationScope, SampleNoteOffBehavior,
+        SamplePlaybackDirection, SampleRegionDefinition, SampleTimeDefinition,
+        SampleZoneDefinition, SampleZonePlaybackDefinition, UnisonDefinition, WavetableDefinition,
     };
     use crate::diagnostics::DiagnosticCode;
     use crate::{
@@ -2799,6 +2815,7 @@ mod tests {
                 sha256: None,
             },
             frame_length: 64,
+            channel_mode: MonoChannelMode::Mid,
             position: 0.0,
             phase_reset: true,
             phase: 0.0,

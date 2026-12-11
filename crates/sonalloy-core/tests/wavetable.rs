@@ -4,9 +4,9 @@ use std::sync::Arc;
 use approx::assert_relative_eq;
 use sonalloy_core::{
     AdsrDefinition, AssetReference, CompileContext, DiagnosticCode, GeneratorDefinition,
-    InstrumentDefinition, InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEventKind,
-    ProcessSpec, RenderRequest, ScheduledEvent, UnisonDefinition, WavetableDefinition,
-    compile_instrument, render_instrument,
+    InstrumentDefinition, InstrumentProcessor, MonoChannelMode, ProcessBlock, ProcessContext,
+    ProcessEventKind, ProcessSpec, RenderRequest, ScheduledEvent, UnisonDefinition,
+    WavetableDefinition, compile_instrument, render_instrument,
 };
 use tempfile::TempDir;
 
@@ -33,6 +33,56 @@ fn write_pcm16_wav(path: &PathBuf, samples: &[i16]) {
         bytes.extend_from_slice(&sample.to_le_bytes());
     }
     std::fs::write(path, bytes).expect("fixture WAV writes");
+}
+
+fn write_stereo_pcm16_wav(path: &PathBuf, left: &[i16], right: &[i16]) {
+    assert_eq!(left.len(), right.len());
+    let payload_len = u32::try_from(left.len() * 4).expect("fixture payload fits RIFF");
+    let mut bytes = Vec::with_capacity(44 + left.len() * 4);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + payload_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&48_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&192_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&4_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&payload_len.to_le_bytes());
+    for (left, right) in left.iter().zip(right) {
+        bytes.extend_from_slice(&left.to_le_bytes());
+        bytes.extend_from_slice(&right.to_le_bytes());
+    }
+    std::fs::write(path, bytes).expect("fixture WAV writes");
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn inverted_stereo_table(directory: &Path) -> String {
+    let path = directory.join("stereo.wav");
+    let left = (0..64)
+        .map(|index| {
+            let phase = std::f32::consts::TAU
+                * 3.0
+                * f32::from(u16::try_from(index).expect("frame index fits"))
+                / 64.0;
+            (phase.sin() * 30_000.0) as i16
+        })
+        .collect::<Vec<_>>();
+    let right = left
+        .iter()
+        .map(|sample| (f32::from(*sample) * -0.5) as i16)
+        .collect::<Vec<_>>();
+    write_stereo_pcm16_wav(&path, &left, &right);
+    path.file_name().unwrap().to_str().unwrap().to_owned()
+}
+
+fn context(base_dir: &Path, block_size: usize) -> CompileContext {
+    CompileContext {
+        definition_base_dir: base_dir.to_path_buf(),
+        process_spec: ProcessSpec::new(48_000.0, block_size, 0, 2).expect("valid process spec"),
+    }
 }
 
 fn table_samples() -> Vec<i16> {
@@ -90,6 +140,7 @@ fn definition(asset_path: String, unison: Option<UnisonDefinition>) -> Instrumen
             sha256: None,
         },
         frame_length: 64,
+        channel_mode: MonoChannelMode::Mid,
         position: 0.0,
         phase_reset: true,
         phase: 0.0,
@@ -104,13 +155,7 @@ fn compile(
     base_dir: &Path,
     block_size: usize,
 ) -> Arc<sonalloy_core::CompiledInstrument> {
-    let result = compile_instrument(
-        definition,
-        &CompileContext {
-            definition_base_dir: base_dir.to_path_buf(),
-            process_spec: ProcessSpec::new(48_000.0, block_size, 0, 2).expect("valid process spec"),
-        },
-    );
+    let result = compile_instrument(definition, &context(base_dir, block_size));
     result.instrument.expect("Wavetable compiles")
 }
 
@@ -240,16 +285,15 @@ fn wavetable_compiles_band_tables_and_renders_at_the_correct_pitch() {
     assert!((estimated_frequency - 261.6256).abs() < 2.0);
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn harmonic_amplitude(guarded_samples: &[f32], frame_length: usize, harmonic: usize) -> f32 {
     let samples = &guarded_samples[1..=frame_length];
-    #[allow(clippy::cast_precision_loss)]
     let frame_length_f32 = frame_length as f32;
     let (real, imaginary) =
         samples
             .iter()
             .enumerate()
             .fold((0.0, 0.0), |(real, imaginary), (index, sample)| {
-                #[allow(clippy::cast_precision_loss)]
                 let angle =
                     std::f32::consts::TAU * harmonic as f32 * index as f32 / frame_length_f32;
                 (
@@ -407,6 +451,77 @@ fn wavetable_preparation_is_shared_for_identical_asset_references() {
         first.prepared.as_ref().expect("first prepares"),
         second.prepared.as_ref().expect("second prepares")
     ));
+}
+
+#[test]
+fn wavetable_channel_mode_selects_stereo_side_and_warns_on_inverted_mid() {
+    let directory = fixture_directory();
+    let file_name = inverted_stereo_table(directory.path());
+    let base_dir = directory.path();
+    let with_mode = |mode| {
+        let mut definition = definition(file_name.clone(), None);
+        if let GeneratorDefinition::Wavetable(wavetable) = &mut definition.layers[0].generator {
+            wavetable.channel_mode = mode;
+        }
+        definition
+    };
+
+    let mid = compile_instrument(&with_mode(MonoChannelMode::Mid), &context(base_dir, 257));
+    let left_side = compile_instrument(&with_mode(MonoChannelMode::Left), &context(base_dir, 257));
+    let right_side =
+        compile_instrument(&with_mode(MonoChannelMode::Right), &context(base_dir, 257));
+
+    assert!(mid.instrument.is_some());
+    assert!(
+        mid.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::AssetPhaseCancellation)
+    );
+    assert!(left_side.instrument.is_some());
+    assert!(right_side.instrument.is_some());
+    assert!(
+        left_side
+            .diagnostics
+            .iter()
+            .chain(&right_side.diagnostics)
+            .all(|diagnostic| diagnostic.code != DiagnosticCode::AssetPhaseCancellation)
+    );
+    let left_audio = render(&with_mode(MonoChannelMode::Left), base_dir, 257);
+    let right_audio = render(&with_mode(MonoChannelMode::Right), base_dir, 257);
+    assert!(
+        left_audio
+            .channels
+            .iter()
+            .flatten()
+            .any(|sample| sample.abs() > 0.01)
+    );
+    assert!(
+        left_audio.channels[0]
+            .iter()
+            .zip(&right_audio.channels[0])
+            .all(|(left, right)| (right + 0.5 * left).abs() < 1.0e-4)
+    );
+}
+
+#[test]
+fn wavetable_phase_warning_is_emitted_on_cache_hit() {
+    let directory = fixture_directory();
+    let mut definition = definition(inverted_stereo_table(directory.path()), None);
+    let mut second = definition.layers[0].clone();
+    second.id = "second".to_owned();
+    definition.layers.push(second);
+
+    let result = compile_instrument(&definition, &context(directory.path(), 257));
+
+    assert!(result.instrument.is_some());
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == DiagnosticCode::AssetPhaseCancellation)
+            .count(),
+        2
+    );
 }
 
 #[test]

@@ -4,11 +4,11 @@ use std::sync::Arc;
 use rustfft::{FftPlanner, num_complex::Complex};
 use thiserror::Error;
 
-use crate::asset::{AssetError, load_mono_audio};
+use crate::asset::{AssetError, DownmixPhaseWarning, load_mono_audio};
 use crate::compiler::{
     PreparedWavetable, PreparedWavetableBand, PreparedWavetableFrame, WavetableSourceMetadata,
 };
-use crate::definition::AssetReference;
+use crate::definition::{AssetReference, MonoChannelMode};
 
 const MIN_FRAME_LENGTH: usize = 64;
 const MAX_FRAME_LENGTH: usize = 4096;
@@ -35,12 +35,20 @@ pub(crate) enum WavetablePreparationError {
     Silent,
 }
 
+/// Prepared Wavetable tables together with any downmix phase warning.
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedWavetableAsset {
+    pub(crate) wavetable: Arc<PreparedWavetable>,
+    pub(crate) phase_warning: Option<DownmixPhaseWarning>,
+}
+
 /// Decode and prepare one Wavetable asset without sample-rate conversion.
 pub(crate) fn prepare_wavetable_asset(
     reference: &AssetReference,
     definition_base_dir: &Path,
     frame_length: usize,
-) -> Result<Arc<PreparedWavetable>, WavetablePreparationError> {
+    channel_mode: MonoChannelMode,
+) -> Result<PreparedWavetableAsset, WavetablePreparationError> {
     if !(MIN_FRAME_LENGTH..=MAX_FRAME_LENGTH).contains(&frame_length)
         || !frame_length.is_power_of_two()
     {
@@ -49,7 +57,7 @@ pub(crate) fn prepare_wavetable_asset(
         )));
     }
 
-    let source = load_mono_audio(reference, definition_base_dir)?;
+    let source = load_mono_audio(reference, definition_base_dir, channel_mode)?;
     if source.samples.is_empty() || source.samples.len() % frame_length != 0 {
         return Err(WavetablePreparationError::Layout(format!(
             "decoded sample count {} is not divisible by frame length {frame_length}",
@@ -126,17 +134,20 @@ pub(crate) fn prepare_wavetable_asset(
         });
     }
 
-    Ok(Arc::new(PreparedWavetable {
-        frame_length,
-        frame_count,
-        bands: bands.into_boxed_slice(),
-        source_metadata: WavetableSourceMetadata {
-            source_sample_rate: source.sample_rate,
-            source_channels: source.channels,
-            bits_per_sample: source.bits_per_sample,
-            source_frames: source.source_frames,
-        },
-    }))
+    Ok(PreparedWavetableAsset {
+        wavetable: Arc::new(PreparedWavetable {
+            frame_length,
+            frame_count,
+            bands: bands.into_boxed_slice(),
+            source_metadata: WavetableSourceMetadata {
+                source_sample_rate: source.sample_rate,
+                source_channels: source.channels,
+                bits_per_sample: source.bits_per_sample,
+                source_frames: source.source_frames,
+            },
+        }),
+        phase_warning: source.phase_warning,
+    })
 }
 
 fn band_limits(frame_length: usize) -> Vec<usize> {

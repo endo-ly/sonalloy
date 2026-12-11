@@ -258,6 +258,14 @@ pub(crate) fn print_success(json: bool, report: SuccessReport) -> ExitCode {
                 Some(rms) => println!("  rms: {rms:.2} dBFS"),
                 None => println!("  rms: -inf dBFS"),
             }
+            match analysis.level.true_peak_dbtp {
+                Some(true_peak) => println!("  true peak: {true_peak:.2} dBTP"),
+                None => println!("  true peak: -inf dBTP"),
+            }
+            match analysis.level.integrated_lufs {
+                Some(lufs) => println!("  integrated loudness: {lufs:.2} LUFS"),
+                None => println!("  integrated loudness: none"),
+            }
             if let Some(centroid) = analysis.spectrum.spectral_centroid_hz {
                 println!("  centroid: {centroid:.1} Hz");
             } else {
@@ -266,6 +274,14 @@ pub(crate) fn print_success(json: bool, report: SuccessReport) -> ExitCode {
             match analysis.stereo.correlation {
                 Some(correlation) => println!("  stereo correlation: {correlation:.3}"),
                 None => println!("  stereo correlation: none"),
+            }
+            match analysis.stereo.low_band_correlation {
+                Some(correlation) => println!("  low band correlation: {correlation:.3}"),
+                None => println!("  low band correlation: none"),
+            }
+            match analysis.stereo.mono_compatibility_loss_db {
+                Some(loss) => println!("  mono compatibility loss: {loss:.2} dB"),
+                None => println!("  mono compatibility loss: none"),
             }
             match (analysis.activity.first_frame, analysis.activity.last_frame) {
                 (Some(first), Some(last)) => println!(
@@ -278,8 +294,8 @@ pub(crate) fn print_success(json: bool, report: SuccessReport) -> ExitCode {
                 ),
             }
             println!(
-                "  large discontinuities: {}",
-                analysis.continuity.large_delta_count
+                "  discontinuities: {}",
+                analysis.continuity.discontinuity_count
             );
         }
         if let Some(trace) = &report.trace {

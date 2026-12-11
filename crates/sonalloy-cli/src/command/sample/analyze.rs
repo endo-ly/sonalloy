@@ -50,10 +50,11 @@ pub(super) fn run(args: &AnalyzeArgs) -> ExitCode {
         }
     }
     for path in paths {
-        let (analysis, diagnostics) = match analyze_file(&path, args.reference_frequency) {
-            Ok(analysis) => (Some(analysis), Vec::new()),
-            Err(error) => (None, vec![error]),
-        };
+        let (analysis, diagnostics) =
+            match analyze_file(&path, args.reference_frequency, args.max_fft_size) {
+                Ok(analysis) => (Some(analysis), Vec::new()),
+                Err(error) => (None, vec![error]),
+            };
         files.push(FileReport {
             path: path.to_str().expect("normalized UTF-8 path").to_owned(),
             status: if analysis.is_some() { "ok" } else { "error" },

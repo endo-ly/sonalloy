@@ -117,16 +117,19 @@ NoteやParameter変更を絶対Frame位置で処理する、`events`配列のJSO
 
 | Field | 内容 |
 |---|---|
-| `level` | 全ChannelのPeak、RMS、dBFS、Crest Factor、Peakが1を超えたかを示す`over_full_scale` |
+| `level` | 全ChannelのPeak、RMS、dBFS、Crest Factor、Peakが1を超えたかを示す`over_full_scale`、4xオーバーサンプリングTrue Peak（`true_peak` / `true_peak_dbtp`）、ITU-R BS.1770 Integrated LUFS（`integrated_lufs`） |
 | `dc` | Channelごとの算術平均 |
 | `activity` | -80 dBFSを超えた最初・Peak・最後のFrame。無音は`null` |
-| `continuity` | 隣接Frameの最大差分、0.25を超えた差分数、先頭最大16箇所 |
-| `stereo.correlation` | Zero-mean Pearson相関。分母が0なら`null` |
-| `spectrum` | Hann窓STFTのCentroid、最大8局所Peak、条件に応じた基音・倍音情報 |
+| `continuity` | 隣接Frameの最大差分、3次差分の最大値、3次差分と局所背景RMSの最大比、8を超える比を統合したクリック数、先頭最大16箇所 |
+| `stereo` | Zero-mean Pearson相関、低域（20–120 Hz）と中高域（120 Hz–Nyquist）のクロススペクトル相関、Mono互換損失（dB、完全逆相は-120.0）。未定義は`null` |
+| `spectrum` | Hann窓STFTのFFT Size・Hop Size、Centroid、Spectral Flatness、85% / 95% Rolloff、Spectral Flux（Mean / Max）、最大8局所Peak |
 | `spectrum.bands` | 7帯域（20–60、60–120、120–250、250–500、500–2000、2000–6000、6000–20000 Hz。上限はNyquistへ切り詰め、使用できるFFT Binがない帯域は`null`）ごとの上下限、平均二乗値、dBFS、全正周波数Powerに対する比率 |
+| `spectrum`（基音参照時） | Blackman-Harris窓による倍音Energy比、Aliasing Energy比、最大Spurious Peak（dBc）、THD / THD+N（比とdB） |
+| `segments` | Attack / Sustain / Release区間のFrame範囲、Duration、Peak、RMS、Centroid。無音は`null` |
 | `loudness` | Integrated LUFS、True Peak（dBTP）、LRA（LU）、Short-term LUFS |
 
 - 測定できない値（無音など）は`null`で、NaNやInfinityはJSONへ出力しません。
+- `sample analyze`は`--reference-frequency`と`--max-fft-size`（64〜65536の2の冪、既定16384）を受け付けます。
 - Short-term LUFSは3秒窓を3秒間隔で測定し、`time_seconds`は各窓の終端時刻です。3秒未満の音声では配列が空になり、LRAは`null`です。
 - 基音参照は`render note`だけが決めます。指定Noteの標準周波数を使い、EventsとMIDIでは基音を推定しません。
 

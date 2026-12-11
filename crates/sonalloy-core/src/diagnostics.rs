@@ -89,6 +89,9 @@ pub enum DiagnosticCode {
     /// A referenced asset cannot be decoded.
     #[serde(rename = "ASSET_DECODE_FAILED")]
     AssetDecodeFailed,
+    /// Stereo-to-mono downmix detected severe L/R phase cancellation.
+    #[serde(rename = "ASSET_PHASE_CANCELLATION")]
+    AssetPhaseCancellation,
     /// Required external audio input was not provided.
     #[serde(rename = "AUDIO_INPUT_REQUIRED")]
     AudioInputRequired,

@@ -1036,3 +1036,76 @@ fn index_reports_an_absolute_output_path_for_relative_destinations() {
             .unwrap()
     );
 }
+
+#[test]
+fn sample_analyze_cli_emits_extended_metrics_and_respects_max_fft_size() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("metrics.wav");
+    let mut writer = hound::WavWriter::create(
+        &source,
+        hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    for frame in 0..32_768 {
+        #[allow(clippy::cast_precision_loss)]
+        let time = frame as f32 / 48_000.0;
+        let fundamental = 0.25 * (std::f32::consts::TAU * 440.0 * time).sin();
+        let harmonic = 0.025 * (std::f32::consts::TAU * 880.0 * time).sin();
+        let low = 0.1 * (std::f32::consts::TAU * 60.0 * time).sin();
+        let sample = fundamental + harmonic + low;
+        writer.write_sample(sample).unwrap();
+        writer.write_sample(sample).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let report = cli(
+        &[
+            "sample",
+            "analyze",
+            text(&source),
+            "--reference-frequency",
+            "440",
+            "--max-fft-size",
+            "8192",
+            "--json",
+        ],
+        0,
+    );
+
+    let analysis = &report["files"][0]["analysis"];
+    assert!(analysis["level"]["true_peak_dbtp"].is_number());
+    assert!(analysis["level"]["integrated_lufs"].is_number());
+    assert!(analysis["continuity"]["discontinuity_count"].is_number());
+    assert!(analysis["stereo"]["low_band_correlation"].is_number());
+    assert!(analysis["stereo"]["mono_compatibility_loss_db"].is_number());
+    assert_eq!(analysis["spectrum"]["fft_size"], 8192);
+    assert!(analysis["spectrum"]["aliasing_energy_ratio"].is_number());
+    assert!(analysis["spectrum"]["max_spurious_peak_dbc"].is_number());
+    assert!(analysis["spectrum"]["thd_db"].is_number());
+    assert!(analysis["segments"]["attack"].is_object());
+}
+
+#[test]
+fn sample_index_marks_revision_1_entries_stale() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("samples");
+    std::fs::create_dir(&root).unwrap();
+    wav(&root.join("tone.wav"), 1, 256, 48_000, false);
+    let output = dir.path().join("index.json");
+    index(&root, &output, true);
+
+    let mut stale = read(&output);
+    stale["files"][0]["analysis_revision"] = json!(1);
+    write(&output, &stale);
+
+    let report = index(&root, &output, true);
+    let updated = read(&output);
+
+    assert_eq!(report["analyzed"], 1);
+    assert_eq!(updated["files"][0]["analysis_revision"], 2);
+}
