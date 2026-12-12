@@ -200,7 +200,7 @@ impl LayerProcessorChain {
                 }
                 CompiledProcessorKind::LadderFilter(value) => {
                     runtime.push(LayerProcessorRuntime::LadderFilter(Box::new(
-                        LadderFilterRuntime::new(value, spec),
+                        LadderFilterRuntime::new(value, spec, output_mode),
                     )));
                 }
                 CompiledProcessorKind::Drive(value) => {
@@ -790,7 +790,7 @@ impl StereoProcessorChain {
                 }
                 CompiledProcessorKind::LadderFilter(value) => {
                     runtime.push(StereoProcessorRuntime::LadderFilter(Box::new(
-                        LadderFilterRuntime::new(value, spec),
+                        LadderFilterRuntime::new(value, spec, GeneratorOutputMode::Stereo),
                     )));
                 }
                 CompiledProcessorKind::Drive(value) => {
