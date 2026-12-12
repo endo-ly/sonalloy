@@ -22,6 +22,53 @@ const STAGE1_A1: [f64; 4] = [
 const STAGE2_A0: [f64; 2] = [0.046_348_300_465, 0.411_986_516_014];
 const STAGE2_A1: [f64; 2] = [0.183_358_170_316, 0.757_790_030_715];
 
+/// Group delay of the 4x true-peak interpolator in engine-rate frames.
+pub(crate) const TRUE_PEAK_GROUP_DELAY_FRAMES: usize = 6;
+/// History taps required by every true-peak polyphase branch.
+const TRUE_PEAK_TAPS: usize = 12;
+const TRUE_PEAK_PHASE1: [f32; TRUE_PEAK_TAPS] = [
+    -0.000_529_1,
+    0.004_039_6,
+    -0.014_719_0,
+    0.039_965_6,
+    -0.097_098_6,
+    0.285_256_3,
+    0.895_311_5,
+    -0.156_231_2,
+    0.062_447_4,
+    -0.024_852_4,
+    0.008_119_2,
+    -0.001_709_4,
+];
+const TRUE_PEAK_PHASE2: [f32; TRUE_PEAK_TAPS] = [
+    -0.001_424_3,
+    0.008_226_1,
+    -0.027_246_6,
+    0.070_807_9,
+    -0.172_795_8,
+    0.622_432_7,
+    0.622_432_7,
+    -0.172_795_8,
+    0.070_807_9,
+    -0.027_246_6,
+    0.008_226_1,
+    -0.001_424_3,
+];
+const TRUE_PEAK_PHASE3: [f32; TRUE_PEAK_TAPS] = [
+    -0.001_709_4,
+    0.008_119_2,
+    -0.024_852_4,
+    0.062_447_4,
+    -0.156_231_2,
+    0.895_311_5,
+    0.285_256_3,
+    -0.097_098_6,
+    0.039_965_6,
+    -0.014_719_0,
+    0.004_039_6,
+    -0.000_529_1,
+];
+
 /// Oversampling factor requested by a Definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum OversamplingFactor {
@@ -275,9 +322,59 @@ impl MonoOversampler {
     }
 }
 
+/// 4x polyphase true-peak detector for one channel.
+///
+/// The maximum of the sample at the group delay and its three interpolated phases is returned
+/// for every input frame.
+#[derive(Debug, Clone)]
+pub(crate) struct TruePeakChannel {
+    history: [f32; TRUE_PEAK_TAPS],
+    position: usize,
+}
+
+impl TruePeakChannel {
+    /// Create a detector with an empty history.
+    pub(crate) fn new() -> Self {
+        Self {
+            history: [0.0; TRUE_PEAK_TAPS],
+            position: 0,
+        }
+    }
+
+    /// Clear the sample history.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Return the interpolated peak magnitude around the sample delayed by the group delay.
+    pub(crate) fn process_sample(&mut self, input: f32) -> f32 {
+        self.position = (self.position + 1) % TRUE_PEAK_TAPS;
+        self.history[self.position] = input;
+        let phase = |coefficients: &[f32; TRUE_PEAK_TAPS]| {
+            let mut sum = 0.0_f32;
+            for (index, coefficient) in coefficients.iter().enumerate() {
+                sum += coefficient * self.tap(index);
+            }
+            sum.abs()
+        };
+        self.tap(TRUE_PEAK_GROUP_DELAY_FRAMES)
+            .abs()
+            .max(phase(&TRUE_PEAK_PHASE1))
+            .max(phase(&TRUE_PEAK_PHASE2))
+            .max(phase(&TRUE_PEAK_PHASE3))
+    }
+
+    fn tap(&self, age: usize) -> f32 {
+        self.history[(self.position + TRUE_PEAK_TAPS - age) % TRUE_PEAK_TAPS]
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MonoOversampler, OVERSAMPLER_CHUNK_FRAMES, OversamplingFactor};
+    use super::{
+        MonoOversampler, OVERSAMPLER_CHUNK_FRAMES, OversamplingFactor,
+        TRUE_PEAK_GROUP_DELAY_FRAMES, TruePeakChannel,
+    };
 
     const SAMPLE_RATE: f32 = 48_000.0;
 
@@ -384,5 +481,53 @@ mod tests {
         let mut second = input;
         oversampler.process_in_place(&mut second, identity);
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn true_peak_detector_reports_inter_sample_overshoot_at_the_group_delay() {
+        let mut detector = TruePeakChannel::new();
+        let output: Vec<f32> = (0..64)
+            .map(|index| {
+                #[allow(clippy::cast_precision_loss)]
+                let phase =
+                    std::f32::consts::TAU * (index as f32) / 4.0 + std::f32::consts::FRAC_PI_4;
+                detector.process_sample(phase.sin())
+            })
+            .collect();
+
+        let sample_peak = (0..64)
+            .map(|index| {
+                #[allow(clippy::cast_precision_loss)]
+                let phase =
+                    std::f32::consts::TAU * (index as f32) / 4.0 + std::f32::consts::FRAC_PI_4;
+                phase.sin().abs()
+            })
+            .fold(0.0_f32, f32::max);
+        let detected = output[24..].iter().copied().fold(0.0_f32, f32::max);
+
+        assert!((sample_peak - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-5);
+        assert!(
+            (20.0 * detected.log10()).abs() < 0.05,
+            "detected {detected}"
+        );
+    }
+
+    #[test]
+    fn true_peak_detector_delays_an_impulse_by_the_group_delay() {
+        let mut detector = TruePeakChannel::new();
+        let output: Vec<f32> = (0..32)
+            .map(|index| detector.process_sample(if index == 0 { 1.0 } else { 0.0 }))
+            .collect();
+
+        assert_eq!(
+            output[TRUE_PEAK_GROUP_DELAY_FRAMES], 1.0,
+            "impulse must peak after the group delay"
+        );
+        assert!(
+            output
+                .iter()
+                .enumerate()
+                .all(|(index, peak)| index == TRUE_PEAK_GROUP_DELAY_FRAMES || *peak < 1.0)
+        );
     }
 }
