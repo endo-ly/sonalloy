@@ -507,6 +507,38 @@ impl GeneratorRuntime {
         Ok(finished)
     }
 
+    pub(crate) fn carry_over_free_run_phases(
+        &mut self,
+        previous: &Self,
+    ) -> Result<(), ProcessError> {
+        match (self, previous) {
+            (Self::Oscillator(current), Self::Oscillator(previous)) => {
+                current.carry_over_free_run_phases(previous)
+            }
+            (Self::Additive(current), Self::Additive(previous)) => {
+                current.carry_over_free_run_phases(previous);
+                Ok(())
+            }
+            (Self::Formant(current), Self::Formant(previous)) => {
+                current.carry_over_free_run_phases(previous);
+                Ok(())
+            }
+            (Self::Wavetable(current), Self::Wavetable(previous)) => {
+                current.carry_over_free_run_phases(previous);
+                Ok(())
+            }
+            (Self::Spectral(current), Self::Spectral(previous)) => {
+                current.carry_over_free_run_phases(previous);
+                Ok(())
+            }
+            (Self::OperatorModulation(current), Self::OperatorModulation(previous)) => {
+                current.carry_over_free_run_phases(previous);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn reset(&mut self) -> Result<(), ProcessError> {
         match self {
             Self::Oscillator(oscillator) => oscillator.reset(),

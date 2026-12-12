@@ -592,6 +592,36 @@ impl OscillatorRuntime {
         }
     }
 
+    pub(super) fn carry_over_free_run_phases(&mut self, previous: &Self) -> Result<(), ProcessError> {
+        if self.phase_mode != PhaseMode::FreeRun {
+            return Ok(());
+        }
+        for (current, previous) in self.components.iter_mut().zip(&previous.components) {
+            match (current, previous) {
+                (
+                    OscillatorComponentRuntime::Basic(destination),
+                    OscillatorComponentRuntime::Basic(source),
+                ) => destination
+                    .copy_state(source)
+                    .map_err(ProcessError::from_dsp_error)?,
+                (
+                    OscillatorComponentRuntime::HardSync(destination),
+                    OscillatorComponentRuntime::HardSync(source),
+                ) => destination
+                    .copy_state(source)
+                    .map_err(ProcessError::from_dsp_error)?,
+                (
+                    OscillatorComponentRuntime::PhaseDomain(destination),
+                    OscillatorComponentRuntime::PhaseDomain(source),
+                ) => {
+                    destination.phase = source.phase;
+                }
+                _ => return Err(ProcessError::invalid_state()),
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn reset(&mut self) -> Result<(), ProcessError> {
         let base = self.phase;
         self.restart_phases(|_| base)

@@ -83,6 +83,10 @@ impl PartialBankRuntime {
         }
     }
 
+    pub(super) fn copy_phases_from(&mut self, source: &Self) {
+        self.phases = source.phases;
+    }
+
     pub(super) fn reset(&mut self) {
         self.reset_phases();
         self.reset_controls();

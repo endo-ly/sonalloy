@@ -158,6 +158,17 @@ impl SpectralRuntime {
         })
     }
 
+    pub(super) fn carry_over_free_run_phases(&mut self, previous: &Self) {
+        if self.phase_mode != PhaseMode::FreeRun {
+            return;
+        }
+        self.phase_left.copy_from_slice(&previous.phase_left);
+        self.phase_right.copy_from_slice(&previous.phase_right);
+        self.phase_reference
+            .copy_from_slice(&previous.phase_reference);
+        self.phase_initialized = previous.phase_initialized;
+    }
+
     pub(super) fn start(
         &mut self,
         note_id: NoteId,

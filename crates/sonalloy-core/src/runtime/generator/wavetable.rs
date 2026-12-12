@@ -57,6 +57,15 @@ impl WavetableRuntime {
         })
     }
 
+    pub(super) fn carry_over_free_run_phases(&mut self, previous: &Self) {
+        if self.phase_mode != PhaseMode::FreeRun {
+            return;
+        }
+        for (current, previous) in self.components.iter_mut().zip(&previous.components) {
+            current.phase = previous.phase;
+        }
+    }
+
     pub(super) fn start(
         &mut self,
         note_id: NoteId,

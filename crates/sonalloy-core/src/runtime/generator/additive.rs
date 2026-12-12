@@ -64,6 +64,12 @@ impl AdditiveRuntime {
         })
     }
 
+    pub(super) fn carry_over_free_run_phases(&mut self, previous: &Self) {
+        if self.phase_mode == PhaseMode::FreeRun {
+            self.bank.copy_phases_from(&previous.bank);
+        }
+    }
+
     pub(super) fn start(&mut self, note_id: NoteId, layer_index: usize) {
         match self.phase_mode {
             PhaseMode::Reset => self.bank.start(true),

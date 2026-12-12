@@ -74,6 +74,12 @@ impl FormantRuntime {
         })
     }
 
+    pub(super) fn carry_over_free_run_phases(&mut self, previous: &Self) {
+        if self.phase_mode == PhaseMode::FreeRun {
+            self.bank.copy_phases_from(&previous.bank);
+        }
+    }
+
     pub(super) fn start(&mut self, note_id: NoteId, layer_index: usize) {
         self.random_state = splitmix64_finalizer(self.layer_hash ^ note_id ^ STREAM_ASPIRATION);
         self.aspiration_filter.reset();

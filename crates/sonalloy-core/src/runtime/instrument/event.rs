@@ -173,6 +173,7 @@ impl RuntimeGeneration {
                 &mut self.voices[voice_index],
                 &mut self.drain_voices[drain_index],
             );
+            self.voices[voice_index].carry_over_free_run_phases(&self.drain_voices[drain_index])?;
             self.drain_voices[drain_index].start_drain_fade(fade_frames);
         }
         self.voices[voice_index].start_note(&self.compiled, request, &self.note_layer_selection)
@@ -1878,8 +1879,15 @@ mod tests {
         let continue_audio = process(&mut continue_runtime, 257, 64, &retrigger);
         assert_eq!(reset_runtime.voice_state(0), Some(VoiceState::Active));
         assert_eq!(continue_runtime.voice_state(0), Some(VoiceState::Active));
-        assert!(reset_audio[0].iter().all(|sample| sample.is_finite()));
-        assert!(continue_audio[0].iter().all(|sample| sample.is_finite()));
+        // After the 5 ms (240-frame) drain fade finishes, Reset has restarted from phase 0
+        // whereas FreeRun carried the stolen voice's phase forward.
+        assert!(
+            reset_audio[0][240..]
+                .iter()
+                .zip(&continue_audio[0][240..])
+                .any(|(reset, continued)| (reset - continued).abs() > 1.0e-2),
+            "FreeRun must carry phase across voice steal and differ from Reset"
+        );
 
         let mut triangle =
             phase_runtime_with_waveform(true, crate::definition::OscillatorWaveform::Triangle);

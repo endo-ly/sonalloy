@@ -257,6 +257,15 @@ impl OperatorModulationRuntime {
         ensure_finite(&right[..frames])
     }
 
+    pub(super) fn carry_over_free_run_phases(&mut self, previous: &Self) {
+        if self.phase_mode != PhaseMode::FreeRun {
+            return;
+        }
+        for (current, previous) in self.components.iter_mut().zip(&previous.components) {
+            current.phases = previous.phases;
+        }
+    }
+
     pub(super) fn reset(&mut self) {
         self.reset_phases(|_, _| None);
         for component in &mut self.components {

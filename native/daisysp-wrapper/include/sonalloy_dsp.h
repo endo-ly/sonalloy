@@ -52,6 +52,10 @@ int32_t sonalloy_dsp_oscillator_reset_phase(
     sonalloy_dsp_oscillator* handle,
     float phase
 );
+int32_t sonalloy_dsp_oscillator_copy_state(
+    sonalloy_dsp_oscillator* destination,
+    const sonalloy_dsp_oscillator* source
+);
 int32_t sonalloy_dsp_oscillator_process(
     sonalloy_dsp_oscillator* handle,
     float frequency_hz,
@@ -95,6 +99,10 @@ int32_t sonalloy_dsp_variable_oscillator_reset(
 int32_t sonalloy_dsp_variable_oscillator_reset_phase(
     sonalloy_dsp_variable_oscillator* handle,
     float phase
+);
+int32_t sonalloy_dsp_variable_oscillator_copy_state(
+    sonalloy_dsp_variable_oscillator* destination,
+    const sonalloy_dsp_variable_oscillator* source
 );
 int32_t sonalloy_dsp_variable_oscillator_process(
     sonalloy_dsp_variable_oscillator* handle,
