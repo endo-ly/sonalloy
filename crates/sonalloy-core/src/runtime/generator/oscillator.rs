@@ -337,17 +337,14 @@ impl OscillatorRuntime {
                     self.apply_wavefold_voice(index, amount, &mut mono[..frames])?;
                 }
             }
-            if !mix_component(
-                frames,
-                mono,
+            mix_component(
+                &mono[..frames],
                 &mut left[..frames],
                 &mut right[..frames],
                 self.unison.pan_distribution[index],
                 spread,
                 self.unison.normalization,
-            ) {
-                return Err(ProcessError::invalid_state());
-            }
+            );
         }
         if matches!(self.nonlinear_scope, NonlinearScopeDefinition::PostMix) {
             if let Some(amount) = waveshape {

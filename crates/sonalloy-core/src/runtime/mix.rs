@@ -145,66 +145,27 @@ impl StereoPanStepper {
     }
 }
 
+/// Add a mono component to a stereo pair with a constant-power pan sweep.
 pub(crate) fn mix_component(
-    frames: usize,
     component: &[f32],
     left: &mut [f32],
     right: &mut [f32],
     pan_distribution: f32,
     spread: ValueSpan,
     normalization: f32,
-) -> bool {
-    if !normalization.is_finite()
-        || normalization <= 0.0
-        || component.len() < frames
-        || left.len() < frames
-        || right.len() < frames
-    {
-        return false;
-    }
+) {
     let mut pan = MonoPanStepper::new(
         ValueSpan::linear(
             pan_distribution * spread.start,
             pan_distribution * spread.end,
         ),
-        frames,
+        component.len(),
     );
-    for (index, sample) in component.iter().take(frames).copied().enumerate() {
-        if !sample.is_finite() {
-            return false;
-        }
+    for ((sample, left), right) in component.iter().zip(left).zip(right) {
         let (left_gain, right_gain) = pan.next_gains();
-        left[index] += sample * left_gain * normalization;
-        right[index] += sample * right_gain * normalization;
-        if !left[index].is_finite() || !right[index].is_finite() {
-            return false;
-        }
+        *left += sample * left_gain * normalization;
+        *right += sample * right_gain * normalization;
     }
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn mix_component_sample(
-    index: usize,
-    frames: usize,
-    sample: f32,
-    left: &mut [f32],
-    right: &mut [f32],
-    left_gain: ValueSpan,
-    right_gain: ValueSpan,
-    normalization: f32,
-) -> bool {
-    if !sample.is_finite()
-        || !normalization.is_finite()
-        || normalization <= 0.0
-        || left.len() <= index
-        || right.len() <= index
-    {
-        return false;
-    }
-    left[index] += sample * left_gain.value_at(index, frames) * normalization;
-    right[index] += sample * right_gain.value_at(index, frames) * normalization;
-    left[index].is_finite() && right[index].is_finite()
 }
 
 #[cfg(test)]
@@ -234,15 +195,14 @@ mod tests {
         let mono = vec![amplitude; frames];
         let mut mono_left = vec![0.0; frames];
         let mut mono_right = vec![0.0; frames];
-        assert!(mix_component(
-            frames,
+        mix_component(
             &mono,
             &mut mono_left,
             &mut mono_right,
             0.0,
             ValueSpan::linear(0.0, 0.0),
             1.0,
-        ));
+        );
 
         let mut stereo_left = vec![0.0; frames];
         let mut stereo_right = vec![0.0; frames];
@@ -254,7 +214,7 @@ mod tests {
             stereo_right[frame] += right;
         }
 
-        let mono_db = 20.0 * (rms(&mono_left) / rms(&stereo_left)).log10();
+        let mono_db = crate::runtime::dsp::level_to_db(rms(&mono_left) / rms(&stereo_left));
         assert!(mono_db.abs() < 0.01);
         assert!((rms(&mono_right) - rms(&stereo_right)).abs() < 1.0e-6);
     }
@@ -289,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_stereo_pan_sweep_reaches_both_edges() {
+    fn dynamic_stereo_pan_sweep_keeps_constant_power() {
         let frames = 32;
         let mut stepper = StereoPanStepper::new(ValueSpan::linear(-1.0, 1.0), frames);
         let mut powers = Vec::with_capacity(frames);

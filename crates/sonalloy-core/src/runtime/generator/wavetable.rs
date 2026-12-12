@@ -176,17 +176,14 @@ impl WavetableRuntime {
                 &mut component.phase,
                 mono,
             )?;
-            if !mix_component(
-                frames,
-                mono,
+            mix_component(
+                &mono[..frames],
                 &mut left[..frames],
                 &mut right[..frames],
                 pan,
                 spread,
                 self.unison.normalization,
-            ) {
-                return Err(ProcessError::invalid_state());
-            }
+            );
         }
         ensure_finite(&left[..frames])?;
         ensure_finite(&right[..frames])

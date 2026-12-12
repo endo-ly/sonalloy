@@ -12,7 +12,7 @@ use crate::process::{NoteId, ProcessError, ProcessSpec};
 
 use super::super::adsr::AdsrRuntime;
 use super::super::dsp::{MonoOversampler, OversamplingFactor};
-use super::super::mix::{constant_power_pan, mix_component_sample};
+use super::super::mix::constant_power_pan;
 use super::super::modulation::{LayerGeneratorTargetSpan, OperatorTargetSpan, ValueSpan};
 use super::{
     base_frequencies, deterministic_phase, ensure_finite, initial_phase, validate_generator_span,
@@ -252,18 +252,8 @@ impl OperatorModulationRuntime {
                     .get(component_index)
                     .ok_or_else(ProcessError::invalid_state)?;
                 let (left_gain, right_gain) = constant_power_pan(pan * current_spread);
-                if !mix_component_sample(
-                    frame,
-                    frames,
-                    sample,
-                    &mut left[..frames],
-                    &mut right[..frames],
-                    ValueSpan::linear(left_gain, left_gain),
-                    ValueSpan::linear(right_gain, right_gain),
-                    normalization,
-                ) {
-                    return Err(ProcessError::invalid_state());
-                }
+                left[frame] += sample * left_gain * normalization;
+                right[frame] += sample * right_gain * normalization;
             }
         }
         ensure_finite(&left[..frames])?;

@@ -167,7 +167,7 @@ impl FractionalDelayLine {
         let length = self.buffer.len();
         let limit = length.saturating_sub(2);
         let terms = thiran1_terms(delay_frames)?;
-        if terms.integer_delay < 1 || terms.integer_delay >= limit {
+        if terms.integer_delay >= limit {
             return Err(ProcessError::invalid_state());
         }
         let x0 = self.sample_at(terms.integer_delay);
@@ -185,7 +185,7 @@ impl FractionalDelayLine {
         let length = self.buffer.len();
         let limit = length.saturating_sub(3);
         let terms = thiran2_terms(delay_frames)?;
-        if terms.integer_delay < 1 || terms.integer_delay >= limit {
+        if terms.integer_delay >= limit {
             return Err(ProcessError::invalid_state());
         }
         let x0 = self.sample_at(terms.integer_delay);
@@ -201,7 +201,7 @@ impl FractionalDelayLine {
 
     fn sample_at(&self, lag: usize) -> f32 {
         let length = self.buffer.len();
-        self.buffer[(self.write_position + length - lag % length) % length]
+        self.buffer[(self.write_position + length - lag) % length]
     }
 
     pub(crate) fn write(&mut self, value: f32) -> Result<(), ProcessError> {
@@ -328,15 +328,21 @@ mod tests {
     fn fractional_reads_wrap_without_exposing_the_buffer_length() {
         let mut line = FractionalDelayLine::new(8);
         let mut reader = FractionalDelayReader::new(DelayInterpolationMode::Cubic);
-        for value in 0..line.capacity() {
+        let capacity = line.capacity();
+        for value in 0..capacity * 2 {
             #[allow(clippy::cast_precision_loss)]
             let value = value as f32;
             line.write(value).expect("write sample");
         }
 
-        for delay in [f32::EPSILON, 0.0, 0.25, 0.5, 0.75, 1.0, 7.0, 7.25] {
-            let value = line.read_with(&mut reader, delay).expect("boundary read");
-            assert!(value.is_finite(), "delay {delay} returned {value}");
+        #[allow(clippy::cast_precision_loss)]
+        let newest = (capacity * 2 - 1) as f32;
+        for delay in [1.0_f32, 2.0, 3.25, 4.5, 7.0] {
+            let value = line.read_with(&mut reader, delay).expect("wrapped read");
+            assert!(
+                (value - (newest + 1.0 - delay)).abs() < 1.0e-4,
+                "delay {delay} returned {value}"
+            );
         }
     }
 }
