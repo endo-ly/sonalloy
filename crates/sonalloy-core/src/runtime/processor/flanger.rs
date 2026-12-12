@@ -1,11 +1,11 @@
 use crate::compiler::CompiledFlangerProcessor;
 use crate::process::ProcessError;
 
+use super::super::dsp::{OnePoleState, one_pole_coeff};
 use super::super::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
 };
 use super::ValueSpan;
-use super::biquad::{OnePoleState, one_pole_coeff};
 use crate::runtime::dsp::StereoIntegerDelay;
 
 const MINIMUM_DELAY_FRAMES: f32 = 3.0;

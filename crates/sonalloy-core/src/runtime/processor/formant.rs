@@ -1,6 +1,7 @@
 use crate::compiler::CompiledFormantProfile;
 use crate::definition::FormantTopologyDefinition;
 use crate::process::ProcessError;
+use crate::runtime::dsp::db_to_linear;
 use crate::runtime::formant::{geometric_lerp, profile_pair};
 
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
@@ -170,7 +171,7 @@ impl FormantProcessorRuntime {
                 return Err(ProcessError::InvalidFrequency);
             }
             let frequency = frequency.clamp(20.0, self.sample_rate * 0.45);
-            let amplitude = 10.0_f32.powf(gain_db / 20.0);
+            let amplitude = db_to_linear(gain_db);
             if !amplitude.is_finite() {
                 return Err(ProcessError::non_finite());
             }
@@ -200,7 +201,7 @@ impl FormantProcessorRuntime {
                 *gain *= normalization;
             }
         } else {
-            settings.output_gain = 10.0_f32.powf(-CASCADE_GAIN / 20.0);
+            settings.output_gain = db_to_linear(-CASCADE_GAIN);
         }
         Ok(settings)
     }

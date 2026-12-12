@@ -4,9 +4,9 @@ use crate::compiler::{
 };
 use crate::process::ProcessError;
 
+use super::super::dsp::{OnePoleState, flush_denormal, one_pole_coeff};
 use super::super::fractional_delay::FractionalDelayLine;
 use super::ValueSpan;
-use super::biquad::{OnePoleState, flush_denormal, one_pole_coeff};
 
 const INPUT_DIFFUSION_COEFFICIENTS: [f32; 4] = [0.75, 0.75, 0.625, 0.625];
 const TANK_FIRST_DIFFUSION_COEFFICIENT: f32 = 0.7;

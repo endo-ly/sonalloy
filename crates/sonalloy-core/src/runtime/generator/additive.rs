@@ -2,6 +2,7 @@ use crate::compiler::CompiledAdditive;
 use crate::definition::{MAX_PARTIALS, PhaseMode};
 use crate::parameter::generator::{ADDITIVE_INHARMONICITY, ADDITIVE_MORPH, ADDITIVE_SPECTRUM_TILT};
 use crate::process::{NoteId, ProcessError, ProcessSpec};
+use crate::runtime::dsp::db_to_linear;
 
 use super::super::adsr::AdsrRuntime;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
@@ -167,7 +168,7 @@ impl AdditiveRuntime {
             let ratio = self.ratios[index];
             let amplitude = self.amplitudes_a[index]
                 + (self.amplitudes_b[index] - self.amplitudes_a[index]) * morph;
-            let tilt_gain = 10.0_f32.powf(spectrum_tilt * ratio.log2() / 20.0);
+            let tilt_gain = db_to_linear(spectrum_tilt * ratio.log2());
             let effective_ratio = effective_ratio(ratio, b)?;
             let frequency = f64::from(base_frequency) * f64::from(effective_ratio);
             let alias_gain = alias_fade(frequency, sample_rate);

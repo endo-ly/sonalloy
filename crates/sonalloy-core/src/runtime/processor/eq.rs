@@ -2,9 +2,9 @@ use crate::compiler::{CompiledEqProcessor, GeneratorOutputMode};
 use crate::definition::EqSlopeDefinition;
 use crate::process::ProcessError;
 
+use super::super::dsp::{BiquadCoefficients, BiquadState};
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
 use super::ValueSpan;
-use super::biquad::{BiquadCoefficients, BiquadState};
 
 const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const CASCADE_Q: [f32; 2] = [0.541_196_1, 1.306_562_9];

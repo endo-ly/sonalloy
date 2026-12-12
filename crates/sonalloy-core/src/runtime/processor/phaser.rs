@@ -1,8 +1,8 @@
 use crate::compiler::CompiledPhaserProcessor;
 use crate::process::ProcessError;
 
+use super::super::dsp::flush_denormal;
 use super::ValueSpan;
-use super::biquad::flush_denormal;
 
 #[derive(Clone, Copy, Default)]
 struct TptAllPassState {

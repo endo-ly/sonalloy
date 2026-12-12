@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn equalizer_modes_reach_their_target_gain() {
         let gain_db = 6.0_f32;
-        let target = 10.0_f32.powf(gain_db / 20.0);
+        let target = crate::runtime::dsp::db_to_linear(gain_db);
         let peak = measured_gain(SvfMode::Peak, 1_000.0, 1.0, gain_db, 1_000.0);
         assert!(
             (peak / target - 1.0).abs() < 0.005,

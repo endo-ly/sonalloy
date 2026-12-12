@@ -1,4 +1,3 @@
-pub(crate) mod biquad;
 mod bitcrusher;
 mod chorus;
 mod compressor;

@@ -5,8 +5,8 @@ use crate::runtime::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
 };
 
+use super::super::dsp::OnePoleState;
 use super::ValueSpan;
-use super::biquad::OnePoleState;
 
 const DELAY_TIME_SMOOTHING_SECONDS: f32 = 0.020;
 const WOW_HZ: f32 = 0.55;
@@ -273,7 +273,7 @@ mod tests {
     use crate::compiler::{CompiledDelayProcessor, CompiledDelayTap, CompiledDelayTime};
     use crate::definition::DelayFeedbackMode;
     use crate::parameter::ParameterHandle;
-    use crate::runtime::processor::biquad::one_pole_coeff;
+    use crate::runtime::dsp::one_pole_coeff;
 
     use super::super::test_support::span;
 

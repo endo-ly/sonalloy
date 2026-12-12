@@ -1,5 +1,6 @@
 use crate::compiler::CompiledLadderFilterProcessor;
 use crate::process::{ProcessError, ProcessSpec};
+use crate::runtime::dsp::db_to_linear_f64;
 
 use super::super::dsp::{MonoOversampler, OversamplingFactor};
 use super::ValueSpan;
@@ -184,7 +185,7 @@ fn coefficients(
     let cutoff = f64::from(cutoff_hz).clamp(10.0, os_sample_rate * 0.49);
     let g = (std::f64::consts::PI * cutoff / os_sample_rate).tan();
     let feedback = 4.0 * f64::from(resonance.clamp(0.0, 1.0));
-    let input_gain = 10.0_f64.powf(f64::from(drive.clamp(0.0, 1.0)) * 24.0 / 20.0)
+    let input_gain = db_to_linear_f64(f64::from(drive.clamp(0.0, 1.0)) * 24.0)
         * (1.0 + f64::from(passband_compensation.clamp(0.0, 1.0)) * feedback);
     LadderCoefficients {
         g,

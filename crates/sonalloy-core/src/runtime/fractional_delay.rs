@@ -2,7 +2,7 @@ use crate::process::ProcessError;
 
 use super::interpolation::cubic_interpolate;
 
-use super::processor::biquad::flush_denormal;
+use super::dsp::flush_denormal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DelayInterpolationMode {

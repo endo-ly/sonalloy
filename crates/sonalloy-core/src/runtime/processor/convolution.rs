@@ -1,3 +1,4 @@
+use crate::runtime::dsp::db_to_linear;
 use std::sync::Arc;
 
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex, num_complex::Complex};
@@ -84,7 +85,7 @@ impl ConvolutionRuntime {
             return Err(ProcessError::invalid_state());
         }
         for index in 0..left.len() {
-            let gain = 10.0_f32.powf(gain_db.value_at(index, left.len()) / 20.0);
+            let gain = db_to_linear(gain_db.value_at(index, left.len()));
             let mix = mix.value_at(index, left.len());
             if !gain.is_finite() || !mix.is_finite() {
                 return Err(ProcessError::non_finite());

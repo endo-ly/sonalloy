@@ -3,8 +3,8 @@ use crate::process::{ProcessError, ProcessSpec};
 use crate::runtime::dsp::db_to_linear;
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
+use super::super::dsp::{BiquadCoefficients, BiquadState, flush_denormal};
 use super::ValueSpan;
-use super::biquad::{BiquadCoefficients, BiquadState, flush_denormal};
 
 #[allow(clippy::excessive_precision)]
 const CASCADE_BANDWIDTH_CORRECTION: f32 = 1.553_773_97;

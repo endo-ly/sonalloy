@@ -28,8 +28,8 @@ use crate::parameter::{
     ParameterCatalog, ParameterHandle, global_processor_parameter_id, layer_processor_parameter_id,
     voice_processor_parameter_id,
 };
+use crate::runtime::dsp::one_pole_coeff;
 use crate::runtime::dsp::{SvfCoefficients, SvfMode, TRUE_PEAK_GROUP_DELAY_FRAMES, db_to_linear};
-use crate::runtime::processor::biquad::one_pole_coeff;
 
 const MAX_DELAY_RUNTIME_SECONDS: f32 = 16.0;
 const FREQUENCY_SHIFTER_LATENCY_FRAMES: usize = 0;

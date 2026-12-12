@@ -1,11 +1,11 @@
 use crate::compiler::CompiledChorusProcessor;
 use crate::process::ProcessError;
 
+use super::super::dsp::{BiquadCoefficients, BiquadState, OnePoleState, one_pole_coeff};
 use super::super::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
 };
 use super::ValueSpan;
-use super::biquad::{BiquadCoefficients, BiquadState, OnePoleState, one_pole_coeff};
 
 const CHORUS_TAPS: usize = 3;
 const TAP_PHASE_OFFSETS: [f32; CHORUS_TAPS] = [0.0, 1.0 / 3.0, 2.0 / 3.0];

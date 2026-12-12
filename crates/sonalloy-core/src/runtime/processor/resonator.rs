@@ -1,5 +1,6 @@
 use crate::compiler::{CompiledResonatorProcessor, GeneratorOutputMode};
 use crate::process::ProcessError;
+use crate::runtime::dsp::db_to_linear;
 
 use super::super::dsp::DcBlocker;
 use super::super::fractional_delay::{
@@ -168,7 +169,7 @@ fn process_channel(
         channel.damping_state =
             (1.0 - damping_coefficient) * delayed + damping_coefficient * channel.damping_state;
         let dc_free = channel.dc_blocker.process(channel.damping_state);
-        let feedback = 10.0_f32.powf(-3.0 / (decay * frequency));
+        let feedback = db_to_linear(-60.0 / (decay * frequency));
         let next = soft_limit(input + feedback * dc_free);
         channel.delay.write(next)?;
         let output = input + (dc_free - input) * mix;
