@@ -1,5 +1,6 @@
 use crate::compiler::{CompiledDynamicsDetector, CompiledGateProcessor};
 use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::runtime::dsp::StereoIntegerDelay;
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
 use super::ValueSpan;
@@ -17,9 +18,7 @@ pub(crate) struct GateRuntime {
     release_coeff: f32,
     hold_frames: usize,
     hysteresis_db: f32,
-    delay_left: Vec<f32>,
-    delay_right: Vec<f32>,
-    delay_pos: usize,
+    delay: StereoIntegerDelay,
     external_input: Option<ExternalInputDelay>,
 }
 
@@ -36,9 +35,7 @@ impl GateRuntime {
             release_coeff: compiled.release_coeff,
             hold_frames: compiled.hold_frames,
             hysteresis_db: compiled.hysteresis_db,
-            delay_left: vec![0.0; compiled.latency_frames],
-            delay_right: vec![0.0; compiled.latency_frames],
-            delay_pos: 0,
+            delay: StereoIntegerDelay::new(compiled.latency_frames),
             external_input: (compiled.detector == CompiledDynamicsDetector::ExternalAudio)
                 .then(|| ExternalInputDelay::new(compiled.external_input_alignment_frames)),
         }
@@ -61,7 +58,7 @@ impl GateRuntime {
             let range = range_db.value_at(index, frames);
             let input_left = left[index];
             let input_right = right[index];
-            let (carrier_left, carrier_right) = self.delay_carrier(input_left, input_right);
+            let (carrier_left, carrier_right) = self.delay.process(input_left, input_right);
             let (detector_left, detector_right) =
                 if let Some(external_input) = self.external_input.as_mut() {
                     external_input.next(external, index)
@@ -126,24 +123,10 @@ impl GateRuntime {
         self.gate_state = 0.0;
         self.open = false;
         self.hold_remaining = 0;
-        self.delay_left.fill(0.0);
-        self.delay_right.fill(0.0);
-        self.delay_pos = 0;
+        self.delay.reset();
         if let Some(external_input) = self.external_input.as_mut() {
             external_input.reset();
         }
-    }
-
-    fn delay_carrier(&mut self, left: f32, right: f32) -> (f32, f32) {
-        if self.delay_left.is_empty() {
-            return (left, right);
-        }
-        let carrier_left = self.delay_left[self.delay_pos];
-        let carrier_right = self.delay_right[self.delay_pos];
-        self.delay_left[self.delay_pos] = left;
-        self.delay_right[self.delay_pos] = right;
-        self.delay_pos = (self.delay_pos + 1) % self.delay_left.len();
-        (carrier_left, carrier_right)
     }
 }
 

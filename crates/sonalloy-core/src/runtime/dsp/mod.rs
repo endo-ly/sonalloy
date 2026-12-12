@@ -2,6 +2,7 @@
 
 mod adaa;
 mod dc_blocker;
+mod integer_delay;
 mod oversampler;
 mod svf;
 
@@ -9,6 +10,7 @@ pub(crate) use adaa::{
     Adaa1State, Adaa2State, HardClipShaper, SinWavefolder, TanhShaper, TubeShaper,
 };
 pub(crate) use dc_blocker::{DcBlocker, StereoDcBlocker};
+pub(crate) use integer_delay::StereoIntegerDelay;
 pub(crate) use oversampler::{
     MonoOversampler, OversamplingFactor, TRUE_PEAK_GROUP_DELAY_FRAMES, TruePeakChannel,
 };

@@ -1,6 +1,6 @@
 use crate::compiler::CompiledLimiterProcessor;
 use crate::process::{ProcessError, ProcessorFailureKind};
-use crate::runtime::dsp::TruePeakChannel;
+use crate::runtime::dsp::{StereoIntegerDelay, TruePeakChannel};
 
 use super::ValueSpan;
 
@@ -20,9 +20,7 @@ pub(crate) struct LimiterRuntime {
     smooth_buf: Vec<f32>,
     smooth_pos: usize,
     smooth_sum: f64,
-    delay_left: Vec<f32>,
-    delay_right: Vec<f32>,
-    delay_pos: usize,
+    delay: StereoIntegerDelay,
     true_peak_left: TruePeakChannel,
     true_peak_right: TruePeakChannel,
 }
@@ -42,9 +40,7 @@ impl LimiterRuntime {
             smooth_buf: vec![0.0; compiled.lookahead_frames],
             smooth_pos: 0,
             smooth_sum: 0.0,
-            delay_left: vec![0.0; compiled.latency_frames],
-            delay_right: vec![0.0; compiled.latency_frames],
-            delay_pos: 0,
+            delay: StereoIntegerDelay::new(compiled.latency_frames),
             true_peak_left: TruePeakChannel::new(),
             true_peak_right: TruePeakChannel::new(),
         }
@@ -99,11 +95,7 @@ impl LimiterRuntime {
             }
             let smoothed_db = self.push_smoothed();
             let gain = 10.0_f32.powf(smoothed_db / 20.0);
-            let delayed_left = self.delay_left[self.delay_pos];
-            let delayed_right = self.delay_right[self.delay_pos];
-            self.delay_left[self.delay_pos] = pre_left;
-            self.delay_right[self.delay_pos] = pre_right;
-            self.delay_pos = (self.delay_pos + 1) % self.delay_left.len();
+            let (delayed_left, delayed_right) = self.delay.process(pre_left, pre_right);
             let ceiling_linear = 10.0_f32.powf(ceiling / 20.0);
             left[index] = (delayed_left * gain).clamp(-ceiling_linear, ceiling_linear);
             right[index] = (delayed_right * gain).clamp(-ceiling_linear, ceiling_linear);
@@ -122,9 +114,7 @@ impl LimiterRuntime {
         self.smooth_buf.fill(0.0);
         self.smooth_pos = 0;
         self.smooth_sum = 0.0;
-        self.delay_left.fill(0.0);
-        self.delay_right.fill(0.0);
-        self.delay_pos = 0;
+        self.delay.reset();
         self.true_peak_left.reset();
         self.true_peak_right.reset();
     }

@@ -6,6 +6,7 @@ use super::super::fractional_delay::{
 };
 use super::ValueSpan;
 use super::biquad::{OnePoleState, one_pole_coeff};
+use crate::runtime::dsp::StereoIntegerDelay;
 
 const MINIMUM_DELAY_FRAMES: f32 = 3.0;
 const FEEDBACK_LOW_PASS_HZ: f32 = 8_000.0;
@@ -20,9 +21,7 @@ pub(crate) struct FlangerRuntime {
     right: FractionalDelayLine,
     left_reader: FractionalDelayReader,
     right_reader: FractionalDelayReader,
-    dry_left: Vec<f32>,
-    dry_right: Vec<f32>,
-    dry_position: usize,
+    dry_delay: StereoIntegerDelay,
     phase: f32,
     feedback_low_pass_left: OnePoleState,
     feedback_low_pass_right: OnePoleState,
@@ -43,9 +42,7 @@ impl FlangerRuntime {
             right: FractionalDelayLine::new(compiled.max_delay_frames),
             left_reader: FractionalDelayReader::new(DelayInterpolationMode::Thiran2),
             right_reader: FractionalDelayReader::new(DelayInterpolationMode::Thiran2),
-            dry_left: vec![0.0; compiled.dry_delay_frames.max(1)],
-            dry_right: vec![0.0; compiled.dry_delay_frames.max(1)],
-            dry_position: 0,
+            dry_delay: StereoIntegerDelay::new(compiled.dry_delay_frames),
             phase: 0.0,
             feedback_low_pass_left: OnePoleState::default(),
             feedback_low_pass_right: OnePoleState::default(),
@@ -95,11 +92,7 @@ impl FlangerRuntime {
             };
             let delayed_left = self.left.read_with(&mut self.left_reader, left_delay)?;
             let delayed_right = self.right.read_with(&mut self.right_reader, right_delay)?;
-            let (dry_left, dry_right) = if self.through_zero {
-                self.read_dry(input_left, input_right)
-            } else {
-                (input_left, input_right)
-            };
+            let (dry_left, dry_right) = self.dry_delay.process(input_left, input_right);
             self.write_feedback(
                 input_left,
                 input_right,
@@ -115,15 +108,6 @@ impl FlangerRuntime {
             self.phase = (self.phase + rate / self.sample_rate).fract();
         }
         Ok(())
-    }
-
-    fn read_dry(&mut self, input_left: f32, input_right: f32) -> (f32, f32) {
-        let left = self.dry_left[self.dry_position];
-        let right = self.dry_right[self.dry_position];
-        self.dry_left[self.dry_position] = input_left;
-        self.dry_right[self.dry_position] = input_right;
-        self.dry_position = (self.dry_position + 1) % self.dry_left.len();
-        (left, right)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -182,9 +166,7 @@ impl FlangerRuntime {
         self.right.reset();
         self.left_reader.reset();
         self.right_reader.reset();
-        self.dry_left.fill(0.0);
-        self.dry_right.fill(0.0);
-        self.dry_position = 0;
+        self.dry_delay.reset();
         self.phase = 0.0;
         self.feedback_low_pass_left.reset();
         self.feedback_low_pass_right.reset();
