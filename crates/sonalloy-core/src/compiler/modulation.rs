@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::{CompiledAdsr, compile_adsr, db_to_linear, source_id_hash};
+use super::{CompiledAdsr, compile_adsr, source_id_hash};
 use crate::definition::{
     AdsrDefinition, InstrumentDefinition, LfoDefinition, LfoPhaseMode, LfoWaveform,
     ModulationCurve, ModulationDurationUnit, ModulationRateUnit, ModulationSourceDefinition,
@@ -8,6 +8,7 @@ use crate::definition::{
 };
 use crate::diagnostics::{Diagnostic, DiagnosticCode};
 use crate::parameter::{BUILTIN_SOURCE_IDS, ParameterCatalog, ParameterHandle, ParameterOwner};
+use crate::runtime::dsp::db_to_linear;
 
 /// Dense source handle for voice-scoped sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

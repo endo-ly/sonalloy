@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::convolution::{PreparedConvolutionIr, prepare_convolution_ir};
 use super::generator::{CompiledFormantBand, CompiledFormantProfile};
 use super::{
-    AssetCacheKey, SPECTRAL_MORPH_LATENCY_FRAMES, asset_diagnostic, db_to_linear,
-    effective_max_cutoff, prepare_cached_convolution_asset,
+    AssetCacheKey, SPECTRAL_MORPH_LATENCY_FRAMES, asset_diagnostic, effective_max_cutoff,
+    prepare_cached_convolution_asset,
 };
 use crate::asset::{AssetError, PreparedConvolutionAsset};
 use crate::definition::{
@@ -28,7 +28,7 @@ use crate::parameter::{
     ParameterCatalog, ParameterHandle, global_processor_parameter_id, layer_processor_parameter_id,
     voice_processor_parameter_id,
 };
-use crate::runtime::dsp::{SvfCoefficients, SvfMode, TRUE_PEAK_GROUP_DELAY_FRAMES};
+use crate::runtime::dsp::{SvfCoefficients, SvfMode, TRUE_PEAK_GROUP_DELAY_FRAMES, db_to_linear};
 use crate::runtime::processor::biquad::one_pole_coeff;
 
 const MAX_DELAY_RUNTIME_SECONDS: f32 = 16.0;

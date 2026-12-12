@@ -1,24 +1,24 @@
-//! Dynamics state models and level helpers.
+//! Dynamics state models and envelope following.
 
-/// Linear amplitude floor used when a detector level is converted to decibels.
-const LEVEL_FLOOR: f32 = 1.0e-12;
+use super::curves::one_pole;
 
 /// Program level in decibels that saturates the slow release.
 const PROGRAM_RELEASE_DIVISOR_DB: f32 = 6.0;
 
-/// Convert a non-negative detector amplitude to decibels without leaving the finite range.
-pub(crate) fn level_to_db(level: f32) -> f32 {
-    20.0 * level.max(LEVEL_FLOOR).log10()
-}
-
-/// One-pole smoothing step from `current` toward `input`.
-pub(crate) fn one_pole(current: f32, input: f32, coeff: f32) -> f32 {
-    input + coeff * (current - input)
-}
-
-/// Smooth Hermite interpolation that maps `0..=1` onto an S-curve.
-pub(crate) fn smoothstep(value: f32) -> f32 {
-    value * value * (3.0 - 2.0 * value)
+/// Follow `input` with the attack coefficient while it rises and the release coefficient while
+/// it falls.
+pub(crate) fn attack_release(
+    current: f32,
+    input: f32,
+    attack_coeff: f32,
+    release_coeff: f32,
+) -> f32 {
+    let coeff = if input > current {
+        attack_coeff
+    } else {
+        release_coeff
+    };
+    one_pole(current, input, coeff)
 }
 
 /// Program-dependent dual release shared by the limiter and the compressor.
@@ -55,7 +55,7 @@ impl ProgramDependentRelease {
 
     /// Return the release coefficient for the tracked program level.
     pub(crate) fn release_coeff(&self) -> f32 {
-        let beta = (-self.program_db / PROGRAM_RELEASE_DIVISOR_DB).clamp(0.0, 1.0);
+        let beta = (self.program_db / PROGRAM_RELEASE_DIVISOR_DB).clamp(0.0, 1.0);
         self.release_fast_coeff + beta * (self.release_slow_coeff - self.release_fast_coeff)
     }
 

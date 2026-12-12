@@ -1,9 +1,11 @@
 use crate::compiler::{
     CompiledCompressorDetectionMode, CompiledCompressorProcessor, CompiledDynamicsDetector,
-    CompiledTptHpf, db_to_linear,
+    CompiledTptHpf,
 };
 use crate::process::{ProcessError, ProcessorFailureKind};
-use crate::runtime::dsp::{ProgramDependentRelease, RmsDetector, SvfFilter, level_to_db, one_pole};
+use crate::runtime::dsp::{
+    ProgramDependentRelease, RmsDetector, SvfFilter, attack_release, db_to_linear, level_to_db,
+};
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
 use super::ValueSpan;
@@ -93,24 +95,26 @@ impl CompressorRuntime {
             let effective_left = (1.0 - lambda) * level_left + lambda * linked;
             let effective_right = (1.0 - lambda) * level_right + lambda * linked;
             let targets = [
-                compression_reduction(level_to_db(effective_left), threshold, ratio, self.knee_db),
-                compression_reduction(level_to_db(effective_right), threshold, ratio, self.knee_db),
+                gain_reduction(level_to_db(effective_left), threshold, ratio, self.knee_db),
+                gain_reduction(level_to_db(effective_right), threshold, ratio, self.knee_db),
             ];
             for (channel, target) in targets.into_iter().enumerate() {
                 let release = &mut self.release[channel];
                 release.advance(self.reduction_db[channel]);
-                let coefficient = if target < self.reduction_db[channel] {
-                    self.attack_coeff
-                } else if self.auto_release {
+                let release_coeff = if self.auto_release {
                     release.release_coeff()
                 } else {
                     self.release_coeff
                 };
-                self.reduction_db[channel] =
-                    one_pole(self.reduction_db[channel], target, coefficient);
+                self.reduction_db[channel] = attack_release(
+                    self.reduction_db[channel],
+                    target,
+                    self.attack_coeff,
+                    release_coeff,
+                );
             }
-            let wet_gain_left = db_to_linear(self.reduction_db[0] + makeup);
-            let wet_gain_right = db_to_linear(self.reduction_db[1] + makeup);
+            let wet_gain_left = db_to_linear(makeup - self.reduction_db[0]);
+            let wet_gain_right = db_to_linear(makeup - self.reduction_db[1]);
             left[index] = input_left * (1.0 - mix) + input_left * wet_gain_left * mix;
             right[index] = input_right * (1.0 - mix) + input_right * wet_gain_right * mix;
             if !self.reduction_db[0].is_finite()
@@ -166,15 +170,15 @@ impl CompressorRuntime {
     }
 }
 
-fn compression_reduction(level_db: f32, threshold_db: f32, ratio: f32, knee_db: f32) -> f32 {
-    let slope = 1.0 - 1.0 / ratio.max(1.0);
+fn gain_reduction(level_db: f32, threshold_db: f32, ratio: f32, knee_db: f32) -> f32 {
+    let slope = 1.0 - 1.0 / ratio;
     let over = level_db - threshold_db;
     if knee_db <= 0.0 || over > knee_db * 0.5 {
-        -slope * over.max(0.0)
+        slope * over.max(0.0)
     } else if over < -knee_db * 0.5 {
         0.0
     } else {
-        -slope * (over + knee_db * 0.5).powi(2) / (2.0 * knee_db)
+        slope * (over + knee_db * 0.5).powi(2) / (2.0 * knee_db)
     }
 }
 
@@ -248,8 +252,8 @@ mod tests {
             let mut right = [*sample];
             process(runtime, &mut left, &mut right);
             deepest = deepest
-                .min(runtime.reduction_db[0])
-                .min(runtime.reduction_db[1]);
+                .max(runtime.reduction_db[0])
+                .max(runtime.reduction_db[1]);
         }
         deepest
     }
@@ -271,8 +275,8 @@ mod tests {
             deepest_reduction(&mut runtime, &signal)
         });
 
-        assert!(depths[0] < depths[1], "peak {depths:?}");
-        assert!(depths[1] < depths[2], "peak/rms {depths:?}");
+        assert!(depths[0] > depths[1], "peak {depths:?}");
+        assert!(depths[1] > depths[2], "peak/rms {depths:?}");
     }
 
     #[test]
@@ -339,9 +343,9 @@ mod tests {
                 let mut left = [input];
                 let mut right = [input];
                 process(&mut runtime, &mut left, &mut right);
-                if !reduced && runtime.reduction_db[0] < -6.0 {
+                if !reduced && runtime.reduction_db[0] > 6.0 {
                     reduced = true;
-                } else if reduced && recovered.is_none() && runtime.reduction_db[0] > -5.0 {
+                } else if reduced && recovered.is_none() && runtime.reduction_db[0] < 5.0 {
                     recovered = Some(index);
                 }
             }

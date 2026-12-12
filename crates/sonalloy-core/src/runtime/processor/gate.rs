@@ -1,6 +1,8 @@
-use crate::compiler::{CompiledDynamicsDetector, CompiledGateProcessor, db_to_linear};
+use crate::compiler::{CompiledDynamicsDetector, CompiledGateProcessor};
 use crate::process::{ProcessError, ProcessorFailureKind};
-use crate::runtime::dsp::{StereoIntegerDelay, level_to_db, one_pole, smoothstep};
+use crate::runtime::dsp::{
+    StereoIntegerDelay, attack_release, db_to_linear, level_to_db, smoothstep,
+};
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
 use super::ValueSpan;
@@ -71,12 +73,12 @@ impl GateRuntime {
             {
                 return Err(non_finite());
             }
-            let detector_coeff = if input_level > self.detector {
-                self.detector_attack_coeff
-            } else {
-                self.detector_release_coeff
-            };
-            self.detector = one_pole(self.detector, input_level, detector_coeff);
+            self.detector = attack_release(
+                self.detector,
+                input_level,
+                self.detector_attack_coeff,
+                self.detector_release_coeff,
+            );
             let detector_db = level_to_db(self.detector);
             if !self.open && detector_db >= threshold {
                 self.open = true;
@@ -91,12 +93,12 @@ impl GateRuntime {
                 self.hold_remaining = self.hold_frames;
             }
             let target_state = if self.open { 1.0 } else { 0.0 };
-            let coefficient = if target_state > self.gate_state {
-                self.attack_coeff
-            } else {
-                self.release_coeff
-            };
-            self.gate_state = one_pole(self.gate_state, target_state, coefficient).clamp(0.0, 1.0);
+            self.gate_state = attack_release(
+                self.gate_state,
+                target_state,
+                self.attack_coeff,
+                self.release_coeff,
+            );
             if range.abs() <= f32::EPSILON {
                 left[index] = carrier_left;
                 right[index] = carrier_right;

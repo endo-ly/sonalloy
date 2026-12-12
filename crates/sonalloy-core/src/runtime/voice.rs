@@ -1,9 +1,10 @@
 use crate::compiler::{
     CompiledAnalogDrift, CompiledGenerator, CompiledInstrument, CompiledLayer, CompiledProcessor,
     CompiledProcessorKind, CompiledSourceRef, CompiledVoiceSource, GeneratorOutputMode,
-    SourceHandle, db_to_linear,
+    SourceHandle,
 };
 use crate::process::{NoteId, ProcessError, ProcessSpec};
+use crate::runtime::dsp::db_to_linear;
 
 use super::adsr::AdsrRuntime;
 use super::external_audio::ExternalAudioBlock;

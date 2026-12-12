@@ -1,5 +1,6 @@
 use crate::compiler::{CompiledVocoderProcessor, VOCODER_BANDS};
 use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::runtime::dsp::db_to_linear;
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
 use super::ValueSpan;
@@ -294,10 +295,6 @@ fn next_noise(state: &mut u32) -> f32 {
     {
         *state as f32 / u32::MAX as f32 * 2.0 - 1.0
     }
-}
-
-fn db_to_linear(value: f32) -> f32 {
-    10.0_f32.powf(value / 20.0)
 }
 
 fn invalid_state() -> ProcessError {

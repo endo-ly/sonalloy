@@ -28,6 +28,7 @@ use crate::parameter::{
     ParameterCatalog, ParameterCatalogRevision, ParameterHandle, layer_parameter_id,
 };
 use crate::process::ProcessSpec;
+use crate::runtime::dsp::db_to_linear;
 
 pub(crate) const BASIC_FREQUENCY_LIMIT_RATIO: f64 = 0.45;
 pub(crate) const PHYSICAL_FREQUENCY_LIMIT_RATIO: f64 = BASIC_FREQUENCY_LIMIT_RATIO;
@@ -957,12 +958,6 @@ fn effective_max_cutoff(sample_rate: f64) -> f32 {
     {
         max as f32
     }
-}
-
-/// Convert decibels to linear amplitude.
-#[must_use]
-pub fn db_to_linear(db: f32) -> f32 {
-    10.0_f32.powf(db / 20.0)
 }
 
 /// Convert cents to a frequency ratio.

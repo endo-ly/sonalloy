@@ -1,10 +1,14 @@
-use crate::compiler::{CompiledLimiterProcessor, db_to_linear};
+use crate::compiler::CompiledLimiterProcessor;
 use crate::process::{ProcessError, ProcessorFailureKind};
 use crate::runtime::dsp::{
-    ProgramDependentRelease, StereoIntegerDelay, TruePeakChannel, level_to_db, one_pole,
+    ProgramDependentRelease, StereoIntegerDelay, TruePeakChannel, attack_release, db_to_linear,
+    level_to_db,
 };
 
 use super::ValueSpan;
+
+/// Attack coefficient of the instant limiter attack.
+const INSTANT_ATTACK_COEFF: f32 = 0.0;
 
 pub(crate) struct LimiterRuntime {
     true_peak: bool,
@@ -75,19 +79,24 @@ impl LimiterRuntime {
                 pre_left.abs().max(pre_right.abs())
             };
             let window_peak = self.peak_window.push_and_max(peak);
-            let reduction_db = (ceiling - level_to_db(window_peak)).min(0.0);
+            let reduction_db = (level_to_db(window_peak) - ceiling).max(0.0);
             self.release.advance(self.envelope_db);
-            if reduction_db < self.envelope_db {
-                self.envelope_db = reduction_db;
+            let attacking = reduction_db > self.envelope_db;
+            if attacking {
                 self.hold_remaining = self.hold_frames;
             } else if self.hold_remaining > 0 {
                 self.hold_remaining -= 1;
-            } else {
-                let release_coeff = self.release.release_coeff();
-                self.envelope_db = one_pole(self.envelope_db, reduction_db, release_coeff);
+            }
+            if attacking || self.hold_remaining == 0 {
+                self.envelope_db = attack_release(
+                    self.envelope_db,
+                    reduction_db,
+                    INSTANT_ATTACK_COEFF,
+                    self.release.release_coeff(),
+                );
             }
             let smoothed_db = self.push_smoothed();
-            let gain = db_to_linear(smoothed_db);
+            let gain = db_to_linear(-smoothed_db);
             let (delayed_left, delayed_right) = self.delay.process(pre_left, pre_right);
             let ceiling_linear = db_to_linear(ceiling);
             left[index] = (delayed_left * gain).clamp(-ceiling_linear, ceiling_linear);
@@ -124,7 +133,7 @@ impl LimiterRuntime {
         let frames = self.smooth_buf.len() as f64;
         #[allow(clippy::cast_possible_truncation)]
         {
-            (self.smooth_sum / frames).min(0.0) as f32
+            (self.smooth_sum / frames).max(0.0) as f32
         }
     }
 }
@@ -195,10 +204,10 @@ mod tests {
     use super::super::test_support::{assert_block_size_and_reset_determinism, sine, span};
     use super::{FixedMaxDeque, LimiterRuntime};
     use crate::analysis::{AudioAnalysisOptions, analyze_rendered_audio};
-    use crate::compiler::{CompiledLimiterParameters, CompiledLimiterProcessor, db_to_linear};
+    use crate::compiler::{CompiledLimiterParameters, CompiledLimiterProcessor};
     use crate::parameter::ParameterHandle;
     use crate::render::RenderedAudio;
-    use crate::runtime::dsp::TRUE_PEAK_GROUP_DELAY_FRAMES;
+    use crate::runtime::dsp::{TRUE_PEAK_GROUP_DELAY_FRAMES, db_to_linear};
 
     const SAMPLE_RATE: u32 = 48_000;
     const LOOKAHEAD_FRAMES: usize = 120;
@@ -331,13 +340,13 @@ mod tests {
             process(&mut runtime, &mut left, &mut right, -6.0);
             envelopes.push(runtime.envelope_db);
         }
-        let held_db = envelopes.iter().copied().fold(f32::MAX, f32::min);
+        let held_db = envelopes.iter().copied().fold(0.0_f32, f32::max);
         let plateau = envelopes
             .iter()
             .filter(|value| (**value - held_db).abs() <= 1.0e-6)
             .count();
 
-        assert!(held_db < -1.0, "held {held_db}");
+        assert!(held_db > 1.0, "held {held_db}");
         assert!(
             (hold_frames - 1..=hold_frames + 1).contains(&plateau),
             "plateau {plateau} at {held_db}"
@@ -359,9 +368,9 @@ mod tests {
                 let mut left = [input];
                 let mut right = [input];
                 process(&mut runtime, &mut left, &mut right, -6.0);
-                if !reduced && runtime.envelope_db < -1.0 {
+                if !reduced && runtime.envelope_db > 1.0 {
                     reduced = true;
-                } else if reduced && released.is_none() && runtime.envelope_db > -0.5 {
+                } else if reduced && released.is_none() && runtime.envelope_db < 0.5 {
                     released = Some(index);
                 }
             }

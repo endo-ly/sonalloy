@@ -1,8 +1,6 @@
-use crate::compiler::{
-    CompiledEnvelopeDetectionMode, CompiledEnvelopeTransferProcessor, db_to_linear,
-};
+use crate::compiler::{CompiledEnvelopeDetectionMode, CompiledEnvelopeTransferProcessor};
 use crate::process::{ProcessError, ProcessorFailureKind};
-use crate::runtime::dsp::{RmsDetector, one_pole};
+use crate::runtime::dsp::{RmsDetector, attack_release, db_to_linear};
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
 use super::ValueSpan;
@@ -58,12 +56,8 @@ impl EnvelopeTransferRuntime {
                 )),
             };
             let target = (raw * input_gain).tanh();
-            let coefficient = if target > self.envelope {
-                self.attack_coeff
-            } else {
-                self.release_coeff
-            };
-            self.envelope = one_pole(self.envelope, target, coefficient).clamp(0.0, 1.0);
+            self.envelope =
+                attack_release(self.envelope, target, self.attack_coeff, self.release_coeff);
             let shaped = self.envelope.powf(self.curve);
             let gain = db_to_linear(floor * (1.0 - shaped));
             let wet_left = left[index] * gain;

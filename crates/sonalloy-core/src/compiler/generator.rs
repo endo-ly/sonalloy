@@ -11,13 +11,15 @@ use super::wavetable::{
 };
 use super::{
     AssetCacheKey, BASIC_FREQUENCY_LIMIT_RATIO, PHYSICAL_FREQUENCY_LIMIT_RATIO, asset_diagnostic,
-    brown_noise_coefficient, compile_adsr, db_to_linear, effective_max_frequency,
-    prepare_cached_asset, source_id_hash,
+    brown_noise_coefficient, compile_adsr, effective_max_frequency, prepare_cached_asset,
+    source_id_hash,
 };
 use crate::asset::{
     AssetError, PreparedAsset, PreparedAudio, PreparedAudioChannels, measure_audio_region,
     resolved_asset_path,
 };
+use crate::runtime::dsp::db_to_linear;
+
 use crate::definition::{
     AdditiveDefinition, AdsrCurve, AssetReference, FormantDefinition, GeneratorDefinition,
     GranularDefinition, ModalDefinition, MonoChannelMode, NoiseColor, NonlinearScopeDefinition,

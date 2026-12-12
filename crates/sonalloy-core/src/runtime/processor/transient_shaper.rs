@@ -1,6 +1,6 @@
-use crate::compiler::{CompiledTransientShaperProcessor, db_to_linear};
+use crate::compiler::CompiledTransientShaperProcessor;
 use crate::process::{ProcessError, ProcessorFailureKind};
-use crate::runtime::dsp::{level_to_db, one_pole, smoothstep};
+use crate::runtime::dsp::{attack_release, db_to_linear, level_to_db, one_pole, smoothstep};
 
 use super::ValueSpan;
 
@@ -60,18 +60,18 @@ impl TransientShaperRuntime {
                 return Err(non_finite());
             }
             let input_db = level_to_db(input_level).max(DETECTOR_FLOOR_DB);
-            let fast_coeff = if input_db > self.fast_db {
-                self.fast_attack_coeff
-            } else {
-                self.fast_release_coeff
-            };
-            let slow_coeff = if input_db > self.slow_db {
-                self.slow_attack_coeff
-            } else {
-                self.slow_release_coeff
-            };
-            self.fast_db = one_pole(self.fast_db, input_db, fast_coeff);
-            self.slow_db = one_pole(self.slow_db, input_db, slow_coeff);
+            self.fast_db = attack_release(
+                self.fast_db,
+                input_db,
+                self.fast_attack_coeff,
+                self.fast_release_coeff,
+            );
+            self.slow_db = attack_release(
+                self.slow_db,
+                input_db,
+                self.slow_attack_coeff,
+                self.slow_release_coeff,
+            );
             let diff_db = self.fast_db - self.slow_db;
             let transient = (diff_db.max(0.0) / DIFF_SCALE_DB).clamp(0.0, 1.0);
             let sustain_component = ((-diff_db).max(0.0) / DIFF_SCALE_DB).clamp(0.0, 1.0);
