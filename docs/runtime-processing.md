@@ -107,9 +107,10 @@ flowchart TD
 | **Gain** | Base値とRouteをdB Domainで加算してClampし、線形Gainへ変換する。ADSRとDynamic Gainを順に乗算し、dBの変化は聴感上一定のGeometric補間で適用する |
 | **Pan** | Mono Generatorは定電力Pan、Stereo GeneratorはCombined Panで左右へ振り分ける。Combined Panは中央でMono Panと同じ0.00 dBになり、Hard Panでも両Channelの情報を失わない |
 | **Tuning** | Base値とRouteをCentで加算し、Oscillatorの周波数またはSampleの再生速度へ変換する |
-| **Processor** | 各配置で使える種類とFieldは[`references/processors.md`](../.agents/skills/create-instrument/references/processors.md)を参照。Dynamic ParameterはBlock内で滑らかに変化する。Modulation FXはGlobal Chainに1つのStateを共有し、Dynamicsは左右のPeakをリンクして判定する。Stereo GeneratorのLayer Stateは左右独立で、Mono GeneratorではMono側だけを確保する |
+| **Processor** | 各配置で使える種類とFieldは[`references/processors.md`](../.agents/skills/create-instrument/references/processors.md)を参照。Dynamic ParameterはBlock内で滑らかに変化する。Modulation FXはGlobal Chainに1つのStateを共有し、DynamicsはDetector Levelを`stereo_link`の比率で左右Linkして判定する。Stereo GeneratorのLayer Stateは左右独立で、Mono GeneratorではMono側だけを確保する |
 | **Voice Headroom** | 全Voiceの合計へ`performance.headroom`のGainを乗算する。`auto`は`polyphony`の逆平方根、`none`は1.0、`fixed_db`は指定dBを使う |
 | **Global Tail** | Global Delay・Reverb・Chorus・Flanger・PhaserはActive Voiceがいなくても毎Block処理する。Noteの終了やVoice Stealingで停止・初期化されない |
+| **Voice Tail** | Lookaheadを持つVoice Processor（Gate / Limiter）は、全Layerが終わった後も`intrinsic_latency_frames`の合計分だけVoice BufferをドレインしてからVoiceをIdleへ戻す。最後のノートの末尾が欠けない |
 | **DC Blocker** | Global Processor Chainの後、最終出力へ7 Hzの1次High-passを適用する。Generation切替でも同じFilter Stateを連続して使う |
 
 ### Note Off、Sustain、Stealing、Choke
@@ -123,7 +124,7 @@ flowchart TD
 | Steal開始 | 古いVoiceをDrain枠へ移し、Raised Cosineで5msかけてフェードする。新しいNoteは同じFrameから発音する |
 | Steal完了 | Drain VoiceのFadeが終わったらDrain枠をIdleへ戻す |
 | Choke | 同じChoke GroupのNote Onで、鳴っているNoteを5msで音量ゼロへFadeする。Voiceを再利用する場合は古いVoiceをDrain枠へ移し、新しいNoteを同じFrameから開始する |
-| Voiceの解放 | Active Layerと待機Layerがすべて終わったらIdleへ戻る |
+| Voiceの解放 | Active Layerと待機Layerがすべて終わり、Voice Processorに残留したFrameを吐き出したらIdleへ戻る |
 
 ```mermaid
 stateDiagram-v2
@@ -185,9 +186,9 @@ RealtimeでもOfflineでも、Coreは次の契約に従います。ここがCore
 
 | フェーズ | 内容 |
 |---|---|
-| Prepare | 同時発音数分のVoiceとDrain Voice枠を作り、Scratch Buffer・FreeRun LFO位相・DC Blocker・Physical String Delay・Native Modal Handle・Time Stretch Latency・Grain Pool・Wave Sequence Slot・Layer遅延補償Bufferを確保します。Sample RateがCompile時と異なる場合は失敗します（Block Sizeの変更だけは許可） |
+| Prepare | 同時発音数分のVoiceとDrain Voice枠を作り、Scratch Buffer・FreeRun LFO位相・DC Blocker・Physical String Delay・Native Modal Handle・Time Stretch Latency・Grain Pool・Wave Sequence Slot・Layer遅延補償Buffer・Gate / LimiterのLookahead Bufferを確保します。Sample RateがCompile時と異なる場合は失敗します（Block Sizeの変更だけは許可） |
 | Activate / Deactivate | Audio Streamの開始前にActivateし、停止後にDeactivateします。どちらも準備済みResourceを保持します |
-| Reset | 全Voice・Drain Voice・位相・ADSR・Noise Stream・Physical StringのDelay / Filter / Dispersion・Modal Resonator・Sample Cursor・Grain Pool・Wave Sequence Slot・Processor・External Audio Delay / Follower・Base Parameter・External Control・DC Blocker・FreeRun LFO位相・絶対位置を、初期状態へ戻します |
+| Reset | 全Voice・Drain Voice・位相・ADSR・Noise Stream・Physical StringのDelay / Filter / Dispersion・Modal Resonator・Sample Cursor・Grain Pool・Wave Sequence Slot・Processor・Gate / LimiterのLookahead BufferとDetector State・External Audio Delay / Follower・Base Parameter・External Control・DC Blocker・FreeRun LFO位相・絶対位置を、初期状態へ戻します |
 | Prepare失敗 | 新しいResourceを公開せず、既存のPrepared Resourceがあればそのまま維持します |
 | Process / Reset中のNative DSP失敗 | 出力を無音化してErrorを返し、RuntimeをFaultedまたは未準備状態へ移行します。再利用にはPrepareが必要です |
 
@@ -202,6 +203,10 @@ RealtimeでもOfflineでも、Coreは次の契約に従います。ここがCore
 ProcessはPrepareで確保したStateを使い回し、実行中に新しいStateを確保しません。Resetではこれらを初期値へ戻すため、同じEvent Sequenceを初期化直後のRuntimeとReset後のRuntimeへ与えた結果は一致します。
 
 ConvolutionはIRを64 tapのDirect FIRと4段の非均一FFT Partitionへ分割し、積和を処理Frame数に応じて分散します。Direct FIRがLag 0〜63を処理するため固定Latencyを持たず、IRが長くなると各Frameの計算量だけが増えます。Partition境界で行うFFTと出力生成の規模はIR長に依存せず、Blockの分割方法によらず同じ出力になります。
+
+**固定Latency**
+
+Processor固有のLatencyは`intrinsic_latency_frames`に集約し、Layerの最大Path LatencyにVoice Chain、Global Chainの順で加算した値が`reported_latency_frames`になります。Lookahead付きGateは`lookahead_ms`分だけCarrierを遅らせ、Limiterは`lookahead_ms`に`true_peak`の4x補間Group Delay 6 framesを加えます。外部Audioを検波するProcessorは、手前のLatencyを`ExternalInputDelay`で補償してCarrierと同じ時刻に整列させます。
 
 **エラー時の扱い**
 

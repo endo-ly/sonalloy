@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn tpdf_dither_is_reproducible_and_resettable() {
-        let input = sine(1_000.0, 512, SAMPLE_RATE, 0.5);
+        let input = sine(1_000.0, 512, SAMPLE_RATE, 0.5, 0.0);
         let mut first_runtime = runtime(true, None);
         let mut first = input.clone();
         first_runtime
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn reconstruction_filter_attenuates_images() {
-        let input = sine(10_000.0, 48_000, SAMPLE_RATE, 0.5);
+        let input = sine(10_000.0, 48_000, SAMPLE_RATE, 0.5, 0.0);
         let mut filtered = input.clone();
         runtime(false, Some(500.0))
             .process_mono(span(16.0), span(1.0), span(1.0), &mut filtered)

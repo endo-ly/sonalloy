@@ -377,7 +377,7 @@ mod tests {
         low_pass_slope: EqSlopeDefinition,
         frequency_hz: f64,
     ) -> f32 {
-        let input = sine(frequency_hz, 48_000, 48_000.0, 0.1);
+        let input = sine(frequency_hz, 48_000, 48_000.0, 0.1, 0.0);
         let mut runtime = runtime(high_pass_hz, high_pass_slope, low_pass_hz, low_pass_slope);
         let mut buffer = input.clone();
         runtime
@@ -443,7 +443,7 @@ mod tests {
 
     #[test]
     fn shelf_q_changes_the_shelf_shape() {
-        let input = sine(200.0, 16_384, 48_000.0, 0.1);
+        let input = sine(200.0, 16_384, 48_000.0, 0.1, 0.0);
         let mut low = input.clone();
         let mut high = input;
         let mut low_runtime = runtime(None, EqSlopeDefinition::Db12, None, EqSlopeDefinition::Db12);

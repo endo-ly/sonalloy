@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
 use sonalloy_core::{
-    CompileContext, CompiledInstrument, EnvelopeTransferProcessorDefinition, ExternalAudioChannels,
-    ExternalAudioInputDefinition, InstrumentDefinition, PreparedAudio, PreparedAudioChannels,
-    ProcessEventKind, ProcessSpec, ProcessorDefinition, RenderError, RenderRequest, SampleMetadata,
-    ScheduledEvent, compile_instrument, render_instrument, render_instrument_with_input,
-    render_instrument_with_input_and_reset,
+    CompileContext, CompiledInstrument, CompressorProcessorDefinition, DynamicsDetectorDefinition,
+    EnvelopeTransferProcessorDefinition, ExternalAudioChannels, ExternalAudioInputDefinition,
+    FlangerProcessorDefinition, GateProcessorDefinition, InstrumentDefinition,
+    LimiterProcessorDefinition, PreparedAudio, PreparedAudioChannels, ProcessEventKind,
+    ProcessSpec, ProcessorDefinition, RenderError, RenderRequest, SampleMetadata, ScheduledEvent,
+    TransientShaperProcessorDefinition, compile_instrument, render_instrument,
+    render_instrument_with_input, render_instrument_with_input_and_reset,
 };
 
 fn definition() -> InstrumentDefinition {
@@ -41,6 +43,14 @@ fn compiled_at(
                 .expect("valid process spec"),
         },
     );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.severity != sonalloy_core::DiagnosticSeverity::Error),
+        "{:?}",
+        result.diagnostics
+    );
     result.instrument.expect("external definition compiles")
 }
 
@@ -66,6 +76,27 @@ fn audio_at(sample_rate: f64, frames: usize, left: f32, right: f32) -> PreparedA
         channels: PreparedAudioChannels::Stereo {
             left: vec![left; frames].into(),
             right: vec![right; frames].into(),
+        },
+    }
+}
+
+fn burst_audio(frames: usize, start: usize, length: usize) -> PreparedAudio {
+    let mut left = vec![0.0; frames];
+    let mut right = vec![0.0; frames];
+    left[start..start + length].fill(1.0);
+    right[start..start + length].fill(1.0);
+    PreparedAudio {
+        sample_rate: 48_000.0,
+        frames,
+        source_metadata: SampleMetadata {
+            source_sample_rate: 48_000,
+            source_channels: 2,
+            bits_per_sample: Some(32),
+            source_frames: frames,
+        },
+        channels: PreparedAudioChannels::Stereo {
+            left: left.into(),
+            right: right.into(),
         },
     }
 }
@@ -130,6 +161,9 @@ fn external_input_contract_is_strict_at_compile_and_render_boundaries() {
         input_gain_db: 0.0,
         floor_db: -72.0,
         mix: 1.0,
+        detection_mode: sonalloy_core::EnvelopeDetectionMode::Peak,
+        rms_window_ms: 10.0,
+        curve: 1.0,
     });
     let definition = external_definition(processor);
     let mismatch = compile_instrument(
@@ -305,6 +339,11 @@ fn external_consumer_alignment_follows_preceding_fixed_latency() {
             makeup_gain_db: 0.0,
             mix: 1.0,
             detector: sonalloy_core::DynamicsDetectorDefinition::ExternalAudio,
+            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            rms_window_ms: 10.0,
+            sidechain_hpf_hz: 0.0,
+            stereo_link: 1.0,
+            auto_release: true,
         })
     };
     let cases = [
@@ -422,6 +461,9 @@ fn external_render_is_finite_across_sample_rates_and_block_sizes() {
             input_gain_db: 0.0,
             floor_db: -72.0,
             mix: 1.0,
+            detection_mode: sonalloy_core::EnvelopeDetectionMode::Peak,
+            rms_window_ms: 10.0,
+            curve: 1.0,
         },
     ));
     let events = events();
@@ -447,4 +489,207 @@ fn external_render_is_finite_across_sample_rates_and_block_sizes() {
             );
         }
     }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn dynamics_chain_with_external_audio_is_block_size_independent() {
+    let mut definition = definition();
+    definition.external_audio = Some(ExternalAudioInputDefinition {
+        channels: ExternalAudioChannels::Stereo,
+    });
+    definition.voice_processors.extend([
+        ProcessorDefinition::Gate(GateProcessorDefinition {
+            id: "voice_gate".to_owned(),
+            threshold_db: -45.0,
+            hysteresis_db: 2.0,
+            attack_ms: 1.0,
+            hold_ms: 20.0,
+            release_ms: 120.0,
+            range_db: -18.0,
+            detector: DynamicsDetectorDefinition::SelfSignal,
+            lookahead_ms: 2.0,
+        }),
+        ProcessorDefinition::TransientShaper(TransientShaperProcessorDefinition {
+            id: "shape".to_owned(),
+            attack: 0.6,
+            sustain: -0.4,
+            mix: 0.8,
+        }),
+        ProcessorDefinition::Compressor(CompressorProcessorDefinition {
+            id: "voice_glue".to_owned(),
+            threshold_db: -24.0,
+            ratio: 4.0,
+            attack_ms: 8.0,
+            release_ms: 160.0,
+            knee_db: 6.0,
+            makeup_gain_db: 1.5,
+            mix: 1.0,
+            detector: DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_core::CompressorDetectionMode::PeakRms,
+            rms_window_ms: 15.0,
+            sidechain_hpf_hz: 90.0,
+            stereo_link: 0.75,
+            auto_release: true,
+        }),
+        ProcessorDefinition::Limiter(LimiterProcessorDefinition {
+            id: "voice_ceiling".to_owned(),
+            ceiling_db: -2.0,
+            release_ms: 60.0,
+            input_gain_db: 1.0,
+            lookahead_ms: 2.5,
+            true_peak: true,
+            hold_ms: 2.0,
+        }),
+    ]);
+    definition.global_processors = vec![
+        ProcessorDefinition::Compressor(CompressorProcessorDefinition {
+            id: "duck".to_owned(),
+            threshold_db: -30.0,
+            ratio: 8.0,
+            attack_ms: 4.0,
+            release_ms: 220.0,
+            knee_db: 3.0,
+            makeup_gain_db: 0.0,
+            mix: 1.0,
+            detector: DynamicsDetectorDefinition::ExternalAudio,
+            detection_mode: sonalloy_core::CompressorDetectionMode::Rms,
+            rms_window_ms: 8.0,
+            sidechain_hpf_hz: 0.0,
+            stereo_link: 1.0,
+            auto_release: true,
+        }),
+        ProcessorDefinition::EnvelopeTransfer(EnvelopeTransferProcessorDefinition {
+            id: "transfer".to_owned(),
+            attack_ms: 3.0,
+            release_ms: 90.0,
+            input_gain_db: 6.0,
+            floor_db: -24.0,
+            mix: 0.5,
+            detection_mode: sonalloy_core::EnvelopeDetectionMode::Rms,
+            rms_window_ms: 12.0,
+            curve: 1.5,
+        }),
+    ];
+
+    let frames = 4_096_usize;
+    let external = audio(frames, 0.4, -0.3);
+    let time_map = sonalloy_core::MusicalTimeMap::constant(120.0).expect("tempo map");
+    let reference = render_instrument_with_input(
+        compiled_at(&definition, 48_000.0, 64),
+        request_at(48_000.0, 64, frames as u64),
+        &events(),
+        &time_map,
+        Some(&external),
+    )
+    .expect("dynamics chain renders");
+
+    for block_size in [257, 1_024] {
+        let rendered = render_instrument_with_input(
+            compiled_at(&definition, 48_000.0, block_size),
+            request_at(48_000.0, block_size, frames as u64),
+            &events(),
+            &time_map,
+            Some(&external),
+        )
+        .expect("dynamics chain renders");
+        for (index, (reference, candidate)) in reference
+            .channels
+            .iter()
+            .flatten()
+            .zip(rendered.channels.iter().flatten())
+            .enumerate()
+        {
+            assert!(
+                (reference - candidate).abs() < 1.0e-6,
+                "block size {block_size} differs at {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lookahead_gate_keeps_the_carrier_timeline_aligned_with_the_external_pulse() {
+    let flanger = || {
+        ProcessorDefinition::Flanger(FlangerProcessorDefinition {
+            id: "flange".to_owned(),
+            delay_ms: 2.0,
+            rate_hz: 0.1,
+            depth: 0.0,
+            feedback: 0.0,
+            width: 0.0,
+            through_zero: true,
+            mix: 0.0,
+        })
+    };
+    let gate = |lookahead_ms: f32, range_db: f32| {
+        ProcessorDefinition::Gate(GateProcessorDefinition {
+            id: "key".to_owned(),
+            threshold_db: -30.0,
+            hysteresis_db: 0.0,
+            attack_ms: 0.1,
+            hold_ms: 10.0,
+            release_ms: 100.0,
+            range_db,
+            detector: DynamicsDetectorDefinition::ExternalAudio,
+            lookahead_ms,
+        })
+    };
+    let events = [
+        ScheduledEvent {
+            absolute_frame: 200,
+            kind: ProcessEventKind::NoteOn {
+                note_id: 1,
+                note_number: 60,
+                velocity: 100,
+            },
+        },
+        ScheduledEvent {
+            absolute_frame: 1_200,
+            kind: ProcessEventKind::NoteOff { note_id: 1 },
+        },
+    ];
+    let frames = 2_048_usize;
+    let latency = 96_usize;
+
+    let time_map = sonalloy_core::MusicalTimeMap::constant(120.0).expect("tempo map");
+    let pulse = burst_audio(frames, 200, 32);
+    let silent = audio(frames, 0.0, 0.0);
+    let render = |lookahead_ms: f32, range_db: f32, input: &PreparedAudio| {
+        let mut definition = definition();
+        definition.external_audio = Some(ExternalAudioInputDefinition {
+            channels: ExternalAudioChannels::Stereo,
+        });
+        definition.global_processors = vec![flanger(), gate(lookahead_ms, range_db)];
+        render_instrument_with_input(
+            compiled(&definition),
+            request(frames as u64),
+            &events,
+            &time_map,
+            Some(input),
+        )
+        .expect("keyed render succeeds")
+    };
+    let reference = render(0.0, 0.0, &silent);
+    let keyed = render(2.0, -96.0, &pulse);
+    let direct = render(0.0, -96.0, &pulse);
+    for frame in 392..1_288 {
+        let expected = reference.channels[0][frame - latency];
+        let actual = keyed.channels[0][frame];
+        assert!(
+            (actual - expected).abs() < 1.0e-6,
+            "lookahead gate moved the carrier at {frame}: {actual} != {expected}"
+        );
+    }
+    assert!(
+        (keyed.channels[0][392] - reference.channels[0][296]).abs() < 1.0e-7,
+        "lookahead gate attenuated the carrier head"
+    );
+
+    let head = reference.channels[0][300].abs();
+    assert!(head > 1.0e-3);
+    assert!(
+        direct.channels[0][300].abs() < head * 0.05,
+        "direct gate kept the carrier head"
+    );
 }

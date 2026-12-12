@@ -426,6 +426,8 @@ struct InspectProcessor {
     #[serde(skip_serializing_if = "Option::is_none")]
     detector: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    detection_mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     topology: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     oversampling: Option<&'static str>,
@@ -962,6 +964,11 @@ fn inspect_processor(
                     value: value.hysteresis_db,
                 },
                 InspectStaticField {
+                    id: "latency_frames",
+                    #[allow(clippy::cast_precision_loss)]
+                    value: value.latency_frames as f32,
+                },
+                InspectStaticField {
                     id: "external_input_alignment_frames",
                     #[allow(clippy::cast_precision_loss)]
                     value: value.external_input_alignment_frames as f32,
@@ -994,11 +1001,21 @@ fn inspect_processor(
         ),
         sonalloy_core::compiler::CompiledProcessorKind::EnvelopeTransfer(value) => (
             "envelope_transfer",
-            vec![InspectStaticField {
-                id: "external_input_alignment_frames",
-                #[allow(clippy::cast_precision_loss)]
-                value: value.external_input_alignment_frames as f32,
-            }],
+            vec![
+                InspectStaticField {
+                    id: "rms_coeff",
+                    value: value.rms_coeff,
+                },
+                InspectStaticField {
+                    id: "curve",
+                    value: value.curve,
+                },
+                InspectStaticField {
+                    id: "external_input_alignment_frames",
+                    #[allow(clippy::cast_precision_loss)]
+                    value: value.external_input_alignment_frames as f32,
+                },
+            ],
             vec![
                 value.parameters.input_gain_db,
                 value.parameters.floor_db,
@@ -1054,6 +1071,10 @@ fn inspect_processor(
                     id: "slow_release_coeff",
                     value: value.slow_release_coeff,
                 },
+                InspectStaticField {
+                    id: "gain_smooth_coeff",
+                    value: value.gain_smooth_coeff,
+                },
             ],
             vec![
                 value.parameters.attack,
@@ -1071,6 +1092,38 @@ fn inspect_processor(
                 InspectStaticField {
                     id: "release_coeff",
                     value: value.release_coeff,
+                },
+                InspectStaticField {
+                    id: "release_fast_coeff",
+                    value: value.release_fast_coeff,
+                },
+                InspectStaticField {
+                    id: "release_slow_coeff",
+                    value: value.release_slow_coeff,
+                },
+                InspectStaticField {
+                    id: "program_coeff",
+                    value: value.program_coeff,
+                },
+                InspectStaticField {
+                    id: "auto_release",
+                    value: if value.auto_release { 1.0 } else { 0.0 },
+                },
+                InspectStaticField {
+                    id: "rms_coeff",
+                    value: value.rms_coeff,
+                },
+                InspectStaticField {
+                    id: "sidechain_high_pass",
+                    value: if value.sidechain_hpf.is_some() {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                },
+                InspectStaticField {
+                    id: "stereo_link",
+                    value: value.stereo_link,
                 },
                 InspectStaticField {
                     id: "knee_db",
@@ -1091,10 +1144,35 @@ fn inspect_processor(
         ),
         sonalloy_core::compiler::CompiledProcessorKind::Limiter(value) => (
             "limiter",
-            vec![InspectStaticField {
-                id: "release_coeff",
-                value: value.release_coeff,
-            }],
+            vec![
+                InspectStaticField {
+                    id: "lookahead_frames",
+                    #[allow(clippy::cast_precision_loss)]
+                    value: value.lookahead_frames as f32,
+                },
+                InspectStaticField {
+                    id: "latency_frames",
+                    #[allow(clippy::cast_precision_loss)]
+                    value: value.latency_frames as f32,
+                },
+                InspectStaticField {
+                    id: "hold_frames",
+                    #[allow(clippy::cast_precision_loss)]
+                    value: value.hold_frames as f32,
+                },
+                InspectStaticField {
+                    id: "release_fast_coeff",
+                    value: value.release_fast_coeff,
+                },
+                InspectStaticField {
+                    id: "release_slow_coeff",
+                    value: value.release_slow_coeff,
+                },
+                InspectStaticField {
+                    id: "program_coeff",
+                    value: value.program_coeff,
+                },
+            ],
             vec![value.parameters.ceiling_db, value.parameters.input_gain_db],
         ),
     };
@@ -1119,6 +1197,22 @@ fn inspect_processor(
             Some(value.asset_sha256_specified),
         ),
         _ => (None, None),
+    };
+    let detection_mode = match &processor.processor {
+        sonalloy_core::compiler::CompiledProcessorKind::Compressor(value) => {
+            Some(match value.detection_mode {
+                sonalloy_core::compiler::CompiledCompressorDetectionMode::Peak => "peak",
+                sonalloy_core::compiler::CompiledCompressorDetectionMode::Rms => "rms",
+                sonalloy_core::compiler::CompiledCompressorDetectionMode::PeakRms => "peak_rms",
+            })
+        }
+        sonalloy_core::compiler::CompiledProcessorKind::EnvelopeTransfer(value) => {
+            Some(match value.detection_mode {
+                sonalloy_core::compiler::CompiledEnvelopeDetectionMode::Peak => "peak",
+                sonalloy_core::compiler::CompiledEnvelopeDetectionMode::Rms => "rms",
+            })
+        }
+        _ => None,
     };
     let detector = match &processor.processor {
         sonalloy_core::compiler::CompiledProcessorKind::Gate(value) => Some(match value.detector {
@@ -1183,6 +1277,7 @@ fn inspect_processor(
         asset_path,
         asset_sha256_specified,
         detector,
+        detection_mode,
         topology,
         oversampling,
         dither,
@@ -3341,6 +3436,9 @@ fn print_processor_reports(processors: &[InspectProcessor], placement: &'static 
         }
         if let Some(detector) = report.detector {
             println!("    detector: {detector}");
+        }
+        if let Some(detection_mode) = report.detection_mode {
+            println!("    detection_mode: {detection_mode}");
         }
         if let Some(topology) = report.topology {
             println!("    topology: {topology}");

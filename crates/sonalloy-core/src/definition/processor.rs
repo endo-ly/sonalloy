@@ -554,6 +554,9 @@ pub struct GateProcessorDefinition {
     pub range_db: f32,
     /// Signal used by the detector.
     pub detector: DynamicsDetectorDefinition,
+    /// Detector lookahead in milliseconds.
+    #[serde(default = "default_gate_lookahead_ms")]
+    pub lookahead_ms: f32,
 }
 
 /// Signal source used by a dynamics detector.
@@ -564,6 +567,30 @@ pub enum DynamicsDetectorDefinition {
     SelfSignal,
     /// Detect the aligned external audio bus.
     ExternalAudio,
+}
+
+/// Detection law used by a compressor sidechain detector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CompressorDetectionMode {
+    /// Instantaneous stereo peak detection.
+    #[default]
+    Peak,
+    /// Exponentially smoothed RMS detection.
+    Rms,
+    /// Equal blend of instantaneous peak and RMS detection.
+    PeakRms,
+}
+
+/// Detection law used by an envelope-transfer detector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvelopeDetectionMode {
+    /// Instantaneous stereo peak detection.
+    #[default]
+    Peak,
+    /// Exponentially smoothed RMS detection.
+    Rms,
 }
 
 /// Transient and sustain shaping settings.
@@ -640,6 +667,21 @@ pub struct CompressorProcessorDefinition {
     pub mix: f32,
     /// Signal used by the detector.
     pub detector: DynamicsDetectorDefinition,
+    /// Detection law of the sidechain detector.
+    #[serde(default)]
+    pub detection_mode: CompressorDetectionMode,
+    /// RMS averaging window in milliseconds.
+    #[serde(default = "default_rms_window_ms")]
+    pub rms_window_ms: f32,
+    /// Sidechain high-pass cutoff in Hz, or 0 for a flat sidechain.
+    #[serde(default)]
+    pub sidechain_hpf_hz: f32,
+    /// Detector link ratio between the channels.
+    #[serde(default = "default_stereo_link")]
+    pub stereo_link: f32,
+    /// Whether the release follows the program level.
+    #[serde(default = "default_auto_release")]
+    pub auto_release: bool,
 }
 
 /// Global fixed-band vocoder settings.
@@ -679,6 +721,15 @@ pub struct EnvelopeTransferProcessorDefinition {
     pub floor_db: f32,
     /// Dry/wet mix.
     pub mix: f32,
+    /// Detection law of the external input detector.
+    #[serde(default)]
+    pub detection_mode: EnvelopeDetectionMode,
+    /// RMS averaging window in milliseconds.
+    #[serde(default = "default_rms_window_ms")]
+    pub rms_window_ms: f32,
+    /// Envelope curve exponent.
+    #[serde(default = "default_envelope_curve")]
+    pub curve: f32,
 }
 
 /// Global fixed-size streaming spectral magnitude morph settings.
@@ -705,6 +756,47 @@ pub struct LimiterProcessorDefinition {
     pub release_ms: f32,
     /// Input gain in dB.
     pub input_gain_db: f32,
+    /// Detector lookahead in milliseconds.
+    #[serde(default = "default_limiter_lookahead_ms")]
+    pub lookahead_ms: f32,
+    /// Whether the detector interpolates inter-sample peaks.
+    #[serde(default = "default_limiter_true_peak")]
+    pub true_peak: bool,
+    /// Peak hold time in milliseconds.
+    #[serde(default = "default_limiter_hold_ms")]
+    pub hold_ms: f32,
+}
+
+fn default_gate_lookahead_ms() -> f32 {
+    2.0
+}
+
+fn default_rms_window_ms() -> f32 {
+    10.0
+}
+
+fn default_stereo_link() -> f32 {
+    1.0
+}
+
+fn default_auto_release() -> bool {
+    true
+}
+
+fn default_envelope_curve() -> f32 {
+    1.0
+}
+
+fn default_limiter_lookahead_ms() -> f32 {
+    2.5
+}
+
+fn default_limiter_true_peak() -> bool {
+    true
+}
+
+fn default_limiter_hold_ms() -> f32 {
+    2.0
 }
 
 #[derive(Clone, Copy)]
@@ -1470,6 +1562,13 @@ fn validate_processor_values(
                 -96.0..=0.0,
                 "range_db must be finite and between -96 and 0 dB",
             );
+            validate_range(
+                diagnostics,
+                format!("{path}.lookahead_ms"),
+                value.lookahead_ms,
+                0.0..=3.0,
+                "lookahead_ms must be finite and between 0 and 3 ms",
+            );
         }
         ProcessorDefinition::Vocoder(value) => {
             validate_range(
@@ -1550,6 +1649,20 @@ fn validate_processor_values(
                 value.mix,
                 0.0..=1.0,
                 "mix must be finite and between 0 and 1",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.rms_window_ms"),
+                value.rms_window_ms,
+                1.0..=50.0,
+                "rms_window_ms must be finite and between 1 and 50 ms",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.curve"),
+                value.curve,
+                0.25..=4.0,
+                "curve must be finite and between 0.25 and 4",
             );
         }
         ProcessorDefinition::SpectralMorph(value) => {
@@ -1641,6 +1754,32 @@ fn validate_processor_values(
                 0.0..=1.0,
                 "mix must be finite and between 0 and 1",
             );
+            if !(value.sidechain_hpf_hz.is_finite()
+                && (value.sidechain_hpf_hz == 0.0
+                    || (20.0..=250.0).contains(&value.sidechain_hpf_hz)))
+            {
+                diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::ValueOutOfRange,
+                        "sidechain_hpf_hz must be 0 or between 20 and 250 Hz",
+                    )
+                    .with_path(format!("{path}.sidechain_hpf_hz")),
+                );
+            }
+            validate_range(
+                diagnostics,
+                format!("{path}.rms_window_ms"),
+                value.rms_window_ms,
+                1.0..=50.0,
+                "rms_window_ms must be finite and between 1 and 50 ms",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.stereo_link"),
+                value.stereo_link,
+                0.0..=1.0,
+                "stereo_link must be finite and between 0 and 1",
+            );
         }
         ProcessorDefinition::Limiter(value) => {
             validate_range(
@@ -1663,6 +1802,20 @@ fn validate_processor_values(
                 value.input_gain_db,
                 -24.0..=24.0,
                 "input_gain_db must be finite and between -24 and 24 dB",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.lookahead_ms"),
+                value.lookahead_ms,
+                1.0..=5.0,
+                "lookahead_ms must be finite and between 1 and 5 ms",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.hold_ms"),
+                value.hold_ms,
+                0.0..=20.0,
+                "hold_ms must be finite and between 0 and 20 ms",
             );
         }
     }
@@ -1730,9 +1883,11 @@ fn validate_chorus_values(
 mod tests {
     use crate::definition::tests::definition;
     use crate::definition::{
+        CompressorProcessorDefinition, DynamicsDetectorDefinition,
+        EnvelopeTransferProcessorDefinition, ExternalAudioChannels, ExternalAudioInputDefinition,
         FormantBandDefinition, FormantProcessorDefinition, FormantProfileDefinition,
         GateProcessorDefinition, InstrumentDefinition, LadderFilterProcessorDefinition,
-        TransientShaperProcessorDefinition,
+        LimiterProcessorDefinition, TransientShaperProcessorDefinition,
     };
     use crate::diagnostics::DiagnosticCode;
 
@@ -1781,6 +1936,7 @@ mod tests {
                 release_ms: 90.0,
                 range_db: -72.0,
                 detector: crate::definition::DynamicsDetectorDefinition::SelfSignal,
+                lookahead_ms: 2.0,
             }),
             ProcessorDefinition::TransientShaper(TransientShaperProcessorDefinition {
                 id: "shape".to_owned(),
@@ -2052,6 +2208,147 @@ mod tests {
             diagnostic.code == DiagnosticCode::GeneratorResourceLimitExceeded
                 && diagnostic.path.as_deref() == Some("global_processors")
         }));
+    }
+
+    #[test]
+    fn dynamics_validation_rejects_out_of_range_fields() {
+        let mut value = definition();
+        value.external_audio = Some(ExternalAudioInputDefinition {
+            channels: ExternalAudioChannels::Mono,
+        });
+        value.voice_processors = vec![ProcessorDefinition::Gate(GateProcessorDefinition {
+            id: "gate".to_owned(),
+            threshold_db: -40.0,
+            hysteresis_db: 3.0,
+            attack_ms: 2.0,
+            hold_ms: 40.0,
+            release_ms: 120.0,
+            range_db: -24.0,
+            detector: DynamicsDetectorDefinition::SelfSignal,
+            lookahead_ms: 4.0,
+        })];
+        value.global_processors = vec![
+            ProcessorDefinition::Compressor(CompressorProcessorDefinition {
+                id: "glue".to_owned(),
+                threshold_db: -24.0,
+                ratio: 4.0,
+                attack_ms: 10.0,
+                release_ms: 120.0,
+                knee_db: 6.0,
+                makeup_gain_db: 0.0,
+                mix: 1.0,
+                detector: DynamicsDetectorDefinition::SelfSignal,
+                detection_mode: crate::definition::CompressorDetectionMode::Rms,
+                rms_window_ms: 60.0,
+                sidechain_hpf_hz: 10.0,
+                stereo_link: 1.5,
+                auto_release: true,
+            }),
+            ProcessorDefinition::Limiter(LimiterProcessorDefinition {
+                id: "ceiling".to_owned(),
+                ceiling_db: -1.0,
+                release_ms: 80.0,
+                input_gain_db: 0.0,
+                lookahead_ms: 0.5,
+                true_peak: true,
+                hold_ms: 30.0,
+            }),
+            ProcessorDefinition::EnvelopeTransfer(EnvelopeTransferProcessorDefinition {
+                id: "transfer".to_owned(),
+                attack_ms: 4.0,
+                release_ms: 80.0,
+                input_gain_db: 0.0,
+                floor_db: -48.0,
+                mix: 1.0,
+                detection_mode: crate::definition::EnvelopeDetectionMode::Peak,
+                rms_window_ms: 0.5,
+                curve: 0.1,
+            }),
+        ];
+
+        let diagnostics = value.validate();
+
+        for path in [
+            "voice_processors[0].lookahead_ms",
+            "global_processors[0].rms_window_ms",
+            "global_processors[0].sidechain_hpf_hz",
+            "global_processors[0].stereo_link",
+            "global_processors[1].lookahead_ms",
+            "global_processors[1].hold_ms",
+            "global_processors[2].rms_window_ms",
+            "global_processors[2].curve",
+        ] {
+            assert!(
+                diagnostics.iter().any(|diagnostic| diagnostic.code
+                    == DiagnosticCode::ValueOutOfRange
+                    && diagnostic.path.as_deref() == Some(path)),
+                "missing diagnostic for {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn dynamics_fields_default_when_omitted() {
+        let resolved = |value: serde_json::Value| {
+            let processor: ProcessorDefinition =
+                serde_json::from_value(value).expect("processor without dynamics fields parses");
+            serde_json::to_value(processor).expect("processor serializes")
+        };
+
+        let limiter = resolved(serde_json::json!({
+            "type": "limiter",
+            "id": "ceiling",
+            "ceiling_db": -1.0,
+            "release_ms": 80.0,
+            "input_gain_db": 0.0,
+        }));
+        assert_eq!(limiter["lookahead_ms"], serde_json::json!(2.5));
+        assert_eq!(limiter["true_peak"], serde_json::json!(true));
+        assert_eq!(limiter["hold_ms"], serde_json::json!(2.0));
+
+        let gate = resolved(serde_json::json!({
+            "type": "gate",
+            "id": "gate",
+            "threshold_db": -40.0,
+            "hysteresis_db": 3.0,
+            "attack_ms": 2.0,
+            "hold_ms": 40.0,
+            "release_ms": 120.0,
+            "range_db": -24.0,
+            "detector": "self_signal",
+        }));
+        assert_eq!(gate["lookahead_ms"], serde_json::json!(2.0));
+
+        let compressor = resolved(serde_json::json!({
+            "type": "compressor",
+            "id": "glue",
+            "threshold_db": -24.0,
+            "ratio": 4.0,
+            "attack_ms": 10.0,
+            "release_ms": 120.0,
+            "knee_db": 6.0,
+            "makeup_gain_db": 0.0,
+            "mix": 1.0,
+            "detector": "self_signal",
+        }));
+        assert_eq!(compressor["detection_mode"], serde_json::json!("peak"));
+        assert_eq!(compressor["rms_window_ms"], serde_json::json!(10.0));
+        assert_eq!(compressor["sidechain_hpf_hz"], serde_json::json!(0.0));
+        assert_eq!(compressor["stereo_link"], serde_json::json!(1.0));
+        assert_eq!(compressor["auto_release"], serde_json::json!(true));
+
+        let transfer = resolved(serde_json::json!({
+            "type": "envelope_transfer",
+            "id": "transfer",
+            "attack_ms": 4.0,
+            "release_ms": 80.0,
+            "input_gain_db": 0.0,
+            "floor_db": -48.0,
+            "mix": 1.0,
+        }));
+        assert_eq!(transfer["detection_mode"], serde_json::json!("peak"));
+        assert_eq!(transfer["rms_window_ms"], serde_json::json!(10.0));
+        assert_eq!(transfer["curve"], serde_json::json!(1.0));
     }
 
     #[test]

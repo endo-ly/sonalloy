@@ -882,12 +882,7 @@ impl StereoProcessorChain {
                     )));
                 }
                 CompiledProcessorKind::TransientShaper(value) => runtime.push(
-                    StereoProcessorRuntime::TransientShaper(TransientShaperRuntime::new(
-                        value.fast_attack_coeff,
-                        value.fast_release_coeff,
-                        value.slow_attack_coeff,
-                        value.slow_release_coeff,
-                    )),
+                    StereoProcessorRuntime::TransientShaper(TransientShaperRuntime::new(value)),
                 ),
                 CompiledProcessorKind::Compressor(value) => {
                     runtime.push(StereoProcessorRuntime::Compressor(CompressorRuntime::new(
@@ -1157,10 +1152,10 @@ mod tests {
         GeneratorOutputMode, ResonatorRuntime,
     };
     use crate::compiler::{
-        CompiledBitcrusherParameters, CompiledBitcrusherProcessor, CompiledCompressorParameters,
-        CompiledCompressorProcessor, CompiledDriveProcessor, CompiledDynamicsDetector,
-        CompiledEqParameters, CompiledEqProcessor, CompiledResonatorParameters,
-        CompiledResonatorProcessor,
+        CompiledBitcrusherParameters, CompiledBitcrusherProcessor, CompiledCompressorDetectionMode,
+        CompiledCompressorParameters, CompiledCompressorProcessor, CompiledDriveProcessor,
+        CompiledDynamicsDetector, CompiledEqParameters, CompiledEqProcessor,
+        CompiledResonatorParameters, CompiledResonatorProcessor,
     };
     use crate::parameter::ParameterHandle;
     use crate::process::ProcessSpec;
@@ -1269,7 +1264,15 @@ mod tests {
                 let mut runtime = CompressorRuntime::new(&CompiledCompressorProcessor {
                     attack_coeff: 0.0,
                     release_coeff: 0.0,
+                    release_fast_coeff: 0.0,
+                    release_slow_coeff: 0.0,
+                    program_coeff: 0.0,
+                    auto_release: false,
                     knee_db: 0.0,
+                    detection_mode: CompiledCompressorDetectionMode::Peak,
+                    rms_coeff: 0.0,
+                    sidechain_hpf: None,
+                    stereo_link: 1.0,
                     detector: CompiledDynamicsDetector::SelfSignal,
                     external_input_alignment_frames: 0,
                     parameters: CompiledCompressorParameters {

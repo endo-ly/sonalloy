@@ -360,7 +360,7 @@ mod tests {
             DriveTopologyDefinition::HardClip,
             DriveTopologyDefinition::Fold,
         ] {
-            let input = sine(2_940.0, 48_000, SAMPLE_RATE, 0.25);
+            let input = sine(2_940.0, 48_000, SAMPLE_RATE, 0.25, 0.0);
             let mut plain = input.clone();
             runtime(topology, OversamplingModeDefinition::None, 48_000)
                 .process_mono(span(0.8), span(1.0), &mut plain)
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn tube_stage_leaves_no_dc_offset() {
-        let input = sine(440.0, 48_000, SAMPLE_RATE, 0.5);
+        let input = sine(440.0, 48_000, SAMPLE_RATE, 0.5, 0.0);
         let mut buffer = input;
         runtime(
             DriveTopologyDefinition::Tube,

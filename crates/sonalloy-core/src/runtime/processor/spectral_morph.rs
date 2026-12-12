@@ -8,6 +8,7 @@ use crate::compiler::{
     CompiledSpectralMorphProcessor, SPECTRAL_MORPH_FFT_SIZE, SPECTRAL_MORPH_HOP_SIZE,
 };
 use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::runtime::dsp::db_to_linear;
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
 use super::ValueSpan;
@@ -347,10 +348,6 @@ impl SpectralMorphRuntime {
         self.smoothed_scale_left = 1.0;
         self.smoothed_scale_right = 1.0;
     }
-}
-
-fn db_to_linear(value: f32) -> f32 {
-    10.0_f32.powf(value / 20.0)
 }
 
 fn synthesize_channel(

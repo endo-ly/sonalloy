@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn passband_compensation_holds_the_low_frequency_gain() {
-        let input = sine(100.0, 48_000, 48_000.0, 0.01);
+        let input = sine(100.0, 48_000, 48_000.0, 0.01, 0.0);
         let measure = |resonance: f32| {
             let mut runtime = compensated_runtime(4_096);
             let mut buffer = input.clone();

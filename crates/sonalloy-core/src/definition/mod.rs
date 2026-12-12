@@ -936,6 +936,9 @@ pub(crate) mod tests {
             input_gain_db: 0.0,
             floor_db: -72.0,
             mix: 1.0,
+            detection_mode: crate::definition::EnvelopeDetectionMode::Peak,
+            rms_window_ms: 10.0,
+            curve: 1.0,
         });
 
         let mut missing_bus = definition();

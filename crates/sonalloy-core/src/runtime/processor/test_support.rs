@@ -12,15 +12,21 @@ pub(crate) fn subspan(span: ValueSpan, offset: usize, end: usize, frames: usize)
     ValueSpan::linear(span.value_at(offset, frames), span.value_at(end, frames))
 }
 
-/// Sine test signal with the requested amplitude.
-pub(crate) fn sine(frequency_hz: f64, frames: usize, sample_rate: f64, amplitude: f32) -> Vec<f32> {
+/// Sine test signal with the requested amplitude and phase offset in radians.
+pub(crate) fn sine(
+    frequency_hz: f64,
+    frames: usize,
+    sample_rate: f64,
+    amplitude: f32,
+    phase_offset: f64,
+) -> Vec<f32> {
     (0..frames)
         .map(|index| {
             #[allow(clippy::cast_precision_loss)]
-            let phase = std::f64::consts::TAU * frequency_hz * index as f64 / sample_rate;
+            let position = std::f64::consts::TAU * frequency_hz * index as f64 / sample_rate;
             #[allow(clippy::cast_possible_truncation)]
             {
-                amplitude * phase.sin() as f32
+                amplitude * (position + phase_offset).sin() as f32
             }
         })
         .collect()

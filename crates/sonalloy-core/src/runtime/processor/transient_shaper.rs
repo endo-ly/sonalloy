@@ -1,30 +1,37 @@
+use crate::compiler::CompiledTransientShaperProcessor;
 use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::runtime::dsp::{attack_release, db_to_linear, level_to_db, one_pole, smoothstep};
 
 use super::ValueSpan;
 
+const DETECTOR_FLOOR_DB: f32 = -96.0;
+const DIFF_SCALE_DB: f32 = 12.0;
+const MAX_SHAPING_GAIN_DB: f32 = 12.0;
+const FLOOR_TAPER_LOW_DB: f32 = -72.0;
+const FLOOR_TAPER_HIGH_DB: f32 = -60.0;
+
 pub(crate) struct TransientShaperRuntime {
-    fast: f32,
-    slow: f32,
+    fast_db: f32,
+    slow_db: f32,
+    smoothed_gain_db: f32,
     fast_attack_coeff: f32,
     fast_release_coeff: f32,
     slow_attack_coeff: f32,
     slow_release_coeff: f32,
+    gain_smooth_coeff: f32,
 }
 
 impl TransientShaperRuntime {
-    pub(crate) fn new(
-        fast_attack_coeff: f32,
-        fast_release_coeff: f32,
-        slow_attack_coeff: f32,
-        slow_release_coeff: f32,
-    ) -> Self {
+    pub(crate) fn new(compiled: &CompiledTransientShaperProcessor) -> Self {
         Self {
-            fast: 0.0,
-            slow: 0.0,
-            fast_attack_coeff,
-            fast_release_coeff,
-            slow_attack_coeff,
-            slow_release_coeff,
+            fast_db: DETECTOR_FLOOR_DB,
+            slow_db: DETECTOR_FLOOR_DB,
+            smoothed_gain_db: 0.0,
+            fast_attack_coeff: compiled.fast_attack_coeff,
+            fast_release_coeff: compiled.fast_release_coeff,
+            slow_attack_coeff: compiled.slow_attack_coeff,
+            slow_release_coeff: compiled.slow_release_coeff,
+            gain_smooth_coeff: compiled.gain_smooth_coeff,
         }
     }
 
@@ -39,11 +46,12 @@ impl TransientShaperRuntime {
         if left.len() != right.len() {
             return Err(invalid_state());
         }
-        for index in 0..left.len() {
+        let frames = left.len();
+        for index in 0..frames {
+            let attack_value = attack.value_at(index, frames);
+            let sustain_value = sustain.value_at(index, frames);
+            let mix_value = mix.value_at(index, frames);
             let input_level = left[index].abs().max(right[index].abs());
-            let attack_value = attack.value_at(index, left.len());
-            let sustain_value = sustain.value_at(index, left.len());
-            let mix_value = mix.value_at(index, left.len());
             if !input_level.is_finite()
                 || !attack_value.is_finite()
                 || !sustain_value.is_finite()
@@ -51,31 +59,42 @@ impl TransientShaperRuntime {
             {
                 return Err(non_finite());
             }
-            self.fast = envelope(
-                self.fast,
-                input_level,
+            let input_db = level_to_db(input_level).max(DETECTOR_FLOOR_DB);
+            self.fast_db = attack_release(
+                self.fast_db,
+                input_db,
                 self.fast_attack_coeff,
                 self.fast_release_coeff,
             );
-            self.slow = envelope(
-                self.slow,
-                input_level,
+            self.slow_db = attack_release(
+                self.slow_db,
+                input_db,
                 self.slow_attack_coeff,
                 self.slow_release_coeff,
             );
-            let denominator = self.slow.max(1.0e-6);
-            let transient = ((self.fast - self.slow) / denominator).clamp(0.0, 1.0);
-            let sustain_component = ((self.slow - self.fast) / denominator).clamp(0.0, 1.0);
-            let gain_db = (attack_value * transient * 12.0
-                + sustain_value * sustain_component * 12.0)
-                .clamp(-24.0, 24.0);
-            let gain = 10.0_f32.powf(gain_db / 20.0);
-            let wet_left = left[index] * gain;
-            let wet_right = right[index] * gain;
-            left[index] = left[index] * (1.0 - mix_value) + wet_left * mix_value;
-            right[index] = right[index] * (1.0 - mix_value) + wet_right * mix_value;
-            if !self.fast.is_finite()
-                || !self.slow.is_finite()
+            let diff_db = self.fast_db - self.slow_db;
+            let transient = (diff_db.max(0.0) / DIFF_SCALE_DB).clamp(0.0, 1.0);
+            let sustain_component = ((-diff_db).max(0.0) / DIFF_SCALE_DB).clamp(0.0, 1.0);
+            let activity_db = self.fast_db.max(self.slow_db);
+            let taper = ((activity_db - FLOOR_TAPER_LOW_DB)
+                / (FLOOR_TAPER_HIGH_DB - FLOOR_TAPER_LOW_DB))
+                .clamp(0.0, 1.0);
+            let shaping_db = attack_value * transient * MAX_SHAPING_GAIN_DB
+                + sustain_value * sustain_component * MAX_SHAPING_GAIN_DB;
+            let target_gain_db = smoothstep(taper) * shaping_db;
+            self.smoothed_gain_db = one_pole(
+                self.smoothed_gain_db,
+                target_gain_db,
+                self.gain_smooth_coeff,
+            );
+            let gain = db_to_linear(self.smoothed_gain_db);
+            let dry_left = left[index];
+            let dry_right = right[index];
+            left[index] = dry_left * (1.0 - mix_value) + dry_left * gain * mix_value;
+            right[index] = dry_right * (1.0 - mix_value) + dry_right * gain * mix_value;
+            if !self.fast_db.is_finite()
+                || !self.slow_db.is_finite()
+                || !self.smoothed_gain_db.is_finite()
                 || !left[index].is_finite()
                 || !right[index].is_finite()
             {
@@ -86,18 +105,10 @@ impl TransientShaperRuntime {
     }
 
     pub(crate) fn reset(&mut self) {
-        self.fast = 0.0;
-        self.slow = 0.0;
+        self.fast_db = DETECTOR_FLOOR_DB;
+        self.slow_db = DETECTOR_FLOOR_DB;
+        self.smoothed_gain_db = 0.0;
     }
-}
-
-fn envelope(current: f32, input: f32, attack_coeff: f32, release_coeff: f32) -> f32 {
-    let coefficient = if input > current {
-        attack_coeff
-    } else {
-        release_coeff
-    };
-    input + coefficient * (current - input)
 }
 
 fn invalid_state() -> ProcessError {
@@ -114,25 +125,122 @@ fn non_finite() -> ProcessError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::span;
-
+    use super::super::test_support::{assert_block_size_and_reset_determinism, sine, span};
     use super::TransientShaperRuntime;
+    use crate::compiler::{CompiledTransientShaperParameters, CompiledTransientShaperProcessor};
+    use crate::parameter::ParameterHandle;
+    use crate::runtime::dsp::level_to_db;
+
+    const SAMPLE_RATE: f64 = 48_000.0;
+
+    fn compiled() -> CompiledTransientShaperProcessor {
+        CompiledTransientShaperProcessor {
+            fast_attack_coeff: 0.0,
+            fast_release_coeff: 0.99,
+            slow_attack_coeff: 0.99,
+            slow_release_coeff: 0.999,
+            gain_smooth_coeff: 0.9,
+            parameters: CompiledTransientShaperParameters {
+                attack: ParameterHandle::new(0),
+                sustain: ParameterHandle::new(1),
+                mix: ParameterHandle::new(2),
+            },
+        }
+    }
+
+    fn process(
+        runtime: &mut TransientShaperRuntime,
+        attack: f32,
+        sustain: f32,
+        mix: f32,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        runtime
+            .process(span(attack), span(sustain), span(mix), left, right)
+            .expect("transient shaper processes");
+    }
+
+    fn step_gain_db(amplitude: f32, index: usize) -> f32 {
+        let mut runtime = TransientShaperRuntime::new(&compiled());
+        let input = vec![amplitude; 480];
+        let mut left = input.clone();
+        let mut right = input;
+        process(&mut runtime, 1.0, 0.0, 1.0, &mut left, &mut right);
+        level_to_db(left[index] / amplitude)
+    }
 
     #[test]
-    fn attack_and_sustain_controls_change_a_linked_signal() {
-        let mut runtime = TransientShaperRuntime::new(0.0, 0.0, 0.9, 0.9);
-        let mut left = [1.0, 0.5, 0.5, 0.5];
-        let mut right = left;
-        runtime
-            .process(span(1.0), span(-1.0), span(1.0), &mut left, &mut right)
-            .expect("transient shaper processes");
+    fn attack_gain_is_independent_of_the_input_level() {
+        let loud = step_gain_db(0.5, 6);
+        let quiet = step_gain_db(0.063_1, 6);
+        assert!((loud - quiet).abs() < 1.0e-3, "loud {loud} quiet {quiet}");
+        assert!(loud > 1.0);
 
-        assert!(left.iter().all(|sample| sample.is_finite()));
-        assert!(left[0] > 1.0);
+        let loud = step_gain_db(0.5, 20);
+        let quiet = step_gain_db(0.063_1, 20);
+        assert!((loud - quiet).abs() < 1.0e-3, "loud {loud} quiet {quiet}");
+    }
+
+    #[test]
+    fn the_floor_taper_bypasses_very_quiet_signals() {
+        let mut runtime = TransientShaperRuntime::new(&compiled());
+        let input = vec![0.000_18_f32; 480];
+        let mut left = input.clone();
+        let mut right = input.clone();
+        process(&mut runtime, 1.0, 1.0, 1.0, &mut left, &mut right);
+
         assert!(
             left.iter()
-                .zip(right)
-                .all(|(left, right)| left.to_bits() == right.to_bits())
+                .zip(&input)
+                .all(|(output, input)| (*output - *input).abs() < 1.0e-8)
         );
+    }
+
+    #[test]
+    fn the_output_gain_is_smoothed_towards_its_target() {
+        let mut runtime = TransientShaperRuntime::new(&compiled());
+        let mut previous = runtime.smoothed_gain_db;
+        let mut peak = 0.0_f32;
+        for index in 0..200 {
+            let input = if index < 32 { 0.0_f32 } else { 0.5 };
+            let mut left = [input];
+            let mut right = [input];
+            process(&mut runtime, 1.0, 0.0, 1.0, &mut left, &mut right);
+            let step = (runtime.smoothed_gain_db - previous).abs();
+            assert!(step <= 1.2 + 1.0e-4, "step {step} at {index}");
+            previous = runtime.smoothed_gain_db;
+            peak = peak.max(runtime.smoothed_gain_db);
+        }
+
+        assert!((peak - 12.0).abs() < 0.01, "peak {peak}");
+        assert!(runtime.smoothed_gain_db > 11.9);
+    }
+
+    #[test]
+    fn block_sizes_and_reset_reproduce_the_same_output() {
+        let input = sine(220.0, 1_024, SAMPLE_RATE, 0.4, 0.0);
+        assert_block_size_and_reset_determinism(
+            &input,
+            &[1, 16, 17, 32, 256],
+            0.0,
+            |_| TransientShaperRuntime::new(&compiled()),
+            |runtime, block, _, _| {
+                let mut right = block.to_vec();
+                process(runtime, 1.0, -1.0, 1.0, block, &mut right);
+            },
+            TransientShaperRuntime::reset,
+        );
+    }
+
+    #[test]
+    fn process_does_not_allocate() {
+        let mut runtime = TransientShaperRuntime::new(&compiled());
+        let mut left = [0.5_f32; 256];
+        let mut right = left;
+        let allocations = crate::test_allocator::count_allocations(|| {
+            process(&mut runtime, 1.0, -1.0, 1.0, &mut left, &mut right);
+        });
+        assert_eq!(allocations, 0);
     }
 }

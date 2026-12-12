@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use sonalloy_core::{
     AdsrDefinition, BitcrusherProcessorDefinition, ChorusProcessorDefinition, CompileContext,
-    CompressorProcessorDefinition, EqProcessorDefinition, FilterModeDefinition,
-    FlangerProcessorDefinition, GeneratorDefinition, InstrumentDefinition, InstrumentProcessor,
-    LimiterProcessorDefinition, ModulationCurve, ModulationDefinition, ModulationDepthDefinition,
-    ModulationRouteDefinition, OscillatorWaveform, PhaserProcessorDefinition, ProcessBlock,
-    ProcessContext, ProcessEventKind, ProcessSpec, ProcessorDefinition, RenderRequest,
-    ResonatorProcessorDefinition, ScheduledEvent, compile_instrument, render_instrument,
+    CompressorProcessorDefinition, DynamicsDetectorDefinition, EqProcessorDefinition,
+    FilterModeDefinition, FlangerProcessorDefinition, GateProcessorDefinition, GeneratorDefinition,
+    InstrumentDefinition, InstrumentProcessor, LimiterProcessorDefinition, ModulationCurve,
+    ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition, OscillatorWaveform,
+    PhaserProcessorDefinition, ProcessBlock, ProcessContext, ProcessEventKind, ProcessSpec,
+    ProcessorDefinition, RenderRequest, ResonatorProcessorDefinition, ScheduledEvent,
+    compile_instrument, render_instrument,
 };
 
 fn base_definition() -> InstrumentDefinition {
@@ -282,12 +283,20 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             makeup_gain_db: 2.0,
             mix: 1.0,
             detector: sonalloy_core::DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            rms_window_ms: 10.0,
+            sidechain_hpf_hz: 0.0,
+            stereo_link: 1.0,
+            auto_release: true,
         }),
         ProcessorDefinition::Limiter(LimiterProcessorDefinition {
             id: "voice_ceiling".to_owned(),
             ceiling_db: -1.0,
             release_ms: 80.0,
             input_gain_db: 0.0,
+            lookahead_ms: 2.5,
+            true_peak: true,
+            hold_ms: 2.0,
         }),
     ];
     definition.global_processors = vec![
@@ -347,12 +356,20 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             makeup_gain_db: 2.0,
             mix: 1.0,
             detector: sonalloy_core::DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            rms_window_ms: 10.0,
+            sidechain_hpf_hz: 0.0,
+            stereo_link: 1.0,
+            auto_release: true,
         }),
         ProcessorDefinition::Limiter(LimiterProcessorDefinition {
             id: "ceiling".to_owned(),
             ceiling_db: -1.0,
             release_ms: 80.0,
             input_gain_db: 0.0,
+            lookahead_ms: 2.5,
+            true_peak: true,
+            hold_ms: 2.0,
         }),
     ];
     let compiled = compile(&definition, 48_000.0, 257);
@@ -463,6 +480,11 @@ fn processor_parameter_changes_and_global_modulation_are_block_size_independent(
             makeup_gain_db: 0.0,
             mix: 1.0,
             detector: sonalloy_core::DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            rms_window_ms: 10.0,
+            sidechain_hpf_hz: 0.0,
+            stereo_link: 1.0,
+            auto_release: true,
         },
     )];
     definition.global_processors = vec![ProcessorDefinition::Chorus(ChorusProcessorDefinition {
@@ -645,12 +667,20 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
             makeup_gain_db: 2.0,
             mix: 1.0,
             detector: sonalloy_core::DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            rms_window_ms: 10.0,
+            sidechain_hpf_hz: 0.0,
+            stereo_link: 1.0,
+            auto_release: true,
         }),
         ProcessorDefinition::Limiter(LimiterProcessorDefinition {
             id: "limiter".to_owned(),
             ceiling_db: -1.0,
             release_ms: 80.0,
             input_gain_db: 0.0,
+            lookahead_ms: 2.5,
+            true_peak: true,
+            hold_ms: 2.0,
         }),
     ];
     let compiled = compile(&definition, 48_000.0, 257);
@@ -721,6 +751,9 @@ fn limiter_never_exceeds_its_ceiling() {
         ceiling_db: -6.0,
         release_ms: 80.0,
         input_gain_db: 10.0,
+        lookahead_ms: 2.5,
+        true_peak: true,
+        hold_ms: 2.0,
     })];
     let audio = render_events(
         &definition,
@@ -811,5 +844,85 @@ fn nonlinear_processor_attributes_flow_through_compilation() {
         for (reference, candidate) in audio.channels[0].iter().zip(&block_audio.channels[0]) {
             assert!((reference - candidate).abs() < 1.0e-5);
         }
+    }
+}
+
+#[test]
+fn limiter_reports_lookahead_and_true_peak_latency() {
+    let latency = |true_peak: bool| {
+        let mut definition = base_definition();
+        definition.global_processors =
+            vec![ProcessorDefinition::Limiter(LimiterProcessorDefinition {
+                id: "ceiling".to_owned(),
+                ceiling_db: -1.0,
+                release_ms: 80.0,
+                input_gain_db: 0.0,
+                lookahead_ms: 2.5,
+                true_peak,
+                hold_ms: 2.0,
+            })];
+        compile(&definition, 48_000.0, 64).reported_latency_frames
+    };
+
+    assert_eq!(latency(true), 126);
+    assert_eq!(latency(false), 120);
+}
+
+#[test]
+fn voice_gate_lookahead_reports_latency_and_drains_the_note_tail() {
+    let mut baseline_definition = base_definition();
+    baseline_definition.layers[0].envelope.release_curve = sonalloy_core::AdsrCurve::Linear;
+    let mut gated_definition = base_definition();
+    gated_definition.layers[0].envelope.release_curve = sonalloy_core::AdsrCurve::Linear;
+    gated_definition.voice_processors = vec![ProcessorDefinition::Gate(GateProcessorDefinition {
+        id: "voice_gate".to_owned(),
+        threshold_db: -80.0,
+        hysteresis_db: 0.0,
+        attack_ms: 0.1,
+        hold_ms: 0.0,
+        release_ms: 5.0,
+        range_db: 0.0,
+        detector: DynamicsDetectorDefinition::SelfSignal,
+        lookahead_ms: 2.0,
+    })];
+    let latency = 96_usize;
+    assert_eq!(
+        compile(&gated_definition, 48_000.0, 257).reported_latency_frames,
+        latency
+    );
+
+    let note_off_frame = 1_024_usize;
+    let release_frames = 2_400_usize;
+    let release_end = note_off_frame + release_frames;
+    let frames = 4_096_u64;
+    let events = [
+        note_on(),
+        ScheduledEvent {
+            absolute_frame: note_off_frame as u64,
+            kind: ProcessEventKind::NoteOff { note_id: 1 },
+        },
+    ];
+    let baseline = render_events(&baseline_definition, 48_000.0, 257, frames, &events);
+    let gated = render_events(&gated_definition, 48_000.0, 257, frames, &events);
+
+    let peak = |samples: &[f32]| {
+        samples
+            .iter()
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
+    };
+    let released_tail = peak(&baseline.channels[0][release_end - latency..release_end]);
+    let drained_tail = peak(&gated.channels[0][release_end..release_end + latency]);
+    assert!(released_tail > 1.0e-3);
+    assert!(
+        (drained_tail - released_tail).abs() < 1.0e-6,
+        "tail {drained_tail} source {released_tail}"
+    );
+
+    for (index, sample) in gated.channels[0].iter().enumerate().skip(latency) {
+        let expected = baseline.channels[0][index - latency];
+        assert!(
+            (sample - expected).abs() < 1.0e-7,
+            "gated output diverged at {index}"
+        );
     }
 }
