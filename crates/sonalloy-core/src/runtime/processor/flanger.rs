@@ -5,7 +5,7 @@ use super::super::dsp::{OnePoleState, one_pole_coeff};
 use super::super::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
 };
-use super::ValueSpan;
+use super::modulation_fx::{ModulationFxSpans, StereoLfo, dry_wet};
 use crate::runtime::dsp::StereoIntegerDelay;
 
 const MINIMUM_DELAY_FRAMES: f32 = 3.0;
@@ -13,7 +13,6 @@ const FEEDBACK_LOW_PASS_HZ: f32 = 8_000.0;
 const FEEDBACK_HIGH_PASS_HZ: f32 = 60.0;
 
 pub(crate) struct FlangerRuntime {
-    sample_rate: f32,
     delay_frames: f32,
     through_zero: bool,
     dry_delay_frames: usize,
@@ -22,7 +21,7 @@ pub(crate) struct FlangerRuntime {
     left_reader: FractionalDelayReader,
     right_reader: FractionalDelayReader,
     dry_delay: StereoIntegerDelay,
-    phase: f32,
+    lfo: StereoLfo,
     feedback_low_pass_left: OnePoleState,
     feedback_low_pass_right: OnePoleState,
     feedback_high_pass_left: OnePoleState,
@@ -34,7 +33,6 @@ pub(crate) struct FlangerRuntime {
 impl FlangerRuntime {
     pub(crate) fn new(compiled: &CompiledFlangerProcessor) -> Self {
         Self {
-            sample_rate: compiled.sample_rate,
             delay_frames: compiled.delay_frames,
             through_zero: compiled.through_zero,
             dry_delay_frames: compiled.dry_delay_frames,
@@ -43,7 +41,7 @@ impl FlangerRuntime {
             left_reader: FractionalDelayReader::new(DelayInterpolationMode::Thiran2),
             right_reader: FractionalDelayReader::new(DelayInterpolationMode::Thiran2),
             dry_delay: StereoIntegerDelay::new(compiled.dry_delay_frames),
-            phase: 0.0,
+            lfo: StereoLfo::new(compiled.sample_rate),
             feedback_low_pass_left: OnePoleState::default(),
             feedback_low_pass_right: OnePoleState::default(),
             feedback_high_pass_left: OnePoleState::default(),
@@ -53,42 +51,35 @@ impl FlangerRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn process(
         &mut self,
-        rate_hz: ValueSpan,
-        depth: ValueSpan,
-        feedback: ValueSpan,
-        width: ValueSpan,
-        mix: ValueSpan,
+        spans: ModulationFxSpans,
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
             return Err(ProcessError::invalid_state());
         }
-        let dry_delay_frames = self.dry_delay_frames;
+        let frames = left.len();
         #[allow(clippy::cast_precision_loss)]
-        let dry_delay = dry_delay_frames as f32;
+        let dry_delay = self.dry_delay_frames as f32;
         let excursion = (dry_delay - MINIMUM_DELAY_FRAMES).max(0.0);
-        for index in 0..left.len() {
-            let (rate, depth, feedback, width, mix) =
-                Self::values(index, left.len(), rate_hz, depth, feedback, width, mix)?;
+        for index in 0..frames {
+            let controls = spans.at(index, frames);
             let input_left = left[index];
             let input_right = right[index];
-            let left_lfo = (std::f32::consts::TAU * self.phase).sin();
-            let right_lfo = (std::f32::consts::TAU * (self.phase + 0.5 * width)).sin();
+            let (left_lfo, right_lfo) = self.lfo.values(0.0, controls.width);
             let (left_delay, right_delay) = if self.through_zero {
                 (
-                    dry_delay + excursion * depth * left_lfo,
-                    dry_delay + excursion * depth * right_lfo,
+                    dry_delay + excursion * controls.depth * left_lfo,
+                    dry_delay + excursion * controls.depth * right_lfo,
                 )
             } else {
-                (
-                    (self.delay_frames * (1.0 + 0.95 * depth * left_lfo)).max(MINIMUM_DELAY_FRAMES),
-                    (self.delay_frames * (1.0 + 0.95 * depth * right_lfo))
-                        .max(MINIMUM_DELAY_FRAMES),
-                )
+                let delay = |lfo: f32| {
+                    (self.delay_frames * (1.0 + 0.95 * controls.depth * lfo))
+                        .max(MINIMUM_DELAY_FRAMES)
+                };
+                (delay(left_lfo), delay(right_lfo))
             };
             let delayed_left = self.left.read_with(&mut self.left_reader, left_delay)?;
             let delayed_right = self.right.read_with(&mut self.right_reader, right_delay)?;
@@ -98,40 +89,13 @@ impl FlangerRuntime {
                 input_right,
                 delayed_left,
                 delayed_right,
-                feedback,
+                controls.feedback,
             )?;
-            left[index] = dry_left * (1.0 - mix) + delayed_left * mix;
-            right[index] = dry_right * (1.0 - mix) + delayed_right * mix;
-            if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(ProcessError::non_finite());
-            }
-            self.phase = (self.phase + rate / self.sample_rate).fract();
+            left[index] = ProcessError::finite(dry_wet(dry_left, delayed_left, controls.mix))?;
+            right[index] = ProcessError::finite(dry_wet(dry_right, delayed_right, controls.mix))?;
+            self.lfo.advance(controls.rate_hz);
         }
         Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn values(
-        index: usize,
-        length: usize,
-        rate_hz: ValueSpan,
-        depth: ValueSpan,
-        feedback: ValueSpan,
-        width: ValueSpan,
-        mix: ValueSpan,
-    ) -> Result<(f32, f32, f32, f32, f32), ProcessError> {
-        let rate = rate_hz.value_at(index, length);
-        let depth = depth.value_at(index, length);
-        let feedback = feedback.value_at(index, length).clamp(-0.95, 0.95);
-        let width = width.value_at(index, length);
-        let mix = mix.value_at(index, length);
-        if ![rate, depth, feedback, width, mix]
-            .into_iter()
-            .all(f32::is_finite)
-        {
-            return Err(ProcessError::non_finite());
-        }
-        Ok((rate, depth, feedback, width, mix))
     }
 
     fn write_feedback(
@@ -167,7 +131,7 @@ impl FlangerRuntime {
         self.left_reader.reset();
         self.right_reader.reset();
         self.dry_delay.reset();
-        self.phase = 0.0;
+        self.lfo.reset();
         self.feedback_low_pass_left.reset();
         self.feedback_low_pass_right.reset();
         self.feedback_high_pass_left.reset();
@@ -177,6 +141,7 @@ impl FlangerRuntime {
 
 #[cfg(test)]
 mod tests {
+    use super::super::modulation_fx::ModulationFxSpans;
     use super::FlangerRuntime;
     use crate::compiler::tests::{context, definition};
     use crate::compiler::{
@@ -219,11 +184,13 @@ mod tests {
     ) {
         runtime
             .process(
-                span(1.0),
-                span(depth),
-                span(feedback),
-                span(0.5),
-                span(mix),
+                ModulationFxSpans {
+                    rate_hz: span(1.0),
+                    depth: span(depth),
+                    feedback: span(feedback),
+                    width: span(0.5),
+                    mix: span(mix),
+                },
                 left,
                 right,
             )

@@ -13,6 +13,7 @@ mod frequency_shifter;
 mod gate;
 mod ladder;
 mod limiter;
+mod modulation_fx;
 mod phaser;
 mod resonator;
 mod reverb;
@@ -43,6 +44,7 @@ pub(crate) use frequency_shifter::FrequencyShifterRuntime;
 pub(crate) use gate::GateRuntime;
 pub(crate) use ladder::LadderFilterRuntime;
 pub(crate) use limiter::LimiterRuntime;
+use modulation_fx::ModulationFxSpans;
 pub(crate) use phaser::PhaserRuntime;
 pub(crate) use resonator::ResonatorRuntime;
 pub(crate) use reverb::ReverbRuntime;
@@ -986,7 +988,17 @@ impl StereoProcessorChain {
                         width,
                         mix,
                     },
-                ) => runtime.process(rate_hz, depth, feedback, width, mix, left, right)?,
+                ) => runtime.process(
+                    ModulationFxSpans {
+                        rate_hz,
+                        depth,
+                        feedback,
+                        width,
+                        mix,
+                    },
+                    left,
+                    right,
+                )?,
                 (
                     StereoProcessorRuntime::Flanger(runtime),
                     ProcessorTargetSpan::Flanger {
@@ -996,7 +1008,17 @@ impl StereoProcessorChain {
                         width,
                         mix,
                     },
-                ) => runtime.process(rate_hz, depth, feedback, width, mix, left, right)?,
+                ) => runtime.process(
+                    ModulationFxSpans {
+                        rate_hz,
+                        depth,
+                        feedback,
+                        width,
+                        mix,
+                    },
+                    left,
+                    right,
+                )?,
                 (
                     StereoProcessorRuntime::Phaser(runtime),
                     ProcessorTargetSpan::Phaser {
@@ -1006,7 +1028,17 @@ impl StereoProcessorChain {
                         width,
                         mix,
                     },
-                ) => runtime.process(rate_hz, depth, feedback, width, mix, left, right)?,
+                ) => runtime.process(
+                    ModulationFxSpans {
+                        rate_hz,
+                        depth,
+                        feedback,
+                        width,
+                        mix,
+                    },
+                    left,
+                    right,
+                )?,
                 (
                     StereoProcessorRuntime::FrequencyShifter(runtime),
                     ProcessorTargetSpan::FrequencyShifter { shift_hz, mix },
