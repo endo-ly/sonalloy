@@ -217,19 +217,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::{PartialBankRuntime, alias_fade, lookup_sine, spectral_control_interval};
+    use crate::compiler::build_sine_table as sine_table;
     use crate::definition::MAX_PARTIALS;
-
-    const TEST_SINE_TABLE_LENGTH: usize = 4096;
-
-    fn sine_table() -> Arc<[f32]> {
-        let mut table = Vec::with_capacity(TEST_SINE_TABLE_LENGTH + 1);
-        #[allow(clippy::cast_precision_loss)]
-        for index in 0..=TEST_SINE_TABLE_LENGTH {
-            let phase = index as f32 / TEST_SINE_TABLE_LENGTH as f32;
-            table.push((std::f32::consts::TAU * phase).sin());
-        }
-        Arc::from(table.into_boxed_slice())
-    }
 
     #[test]
     fn alias_fade_is_c1_continuous_and_monotonic() {
@@ -258,10 +247,11 @@ mod tests {
     #[test]
     fn lookup_table_stays_within_the_requested_error() {
         let table = sine_table();
+        let table_length = table.len() - 1;
         let mut maximum_error = 0.0_f32;
-        for index in 0..=(TEST_SINE_TABLE_LENGTH * 16) {
+        for index in 0..=(table_length * 16) {
             #[allow(clippy::cast_precision_loss)]
-            let phase = index as f32 / (TEST_SINE_TABLE_LENGTH * 16) as f32;
+            let phase = index as f32 / (table_length * 16) as f32;
             maximum_error = maximum_error
                 .max((lookup_sine(&table, phase) - (std::f32::consts::TAU * phase).sin()).abs());
         }

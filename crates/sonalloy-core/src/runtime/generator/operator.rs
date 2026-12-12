@@ -224,10 +224,12 @@ impl OperatorModulationRuntime {
         for frame in 0..frames {
             let envelopes = std::array::from_fn(|index| self.envelopes[index].next_sample());
             let current_spread = spread.value_at(frame, frames);
-            for (component_index, component) in self.components.iter_mut().enumerate() {
-                let component_distribution = *distribution
-                    .get(component_index)
-                    .ok_or_else(ProcessError::invalid_state)?;
+            for ((component, component_distribution), pan) in self
+                .components
+                .iter_mut()
+                .zip(distribution.iter().copied())
+                .zip(self.unison.pan_distribution.iter().copied())
+            {
                 let parameters = frame_parameters(
                     frame,
                     frames,
@@ -246,11 +248,6 @@ impl OperatorModulationRuntime {
                     sample_rate,
                     max_frequency,
                 )?;
-                let pan = *self
-                    .unison
-                    .pan_distribution
-                    .get(component_index)
-                    .ok_or_else(ProcessError::invalid_state)?;
                 let (left_gain, right_gain) = constant_power_pan(pan * current_spread);
                 left[frame] += sample * left_gain * normalization;
                 right[frame] += sample * right_gain * normalization;

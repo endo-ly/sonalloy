@@ -1,5 +1,8 @@
 //! Sample-rate aware first-order DC blocking.
 
+/// Default DC blocker cutoff frequency in Hz for nonlinear stage output cleanup.
+pub(crate) const DEFAULT_DC_BLOCKER_CUTOFF_HZ: f64 = 10.0;
+
 /// First-order high-pass filter that removes DC while preserving audio.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DcBlocker {

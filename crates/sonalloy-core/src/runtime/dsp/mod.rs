@@ -17,7 +17,7 @@ pub(crate) use biquad::{
     BiquadCoefficients, BiquadState, OnePoleState, flush_denormal, one_pole_coeff,
 };
 pub(crate) use curves::{cosine_fade_gain, octave_band_blend, one_pole, smoothstep};
-pub(crate) use dc_blocker::{DcBlocker, StereoDcBlocker};
+pub(crate) use dc_blocker::{DEFAULT_DC_BLOCKER_CUTOFF_HZ, DcBlocker, StereoDcBlocker};
 pub(crate) use dynamics::{ProgramDependentRelease, RmsDetector, attack_release};
 pub(crate) use integer_delay::{MonoIntegerDelay, StereoIntegerDelay};
 pub(crate) use level::{db_to_linear, db_to_linear_f64, level_to_db};

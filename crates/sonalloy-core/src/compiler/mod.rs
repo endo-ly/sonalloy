@@ -53,13 +53,13 @@ pub(crate) fn prepare_cached_asset(
     sample_rate: f64,
     asset_cache: &mut HashMap<AssetCacheKey, Result<PreparedAsset, AssetError>>,
 ) -> Result<PreparedAsset, AssetError> {
-    let key = asset_cache_key(reference, definition_base_dir, sample_rate);
-    if let Some(result) = asset_cache.get(&key) {
-        return result.clone();
-    }
-    let result = prepare_asset(reference, definition_base_dir, sample_rate);
-    asset_cache.insert(key, result.clone());
-    result
+    prepare_cached(
+        reference,
+        definition_base_dir,
+        sample_rate,
+        asset_cache,
+        prepare_asset,
+    )
 }
 
 pub(crate) fn prepare_cached_convolution_asset(
@@ -68,12 +68,28 @@ pub(crate) fn prepare_cached_convolution_asset(
     sample_rate: f64,
     ir_cache: &mut HashMap<AssetCacheKey, Result<PreparedConvolutionAsset, AssetError>>,
 ) -> Result<PreparedConvolutionAsset, AssetError> {
+    prepare_cached(
+        reference,
+        definition_base_dir,
+        sample_rate,
+        ir_cache,
+        prepare_convolution_asset,
+    )
+}
+
+fn prepare_cached<T: Clone>(
+    reference: &AssetReference,
+    definition_base_dir: &Path,
+    sample_rate: f64,
+    cache: &mut HashMap<AssetCacheKey, Result<T, AssetError>>,
+    load: fn(&AssetReference, &Path, f64) -> Result<T, AssetError>,
+) -> Result<T, AssetError> {
     let key = asset_cache_key(reference, definition_base_dir, sample_rate);
-    if let Some(result) = ir_cache.get(&key) {
+    if let Some(result) = cache.get(&key) {
         return result.clone();
     }
-    let result = prepare_convolution_asset(reference, definition_base_dir, sample_rate);
-    ir_cache.insert(key, result.clone());
+    let result = load(reference, definition_base_dir, sample_rate);
+    cache.insert(key, result.clone());
     result
 }
 

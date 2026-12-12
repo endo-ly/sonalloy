@@ -3,14 +3,13 @@ use crate::definition::DriveTopologyDefinition;
 use crate::process::{ProcessError, ProcessSpec};
 
 use super::super::dsp::{
-    Adaa1State, Adaa2State, DcBlocker, HardClipShaper, MonoOversampler, OversamplingFactor,
-    SinWavefolder, SvfCoefficients, SvfFilter, SvfMode, TanhShaper, TubeShaper,
+    Adaa1State, Adaa2State, DEFAULT_DC_BLOCKER_CUTOFF_HZ, DcBlocker, HardClipShaper,
+    MonoOversampler, OversamplingFactor, SinWavefolder, SvfCoefficients, SvfFilter, SvfMode,
+    TanhShaper, TubeShaper,
 };
 use super::ValueSpan;
 
 const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
-/// Cutoff of the DC blocker that removes the offset created by asymmetric shaping.
-const POST_DC_BLOCKER_HZ: f64 = 10.0;
 
 pub(crate) struct DriveRuntime {
     topology: DriveTopologyDefinition,
@@ -36,7 +35,7 @@ impl DriveChannel {
         Self {
             pre: SvfFilter::default(),
             post: SvfFilter::default(),
-            dc_blocker: DcBlocker::new(sample_rate, POST_DC_BLOCKER_HZ),
+            dc_blocker: DcBlocker::new(sample_rate, DEFAULT_DC_BLOCKER_CUTOFF_HZ),
             adaa1: Adaa1State::default(),
             adaa2: Adaa2State::default(),
             oversampler: MonoOversampler::new(oversampling),
