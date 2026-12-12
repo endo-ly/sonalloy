@@ -74,13 +74,12 @@ impl LimiterRuntime {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::{sine, span};
     use super::LimiterRuntime;
     use crate::compiler::{CompiledLimiterParameters, CompiledLimiterProcessor};
     use crate::parameter::ParameterHandle;
-    use crate::runtime::modulation::ValueSpan;
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
     fn limiter_clamps_every_sample_to_its_ceiling() {
         let compiled = CompiledLimiterProcessor {
             release_coeff: 0.99,
@@ -92,18 +91,11 @@ mod tests {
         let mut limiter = LimiterRuntime::new(&compiled);
         let ceiling_db = -6.0;
         let ceiling = 10.0_f32.powf(ceiling_db / 20.0);
-        let mut left: Vec<f32> = (0..1024)
-            .map(|index| (index as f32 * 0.1).sin() * 4.0)
-            .collect();
+        let mut left = sine(764.0, 1024, 48_000.0, 4.0);
         let mut right = left.clone();
 
         limiter
-            .process(
-                ValueSpan::linear(ceiling_db, ceiling_db),
-                ValueSpan::linear(24.0, 24.0),
-                &mut left,
-                &mut right,
-            )
+            .process(span(ceiling_db), span(24.0), &mut left, &mut right)
             .expect("limiter processes");
 
         assert!(left.iter().all(|sample| sample.abs() <= ceiling));

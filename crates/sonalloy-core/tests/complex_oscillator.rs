@@ -645,6 +645,7 @@ fn hard_sync_accepts_initial_phase_and_phase_spread() {
         Some(UnisonDefinition {
             voices: 2,
             detune_cents: 0.0,
+            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.0,
             phase_spread: 0.5,
         }),
@@ -682,6 +683,7 @@ fn per_voice_nonlinear_scope_changes_the_unison_render() {
         Some(UnisonDefinition {
             voices: 3,
             detune_cents: 24.0,
+            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.6,
             phase_spread: 0.2,
         }),

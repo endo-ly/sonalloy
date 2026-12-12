@@ -676,9 +676,11 @@ impl OscillatorRuntime {
                 OscillatorComponentRuntime::Basic(oscillator) => oscillator
                     .reset_phase(phase)
                     .map_err(ProcessError::from_dsp_error)?,
-                OscillatorComponentRuntime::HardSync(oscillator) => oscillator
-                    .reset_phase(phase)
-                    .map_err(ProcessError::from_dsp_error)?,
+                OscillatorComponentRuntime::HardSync(oscillator) => {
+                    oscillator
+                        .reset_phase(phase)
+                        .map_err(ProcessError::from_dsp_error)?;
+                }
                 OscillatorComponentRuntime::PhaseDomain(component) => {
                     component.phase = phase;
                     component.previous_output = 0.0;

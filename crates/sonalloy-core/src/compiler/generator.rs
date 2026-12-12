@@ -19,14 +19,15 @@ use crate::asset::{
     resolved_asset_path,
 };
 use crate::definition::{
-    AdditiveDefinition, AdsrCurve, AssetReference, FormantDefinition, GeneratorDefinition, GranularDefinition,
-    ModalDefinition, MonoChannelMode, NoiseColor, NonlinearScopeDefinition, OperatorAlgorithm,
-    OperatorModulationDefinition, OperatorModulationMode, OscillatorDefinition, OscillatorWaveform,
-    OversamplingModeDefinition, PhaseMode, PhysicalExciterDefinition, PhysicalStringDefinition,
-    SampleNormalizationDefinition, SampleNormalizationMeasure, SampleNormalizationScope,
-    SampleNoteOffBehavior, SamplePlaybackDirection, SampleTimeDefinition, SampleZoneDefinition,
-    SpectralDefinition, UnisonDefinition, UnisonDetuneCurve, WaveSequenceDefinition, WaveSequenceDirection,
-    WaveSequenceDurationDefinition, WaveSequenceStepPlayback, WavetableDefinition,
+    AdditiveDefinition, AdsrCurve, AssetReference, FormantDefinition, GeneratorDefinition,
+    GranularDefinition, ModalDefinition, MonoChannelMode, NoiseColor, NonlinearScopeDefinition,
+    OperatorAlgorithm, OperatorModulationDefinition, OperatorModulationMode, OscillatorDefinition,
+    OscillatorWaveform, OversamplingModeDefinition, PhaseMode, PhysicalExciterDefinition,
+    PhysicalStringDefinition, SampleNormalizationDefinition, SampleNormalizationMeasure,
+    SampleNormalizationScope, SampleNoteOffBehavior, SamplePlaybackDirection, SampleTimeDefinition,
+    SampleZoneDefinition, SpectralDefinition, UnisonDefinition, UnisonDetuneCurve,
+    WaveSequenceDefinition, WaveSequenceDirection, WaveSequenceDurationDefinition,
+    WaveSequenceStepPlayback, WavetableDefinition,
 };
 use crate::diagnostics::{Diagnostic, DiagnosticCode};
 use crate::parameter::generator::{

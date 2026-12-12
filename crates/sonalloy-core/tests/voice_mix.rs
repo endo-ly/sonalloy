@@ -4,12 +4,13 @@ use std::sync::Arc;
 use approx::assert_relative_eq;
 use sonalloy_core::{
     AdsrCurve, AdsrDefinition, AnalogDriftDefinition, CompileContext, FilterProcessorDefinition,
-    GeneratorDefinition, InstrumentDefinition, LfoDefinition, LfoPhaseMode, LfoWaveform,
-    ModulationCurve, ModulationDefinition, ModulationDepthDefinition, ModulationRateDefinition,
-    ModulationRateUnit, ModulationRouteDefinition, ModulationSourceDefinition, ModulationUnit,
-    MusicalTimeMap, OscillatorWaveform, PerformanceDefinition, PhaseMode, PolyphonyHeadroomMode,
-    ProcessorDefinition, RenderRequest, ScheduledEvent, TraceRequest, VoiceStealingDefinition,
-    compile_instrument, render_instrument, render_instrument_with_trace,
+    GeneratorDefinition, HardSyncDefinition, InstrumentDefinition, LfoDefinition, LfoPhaseMode,
+    LfoWaveform, ModulationCurve, ModulationDefinition, ModulationDepthDefinition,
+    ModulationRateDefinition, ModulationRateUnit, ModulationRouteDefinition,
+    ModulationSourceDefinition, ModulationUnit, MusicalTimeMap, OscillatorWaveform,
+    PerformanceDefinition, PhaseMode, PolyphonyHeadroomMode, ProcessorDefinition, RenderRequest,
+    ScheduledEvent, TraceRequest, VoiceStealingDefinition, compile_instrument, render_instrument,
+    render_instrument_with_trace,
 };
 
 fn base_definition() -> InstrumentDefinition {
@@ -410,4 +411,15 @@ fn phase_mode_random_deterministic_varies_by_note_id_and_is_reproducible() {
         .map(|(left, right)| (left - right).abs())
         .fold(0.0_f32, f32::max);
     assert!(steady > 1.0e-4, "phase difference {steady}");
+
+    let GeneratorDefinition::Oscillator(oscillator) = &mut definition.layers[0].generator else {
+        panic!("reference generator must be an oscillator");
+    };
+    oscillator.waveform = OscillatorWaveform::Saw;
+    oscillator.hard_sync = Some(HardSyncDefinition { ratio: 2.0 });
+    let first = render(&definition, 64, 256, &[note_on(0, 1, 60, 100)]);
+    let repeated = render(&definition, 64, 256, &[note_on(0, 1, 60, 100)]);
+    assert_eq!(first.channels, repeated.channels);
+    let other_note = render(&definition, 64, 256, &[note_on(0, 2, 60, 100)]);
+    assert_ne!(first.channels, other_note.channels);
 }
