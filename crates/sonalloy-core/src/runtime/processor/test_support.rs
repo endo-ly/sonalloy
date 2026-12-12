@@ -39,6 +39,22 @@ pub(crate) fn rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
 }
 
+/// Rectangular-window single-frequency DFT amplitude (`2 / N * |X(f)|`).
+pub(crate) fn dft_amplitude(samples: &[f32], sample_rate: f64, frequency_hz: f64) -> f64 {
+    let mut real = 0.0_f64;
+    let mut imaginary = 0.0_f64;
+    for (index, sample) in samples.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let phase = std::f64::consts::TAU * frequency_hz * index as f64 / sample_rate;
+        let (sine, cosine) = phase.sin_cos();
+        real += f64::from(*sample) * cosine;
+        imaginary -= f64::from(*sample) * sine;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let scale = 2.0 / samples.len() as f64;
+    scale * real.hypot(imaginary)
+}
+
 /// Assert that external block partitioning and a reset reproduce the same output.
 pub(crate) fn assert_block_size_and_reset_determinism<R>(
     input: &[f32],

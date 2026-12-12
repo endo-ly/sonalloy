@@ -190,22 +190,14 @@ mod tests {
     }
 
     fn energy_at_frequency(samples: &[f32], frequency: f32) -> f32 {
-        let slice = &samples[8_192..];
-        let omega = std::f32::consts::TAU * frequency / SAMPLE_RATE;
-        let (sine, cosine) = omega.sin_cos();
-        let (mut oscillator_sine, mut oscillator_cosine) = (0.0_f32, 1.0_f32);
-        let mut real = 0.0;
-        let mut imaginary = 0.0;
-        for sample in slice {
-            real += *sample * oscillator_cosine;
-            imaginary -= *sample * oscillator_sine;
-            let next_cosine = oscillator_cosine * cosine - oscillator_sine * sine;
-            oscillator_sine = oscillator_sine * cosine + oscillator_cosine * sine;
-            oscillator_cosine = next_cosine;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            (super::super::test_support::dft_amplitude(
+                &samples[8_192..],
+                f64::from(SAMPLE_RATE),
+                f64::from(frequency),
+            ) * 0.5) as f32
         }
-        #[allow(clippy::cast_precision_loss)]
-        let length = slice.len() as f32;
-        (real * real + imaginary * imaginary).sqrt() / length
     }
 
     fn render(input: &[f32], shift: f32, mode: FrequencyShifterStereoMode) -> (Vec<f32>, Vec<f32>) {

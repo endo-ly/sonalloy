@@ -901,19 +901,12 @@ mod tests {
     fn amplitudes_at(samples: &[f32], frequencies: &[f32]) -> Vec<f64> {
         frequencies
             .iter()
-            .map(|frequency| {
-                let mut real = 0.0_f64;
-                let mut imaginary = 0.0_f64;
-                for (index, sample) in samples.iter().enumerate() {
-                    #[allow(clippy::cast_precision_loss)]
-                    let phase = std::f64::consts::TAU * f64::from(*frequency) * index as f64
-                        / f64::from(SAMPLE_RATE);
-                    real += f64::from(*sample) * phase.cos();
-                    imaginary -= f64::from(*sample) * phase.sin();
-                }
-                #[allow(clippy::cast_precision_loss)]
-                let scale = 2.0 / samples.len() as f64;
-                scale * real.hypot(imaginary)
+            .map(|&frequency| {
+                crate::runtime::processor::test_support::dft_amplitude(
+                    samples,
+                    f64::from(SAMPLE_RATE),
+                    f64::from(frequency),
+                )
             })
             .collect()
     }
