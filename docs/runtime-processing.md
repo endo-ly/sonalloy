@@ -449,4 +449,4 @@ Compile時に各StepのAsset・Region・Duration・方向・Pitch・Gainを確�
 |---|---|
 | Parameter | 各GeneratorのDynamic Parameterは、単体と同じRoute評価へ統合される |
 | Latency | SpectralのLatencyが最大のとき、他Layerへ遅延補償を確保してTransient位置を揃える |
-| Voice Stealing | 全Layer・Processor・Sourceをまとめて1つのVoice Stateとして再初期化する |
+| Voice Stealing | FreeRun設定のGenerator位相を引き継いだうえで、全Layer・Processor・Sourceを新しいNoteとして開始する |
