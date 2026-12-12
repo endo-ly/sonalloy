@@ -31,7 +31,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": -23,
+      "gain_db": -20,
       "pan": 0,
       "tuning_cents": 0,
       "envelope": {
@@ -61,7 +61,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": -24,
+      "gain_db": -21,
       "pan": 0,
       "tuning_cents": 0,
       "envelope": {
@@ -105,7 +105,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": -43,
+      "gain_db": -40,
       "pan": 0,
       "tuning_cents": 0,
       "envelope": {
@@ -154,7 +154,7 @@
       "id": "ceiling",
       "ceiling_db": -1,
       "release_ms": 70,
-      "input_gain_db": 6
+      "input_gain_db": 3
     }
   ],
   "modulation": {

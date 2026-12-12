@@ -19,7 +19,10 @@
   "performance": {
     "mode": "polyphonic",
     "polyphony": 8,
-    "voice_stealing": "quietest_releasing_then_oldest"
+    "voice_stealing": "quietest_releasing_then_oldest",
+    "headroom": {
+      "mode": "none"
+    }
   },
   "layers": [
     {
@@ -48,7 +51,6 @@
             "sha256": "9ffab11421e6af1e76ba708da592abb69a002bf1ad5c75363dba1f53fecc3180"
           },
           "frame_length": 2048,
-          "channel_mode": "mid",
           "position": 0.5,
           "phase_mode": "reset",
           "phase": 0

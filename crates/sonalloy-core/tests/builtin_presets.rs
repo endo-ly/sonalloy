@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sonalloy_core::InstrumentDefinition;
+use sonalloy_core::{InstrumentDefinition, ProcessorDefinition};
 
 fn preset_paths() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets");
@@ -142,5 +142,25 @@ fn every_builtin_preset_has_valid_library_metadata() {
                 .iter()
                 .all(|tag| { BUILTIN_TAG_VOCABULARY.contains(&tag.as_str()) })
         );
+        for processor in definition
+            .voice_processors
+            .iter()
+            .chain(&definition.global_processors)
+            .chain(
+                definition
+                    .layers
+                    .iter()
+                    .flat_map(|layer| &layer.processors),
+            )
+        {
+            if let ProcessorDefinition::Limiter(limiter) = processor {
+                assert!(
+                    (-6.0..=6.0).contains(&limiter.input_gain_db),
+                    "{preset_id} limiter '{}' input_gain_db ({}) must be within -6.0..=6.0 dB",
+                    limiter.id,
+                    limiter.input_gain_db
+                );
+            }
+        }
     }
 }

@@ -19,7 +19,10 @@
   "performance": {
     "mode": "polyphonic",
     "polyphony": 16,
-    "voice_stealing": "quietest_releasing_then_oldest"
+    "voice_stealing": "quietest_releasing_then_oldest",
+    "headroom": {
+      "mode": "none"
+    }
   },
   "layers": [
     {
@@ -32,7 +35,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": 4,
+      "gain_db": 7,
       "pan": 0,
       "tuning_cents": 0,
       "envelope": {
@@ -66,7 +69,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": -6,
+      "gain_db": -3,
       "pan": 0,
       "tuning_cents": 0,
       "envelope": {
@@ -101,7 +104,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": -26,
+      "gain_db": -23,
       "pan": 0,
       "tuning_cents": 0,
       "envelope": {
@@ -146,6 +149,18 @@
   ],
   "global_processors": [
     {
+      "type": "compressor",
+      "id": "level",
+      "detector": "self_signal",
+      "threshold_db": 0,
+      "ratio": 1,
+      "attack_ms": 20,
+      "release_ms": 150,
+      "knee_db": 0,
+      "makeup_gain_db": 7.3,
+      "mix": 1
+    },
+    {
       "type": "reverb",
       "id": "room",
       "pre_delay_seconds": 0.014,
@@ -159,7 +174,7 @@
       "id": "cap",
       "ceiling_db": -1.5,
       "release_ms": 120,
-      "input_gain_db": 11.4
+      "input_gain_db": 3
     }
   ],
   "macros": [],
