@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::super::smoothing::rounded_frame_count;
+use super::super::smoothing::{rounded_frame_count, settling_tau};
 use super::super::voice::{NoteRequest, PreparedLayerSelection, VoiceRuntime, VoiceState};
 use super::{
     CONTROL_SMOOTHING_TAU_SECONDS, HeldNote, MAX_MONOPHONIC_HELD_NOTES, RuntimeGeneration,
@@ -129,7 +129,7 @@ impl RuntimeGeneration {
                 let sample_rate = self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate;
                 state.set_target_tau(
                     normalized,
-                    f64::from(descriptor.smoothing_seconds) / 3.0,
+                    settling_tau(f64::from(descriptor.smoothing_seconds)),
                     sample_rate,
                 );
             }

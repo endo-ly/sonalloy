@@ -9,6 +9,11 @@ pub(crate) struct Smoother {
     remaining: usize,
 }
 
+/// Exponential time constant that settles within 5 % of a step after `seconds`.
+pub(crate) fn settling_tau(seconds: f64) -> f64 {
+    seconds / 3.0
+}
+
 /// Convergence threshold at which a smoother snaps to its target.
 const SNAP_EPSILON: f32 = 1.0e-6;
 
