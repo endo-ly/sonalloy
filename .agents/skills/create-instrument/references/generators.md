@@ -137,7 +137,7 @@ Deterministic Exciterを2本のFractional Delay Feedback Loopへ入力し、弦�
 | `decay_seconds` | 0.05〜20秒 | Yes | Feedback LoopのNominal T60。Loopの高域損失により高域の実測Decayは短くなる |
 | `brightness` | 0〜1 | Yes | Loop Low-passの明るさ。0は暗く、1は高域を残す |
 | `stiffness` | 0〜1 | Yes | 4段All-passによるDispersion。高いほど高次成分の遅れが増える |
-| `pick_position` | 0.05〜0.50 | Yes | 撥弦位置。励振にコムフィルタをかけ、節に当たる倍音を弱める |
+| `pick_position` | 0.05〜0.50 | No | 撥弦位置。Note On時にコムフィルタの遅延を決め、節に当たる倍音を弱める |
 | `coupling` | 0〜1 | Yes | 2偏波間の弱結合。0で独立、大きいほどL/Rの干渉と厚みが増える |
 | `body_resonance` | 0〜1 | Yes | 110 Hz / 240 Hz / 480 Hzの固定Body共鳴のDry/Wet |
 
@@ -148,7 +148,7 @@ Deterministic Exciterを2本のFractional Delay Feedback Loopへ入力し、弦�
 
 Note OffではGenerator固有のEnvelopeを追加せず、Layer ADSRのReleaseを適用します。
 
-Dynamic Parameter：`physical_string_decay_seconds`、`physical_string_brightness`、`physical_string_stiffness`、`physical_string_pick_position`、`physical_string_coupling`、`physical_string_body_resonance`。Modulation DepthのUnitは`decay_seconds`だけ`octaves`で、ほかは`normalized`です。Parameter ID例：`layer.string.generator.physical_string_decay_seconds`
+Dynamic Parameter：`physical_string_decay_seconds`、`physical_string_brightness`、`physical_string_stiffness`、`physical_string_coupling`、`physical_string_body_resonance`。Modulation DepthのUnitは`decay_seconds`だけ`octaves`で、ほかは`normalized`です。Parameter ID例：`layer.string.generator.physical_string_decay_seconds`
 
 ## Modal
 

@@ -15,7 +15,7 @@ use super::{
     prepare_cached_asset, source_id_hash,
 };
 use crate::asset::{
-    AssetError, PreparedAsset, PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps,
+    AssetError, PreparedAsset, PreparedAudio, PreparedAudioChannels, PreparedAudioSource,
     measure_audio_region, resolved_asset_path,
 };
 use crate::runtime::dsp::{db_to_linear, level_to_db};
@@ -40,9 +40,9 @@ use crate::parameter::generator::{
     GeneratorParameterSpec, MODAL_BRIGHTNESS, MODAL_DECAY, MODAL_POSITION, MODAL_STEREO_WIDTH,
     MODAL_STRUCTURE, NOISE_CORRELATION, OSCILLATOR_FEEDBACK, PHASE_DISTORTION,
     PHYSICAL_STRING_BODY_RESONANCE, PHYSICAL_STRING_BRIGHTNESS, PHYSICAL_STRING_COUPLING,
-    PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_PICK_POSITION, PHYSICAL_STRING_STIFFNESS,
-    PULSE_WIDTH, SPECTRAL_BLUR, SPECTRAL_FREEZE, SPECTRAL_MORPH, SPECTRAL_POSITION, SPECTRAL_SHIFT,
-    SYNC_RATIO, UNISON_DETUNE, UNISON_SPREAD, WAVEFOLD, WAVESHAPE, WAVETABLE_POSITION,
+    PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_STIFFNESS, PULSE_WIDTH, SPECTRAL_BLUR,
+    SPECTRAL_FREEZE, SPECTRAL_MORPH, SPECTRAL_POSITION, SPECTRAL_SHIFT, SYNC_RATIO, UNISON_DETUNE,
+    UNISON_SPREAD, WAVEFOLD, WAVESHAPE, WAVETABLE_POSITION,
 };
 use crate::parameter::{ParameterCatalog, ParameterHandle, layer_generator_parameter_id};
 
@@ -302,8 +302,6 @@ pub struct CompiledPhysicalStringParameters {
     pub brightness: ParameterHandle,
     /// Dispersion stiffness handle.
     pub stiffness: ParameterHandle,
-    /// Normalized pluck position handle.
-    pub pick_position: ParameterHandle,
     /// Polarization coupling handle.
     pub coupling: ParameterHandle,
     /// Body resonance blend handle.
@@ -317,6 +315,8 @@ pub struct CompiledPhysicalString {
     pub exciter: CompiledPhysicalExciter,
     /// Dynamic parameter bindings.
     pub parameters: CompiledPhysicalStringParameters,
+    /// Normalized pluck position along the string.
+    pub pick_position: f32,
     /// Stable hash of the owning layer identifier.
     pub layer_hash: u64,
     /// Process-rate-derived safe frequency limit.
@@ -498,10 +498,8 @@ pub struct CompiledGranularParameters {
 /// Compiled granular generator and its shared prepared source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledGranular {
-    /// Prepared source shared by all voices.
-    pub source: Option<Arc<PreparedAudio>>,
-    /// Octave pyramid for band-limited playback.
-    pub(crate) mipmaps: Option<Arc<PreparedAudioMipmaps>>,
+    /// Prepared source and octave pyramid shared by all voices.
+    pub source: Option<Arc<PreparedAudioSource>>,
     /// Asset path as written in the Definition.
     pub asset_path: String,
     /// Whether the Definition supplied an asset hash.
@@ -547,10 +545,8 @@ pub enum CompiledWaveSequenceStepPlayback {
 pub struct CompiledWaveSequenceStep {
     /// Stable Definition identifier.
     pub id: String,
-    /// Prepared source, absent when the asset or region is unavailable.
-    pub source: Option<Arc<PreparedAudio>>,
-    /// Octave pyramid for band-limited playback.
-    pub(crate) mipmaps: Option<Arc<PreparedAudioMipmaps>>,
+    /// Prepared source and octave pyramid, absent when the asset or region is unavailable.
+    pub source: Option<Arc<PreparedAudioSource>>,
     /// Asset path as written in the Definition.
     pub asset_path: String,
     /// Inclusive region start in prepared frames.
@@ -613,10 +609,8 @@ impl CompiledWaveSequence {
 pub struct CompiledSampleZone {
     /// Stable Definition identifier.
     pub id: String,
-    /// Prepared mono or stereo source, absent when the asset could not be loaded.
-    pub source: Option<Arc<PreparedAudio>>,
-    /// Octave pyramid for band-limited playback.
-    pub(crate) mipmaps: Option<Arc<PreparedAudioMipmaps>>,
+    /// Prepared mono or stereo source and octave pyramid, absent when the asset could not be loaded.
+    pub source: Option<Arc<PreparedAudioSource>>,
     /// MIDI note represented by the source recording.
     pub root_note: u8,
     /// Whether MIDI note changes alter the sample playback pitch.
@@ -1220,11 +1214,6 @@ fn compile_physical_string(
             ),
             brightness: generator_parameter_handle(catalog, layer_id, PHYSICAL_STRING_BRIGHTNESS),
             stiffness: generator_parameter_handle(catalog, layer_id, PHYSICAL_STRING_STIFFNESS),
-            pick_position: generator_parameter_handle(
-                catalog,
-                layer_id,
-                PHYSICAL_STRING_PICK_POSITION,
-            ),
             coupling: generator_parameter_handle(catalog, layer_id, PHYSICAL_STRING_COUPLING),
             body_resonance: generator_parameter_handle(
                 catalog,
@@ -1232,6 +1221,7 @@ fn compile_physical_string(
                 PHYSICAL_STRING_BODY_RESONANCE,
             ),
         },
+        pick_position: value.pick_position,
         layer_hash: source_id_hash(layer_id),
         effective_max_frequency: effective_max_frequency(
             sample_rate,
@@ -1860,7 +1850,6 @@ fn compile_granular(
 ) -> CompiledGranular {
     let granular_path = format!("layers[{layer_index}].generator.granular");
     let mut source = None;
-    let mut mipmaps = None;
     let mut start_frame = 0;
     let mut end_frame = 0;
     match prepare_cached_asset(
@@ -1895,8 +1884,7 @@ fn compile_granular(
                     && region_end <= prepared.audio.frames
                     && region_end - region_start >= 2
                 {
-                    source = Some(Arc::clone(&prepared.audio));
-                    mipmaps = Some(prepared.mipmaps());
+                    source = Some(prepared.source());
                     start_frame = region_start;
                     end_frame = region_end;
                 } else {
@@ -1921,7 +1909,6 @@ fn compile_granular(
     }
     CompiledGranular {
         source,
-        mipmaps,
         asset_path: granular.asset.path.clone(),
         asset_sha256_specified: granular.asset.sha256.is_some(),
         root_note: granular.root_note,
@@ -1960,7 +1947,6 @@ fn compile_wave_sequence(
             let mut compiled = CompiledWaveSequenceStep {
                 id: step.id.clone(),
                 source: None,
-                mipmaps: None,
                 asset_path: step.asset.path.clone(),
                 start_frame: 0,
                 end_frame: 0,
@@ -2004,8 +1990,7 @@ fn compile_wave_sequence(
                         {
                             compiled.start_frame = start_frame;
                             compiled.end_frame = end_frame;
-                            compiled.source = Some(Arc::clone(&prepared.audio));
-                            compiled.mipmaps = Some(prepared.mipmaps());
+                            compiled.source = Some(prepared.source());
                         } else {
                             diagnostics.push(
                                 Diagnostic::error(
@@ -2090,7 +2075,6 @@ fn compile_sample(
         let mut compiled = CompiledSampleZone {
             id: zone.id.clone(),
             source: None,
-            mipmaps: None,
             root_note: zone.root_note,
             pitch_tracking: zone.pitch_tracking,
             gain_db: zone.gain_db,
@@ -2124,8 +2108,7 @@ fn compile_sample(
                     diagnostics,
                 ) {
                     compiled.playback = playback;
-                    compiled.source = Some(Arc::clone(&prepared.audio));
-                    compiled.mipmaps = Some(prepared.mipmaps());
+                    compiled.source = Some(prepared.source());
                 }
             }
             Err(error) => {
@@ -2312,7 +2295,6 @@ fn normalization_gain_db(
     target_db: f32,
 ) -> Option<f32> {
     let measured = measure_audio_region(source, playback.start_frame, playback.end_frame, measure)?;
-    #[allow(clippy::cast_possible_truncation)]
     #[allow(clippy::cast_possible_truncation)]
     let measured_db = level_to_db(measured as f32);
     let gain_db = target_db - measured_db;

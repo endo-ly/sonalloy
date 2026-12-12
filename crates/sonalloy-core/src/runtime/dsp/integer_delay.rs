@@ -1,4 +1,42 @@
-//! Fixed integer stereo delay.
+//! Fixed-length integer delay lines.
+
+/// Mono delay with a per-call length for feedforward comb taps.
+#[derive(Debug, Clone)]
+pub(crate) struct MonoIntegerDelay {
+    samples: Vec<f32>,
+    position: usize,
+}
+
+impl MonoIntegerDelay {
+    /// Allocate a delay whose length can be set per call up to `capacity` frames.
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            samples: vec![0.0; capacity.max(1)],
+            position: 0,
+        }
+    }
+
+    /// Return the value written `delay` frames ago and store `input`.
+    ///
+    /// A zero-length tap reports silence because the comb has no delayed copy.
+    pub(crate) fn process(&mut self, input: f32, delay: usize) -> f32 {
+        if delay == 0 {
+            return 0.0;
+        }
+        let length = self.samples.len();
+        let read = (self.position + length - delay) % length;
+        let delayed = self.samples[read];
+        self.samples[self.position] = input;
+        self.position = (self.position + 1) % length;
+        delayed
+    }
+
+    /// Clear the buffer and rewind the write position.
+    pub(crate) fn reset(&mut self) {
+        self.samples.fill(0.0);
+        self.position = 0;
+    }
+}
 
 /// Stereo delay whose read and write share one position.
 ///
@@ -43,7 +81,7 @@ impl StereoIntegerDelay {
 
 #[cfg(test)]
 mod tests {
-    use super::StereoIntegerDelay;
+    use super::{MonoIntegerDelay, StereoIntegerDelay};
 
     #[test]
     fn a_delay_of_n_frames_returns_the_input_from_n_frames_ago() {
@@ -65,6 +103,16 @@ mod tests {
 
         assert_eq!(delay.process(0.25, -0.5), (0.25, -0.5));
         assert_eq!(delay.process(-0.75, 1.0), (-0.75, 1.0));
+    }
+
+    #[test]
+    fn a_mono_tap_returns_the_input_from_the_requested_delay() {
+        let mut delay = MonoIntegerDelay::new(4);
+
+        assert_eq!(delay.process(1.0, 2), 0.0);
+        assert_eq!(delay.process(2.0, 2), 0.0);
+        assert_eq!(delay.process(3.0, 2), 1.0);
+        assert_eq!(delay.process(4.0, 2), 2.0);
     }
 
     #[test]

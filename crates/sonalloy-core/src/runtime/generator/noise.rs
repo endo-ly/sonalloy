@@ -11,7 +11,6 @@ const STREAM_SHARED: u64 = 0x7368_6172_6564_0001;
 const STREAM_LEFT: u64 = 0x6c65_6674_0000_0002;
 const STREAM_RIGHT: u64 = 0x7269_6768_7400_0003;
 const PINK_ROWS: usize = 16;
-const PINK_NORM_GAIN: f32 = 0.242_535_63;
 const BROWN_ZERO_THRESHOLD: f32 = f32::EPSILON;
 
 pub(crate) struct NoiseRuntime {
@@ -114,16 +113,20 @@ struct NoiseStream {
     pink_rows: [f32; PINK_ROWS],
     pink_sum: f32,
     pink_counter: u32,
+    pink_gain: f32,
     brown_state: f32,
 }
 
 impl NoiseStream {
     fn new(seed: u64) -> Self {
+        #[allow(clippy::cast_precision_loss)]
+        let pink_gain = 1.0 / (PINK_ROWS as f32 + 1.0).sqrt();
         Self {
             random: Prng::new(seed),
             pink_rows: [0.0; PINK_ROWS],
             pink_sum: 0.0,
             pink_counter: 0,
+            pink_gain,
             brown_state: 0.0,
         }
     }
@@ -162,7 +165,7 @@ impl NoiseStream {
         let replacement = self.random.next_bipolar();
         self.pink_sum += replacement - self.pink_rows[row];
         self.pink_rows[row] = replacement;
-        (self.pink_sum + white) * PINK_NORM_GAIN
+        (self.pink_sum + white) * self.pink_gain
     }
 }
 
@@ -193,9 +196,7 @@ fn stream_seed(seed: u64, layer_hash: u64, note_id: u64, stream: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        NoiseRuntime, NoiseStream, PINK_NORM_GAIN, STREAM_LEFT, STREAM_SHARED, stream_seed,
-    };
+    use super::{NoiseRuntime, NoiseStream, STREAM_LEFT, STREAM_SHARED, stream_seed};
     use crate::compiler::CompiledNoise;
     use crate::definition::NoiseColor;
     use crate::parameter::ParameterHandle;
@@ -224,24 +225,23 @@ mod tests {
     }
 
     #[test]
-    fn pink_gain_matches_the_unit_variance_derivation() {
-        assert!((PINK_NORM_GAIN - 1.0 / 17.0_f32.sqrt()).abs() < 1.0e-7);
-    }
-
-    #[test]
     #[allow(clippy::cast_possible_truncation)]
     fn every_color_matches_the_white_rms_at_supported_rates() {
         for sample_rate in [44_100.0_f64, 48_000.0, 96_000.0] {
             let alpha = (-std::f64::consts::TAU * 20.0 / sample_rate).exp() as f32;
             let brown_gain = ((1.0 + alpha) / (1.0 - alpha)).sqrt();
             for color in [NoiseColor::White, NoiseColor::Pink, NoiseColor::Brown] {
-                let mut stream = NoiseStream::new(9);
-                let samples: Vec<f32> = (0..200_000)
-                    .map(|_| stream.next(color, alpha, brown_gain))
-                    .collect();
-                let steady = rms(&samples[samples.len() / 2..]);
+                let mut estimate = 0.0_f32;
+                for seed in [9_u64, 10, 11, 12] {
+                    let mut stream = NoiseStream::new(seed);
+                    let samples: Vec<f32> = (0..200_000)
+                        .map(|_| stream.next(color, alpha, brown_gain))
+                        .collect();
+                    estimate += rms(&samples[samples.len() / 2..]);
+                }
+                let steady = estimate / 4.0;
                 assert!(
-                    (steady - 0.577_35).abs() <= 0.08,
+                    (steady - 0.577_35).abs() <= 0.03,
                     "{color:?} at {sample_rate}: rms {steady}"
                 );
             }

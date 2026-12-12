@@ -1,7 +1,7 @@
 use crate::compiler::CompiledPhysicalString;
 use crate::parameter::generator::{
     PHYSICAL_STRING_BODY_RESONANCE, PHYSICAL_STRING_BRIGHTNESS, PHYSICAL_STRING_COUPLING,
-    PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_PICK_POSITION, PHYSICAL_STRING_STIFFNESS,
+    PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_STIFFNESS,
 };
 use crate::process::{NoteId, ProcessError, ProcessSpec};
 
@@ -150,17 +150,18 @@ pub(crate) struct PhysicalStringRuntime {
     body_coefficients: [SvfCoefficients; BODY_BANDS.len()],
     exciter: PhysicalExciterRuntime,
     exciter_scratch: Vec<f32>,
+    pick_position: f32,
     note_id: NoteId,
     velocity: f32,
     excitation_started: bool,
 }
 
 impl PhysicalStringRuntime {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(super) fn new(
         compiled: &CompiledPhysicalString,
         spec: ProcessSpec,
     ) -> Result<Self, ProcessError> {
+        #[allow(clippy::cast_possible_truncation)]
         let sample_rate_f32 = spec.sample_rate as f32;
         if !sample_rate_f32.is_finite()
             || sample_rate_f32 <= 0.0
@@ -169,6 +170,7 @@ impl PhysicalStringRuntime {
         {
             return Err(invalid_state());
         }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let max_delay_frames = ((spec.sample_rate / f64::from(MIN_PHYSICAL_FREQUENCY_HZ)).ceil()
             as usize)
             .saturating_add(4);
@@ -190,6 +192,7 @@ impl PhysicalStringRuntime {
                 spec.sample_rate,
             )?,
             exciter_scratch: vec![0.0; spec.max_block_size],
+            pick_position: compiled.pick_position,
             note_id: 0,
             velocity: 1.0,
             excitation_started: false,
@@ -228,7 +231,6 @@ impl PhysicalStringRuntime {
             decay_seconds,
             brightness,
             stiffness,
-            pick_position,
             coupling,
             body_resonance,
         } = targets
@@ -251,7 +253,6 @@ impl PhysicalStringRuntime {
         validate_generator_span(decay_seconds, PHYSICAL_STRING_DECAY_SECONDS)?;
         validate_generator_span(brightness, PHYSICAL_STRING_BRIGHTNESS)?;
         validate_generator_span(stiffness, PHYSICAL_STRING_STIFFNESS)?;
-        validate_generator_span(pick_position, PHYSICAL_STRING_PICK_POSITION)?;
         validate_generator_span(coupling, PHYSICAL_STRING_COUPLING)?;
         validate_generator_span(body_resonance, PHYSICAL_STRING_BODY_RESONANCE)?;
         let (base_start, base_end) = base_frequencies(note_number, tuning_start, tuning_end)?;
@@ -262,7 +263,7 @@ impl PhysicalStringRuntime {
         }
         if !self.excitation_started {
             let pick_delay =
-                pick_delay_frames(pick_position.start, self.sample_rate_f32, base_start);
+                pick_delay_frames(self.pick_position, self.sample_rate_f32, base_start);
             self.exciter.start(self.note_id, self.velocity, pick_delay);
             self.excitation_started = true;
         }
@@ -276,8 +277,12 @@ impl PhysicalStringRuntime {
             coupling: *coupling,
             body_resonance: *body_resonance,
         };
-        let cache =
-            StringCoefficientCache::new(self.sample_rate_f32, self.max_delay_frames as f32, spans)?;
+        let cache = StringCoefficientCache::new(
+            self.sample_rate_f32,
+            self.max_delay_frames as f32,
+            spans,
+            &self.first.dc_blocker,
+        )?;
         for (index, sample) in mono[..frames].iter_mut().enumerate() {
             let current = cache.value_at(
                 self.sample_rate_f32,
@@ -285,6 +290,7 @@ impl PhysicalStringRuntime {
                 index,
                 frames,
                 spans,
+                &self.first.dc_blocker,
             )?;
             let excitation = self.exciter_scratch[index];
             let first = self.first.step(current.first, excitation)?;
@@ -336,8 +342,7 @@ impl StringCoefficientPair {
         decay: f32,
         brightness: f32,
         stiffness: f32,
-        second_ratio: f32,
-        second_decay_scale: f32,
+        dc_blocker: &DcBlocker,
     ) -> Result<Self, ProcessError> {
         Ok(Self {
             first: evaluate_coefficients(
@@ -347,14 +352,16 @@ impl StringCoefficientPair {
                 decay,
                 brightness,
                 stiffness,
+                dc_blocker,
             )?,
             second: evaluate_coefficients(
                 sample_rate,
                 max_delay_frames,
-                frequency * second_ratio,
-                decay * second_decay_scale,
+                frequency * second_ratio(),
+                decay * SECOND_POLARIZATION_DECAY_SCALE,
                 brightness,
                 stiffness,
+                dc_blocker,
             )?,
         })
     }
@@ -369,6 +376,7 @@ impl StringCoefficientCache {
         sample_rate: f32,
         max_delay_frames: f32,
         spans: PhysicalStringParameterSpans,
+        dc_blocker: &DcBlocker,
     ) -> Result<Self, ProcessError> {
         let constant = if spans.base.is_constant()
             && spans.decay_seconds.is_constant()
@@ -382,8 +390,7 @@ impl StringCoefficientCache {
                 spans.decay_seconds.start,
                 spans.brightness.start,
                 spans.stiffness.start,
-                second_ratio(),
-                SECOND_POLARIZATION_DECAY_SCALE,
+                dc_blocker,
             )?)
         } else {
             None
@@ -398,6 +405,7 @@ impl StringCoefficientCache {
         index: usize,
         frames: usize,
         spans: PhysicalStringParameterSpans,
+        dc_blocker: &DcBlocker,
     ) -> Result<StringCoefficientPair, ProcessError> {
         if let Some(constant) = self.constant {
             return Ok(constant);
@@ -409,8 +417,7 @@ impl StringCoefficientCache {
             spans.decay_seconds.value_at(index, frames),
             spans.brightness.value_at(index, frames),
             spans.stiffness.value_at(index, frames),
-            second_ratio(),
-            SECOND_POLARIZATION_DECAY_SCALE,
+            dc_blocker,
         )
     }
 }
@@ -427,6 +434,7 @@ fn evaluate_coefficients(
     decay_seconds: f32,
     brightness: f32,
     stiffness: f32,
+    dc_blocker: &DcBlocker,
 ) -> Result<PhysicalStringCoefficients, ProcessError> {
     if !frequency.is_finite()
         || frequency <= 0.0
@@ -441,7 +449,6 @@ fn evaluate_coefficients(
     }
     let lowpass_coefficient = DAMPING_SCALE * (1.0 - brightness);
     let dispersion_coefficient = DISPERSION_SCALE * stiffness;
-    let dc_blocker = DcBlocker::new(f64::from(sample_rate), LOOP_DC_BLOCK_HZ);
 
     let (sin, cos) = omega.sin_cos();
     let lowpass_delay = (f64::from(lowpass_coefficient) * sin)
@@ -503,10 +510,10 @@ mod tests {
                 decay_seconds: ParameterHandle::new(0),
                 brightness: ParameterHandle::new(1),
                 stiffness: ParameterHandle::new(2),
-                pick_position: ParameterHandle::new(3),
-                coupling: ParameterHandle::new(4),
-                body_resonance: ParameterHandle::new(5),
+                coupling: ParameterHandle::new(3),
+                body_resonance: ParameterHandle::new(4),
             },
+            pick_position: 0.2,
             layer_hash: 7,
             effective_max_frequency: 21_600.0,
         }
@@ -522,7 +529,6 @@ mod tests {
             decay_seconds: ValueSpan::linear(4.0, 4.0),
             brightness: ValueSpan::linear(brightness, brightness),
             stiffness: ValueSpan::linear(stiffness, stiffness),
-            pick_position: ValueSpan::linear(0.2, 0.2),
             coupling: ValueSpan::linear(coupling, coupling),
             body_resonance: ValueSpan::linear(body_resonance, body_resonance),
         }
@@ -591,39 +597,104 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
-    fn coupling_body_and_dc_follow_the_model() {
+    fn coupling_exchanges_energy_between_the_polarizations() {
         let spec = ProcessSpec::new(48_000.0, 8_192, 0, 2).expect("spec");
-        let mut coupled = PhysicalStringRuntime::new(&compiled(), spec).expect("runtime");
-        coupled.start(3, 1.0);
-        let (left, right) = render_stereo(&mut coupled, 8_192, 45, &targets(0.6, 0.2, 1.0, 0.0));
-        let difference_energy: f32 = left
+        let render = |coupling: f32| {
+            let mut runtime = PhysicalStringRuntime::new(&compiled(), spec).expect("runtime");
+            runtime.start(3, 1.0);
+            render_stereo(&mut runtime, 8_192, 45, &targets(0.6, 0.2, coupling, 0.0)).0
+        };
+        let uncoupled = render(0.0);
+        let coupled = render(1.0);
+        let difference: f32 = uncoupled
             .iter()
-            .zip(&right)
-            .map(|(left, right)| (left - right) * (left - right))
+            .zip(&coupled)
+            .map(|(uncoupled, coupled)| (coupled - uncoupled) * (coupled - uncoupled))
             .sum();
-        assert!(difference_energy > 0.0);
+        let energy: f32 = uncoupled.iter().map(|sample| sample * sample).sum();
+        assert!(
+            difference > energy * 1.0e-6,
+            "coupling difference {difference} against energy {energy}"
+        );
+    }
 
-        let mut dry = PhysicalStringRuntime::new(&compiled(), spec).expect("runtime");
-        dry.start(3, 1.0);
-        let (dry_left, _) = render_stereo(&mut dry, 8_192, 45, &targets(0.6, 0.2, 0.0, 0.0));
-        let mut body = PhysicalStringRuntime::new(&compiled(), spec).expect("runtime");
-        body.start(3, 1.0);
-        let (body_left, _) = render_stereo(&mut body, 8_192, 45, &targets(0.6, 0.2, 0.0, 1.0));
-        assert!(low_band_energy(&body_left) > low_band_energy(&dry_left));
+    #[test]
+    fn body_resonance_adds_low_band_energy() {
+        let spec = ProcessSpec::new(48_000.0, 8_192, 0, 2).expect("spec");
+        let render = |body_resonance: f32| {
+            let mut runtime = PhysicalStringRuntime::new(&compiled(), spec).expect("runtime");
+            runtime.start(3, 1.0);
+            render_stereo(
+                &mut runtime,
+                8_192,
+                45,
+                &targets(0.6, 0.2, 0.0, body_resonance),
+            )
+            .0
+        };
+        let dry = render(0.0);
+        let body = render(1.0);
+        assert!(band_energy(&body, 110.0) > band_energy(&dry, 110.0) * 1.5);
+    }
 
-        let long_spec = ProcessSpec::new(48_000.0, 4_096, 0, 2).expect("spec");
-        let mut long = PhysicalStringRuntime::new(&compiled(), long_spec).expect("runtime");
-        long.start(3, 1.0);
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn loop_dc_blocker_settles_the_tail() {
+        let spec = ProcessSpec::new(48_000.0, 4_096, 0, 2).expect("spec");
+        let mut runtime = PhysicalStringRuntime::new(&compiled(), spec).expect("runtime");
+        runtime.start(3, 1.0);
         let mut tail = Vec::new();
         let targets = targets(0.5, 0.3, 0.0, 0.0);
         for _ in 0..48 {
-            let (left, _) = render_stereo(&mut long, 4_096, 45, &targets);
+            let (left, _) = render_stereo(&mut runtime, 4_096, 45, &targets);
             tail.extend(left);
         }
         let settled = &tail[48_000..];
         let mean = settled.iter().sum::<f32>() / settled.len() as f32;
         assert!(mean.abs() < 1.0e-4, "residual DC {mean}");
+    }
+
+    #[test]
+    fn long_decay_keeps_more_feedback_tail_energy() {
+        let spec = ProcessSpec::new(48_000.0, 8_192, 0, 2).expect("spec");
+        let render = |decay_seconds: f32| {
+            let mut runtime = PhysicalStringRuntime::new(&compiled(), spec).expect("runtime");
+            runtime.start(3, 1.0);
+            let targets = LayerGeneratorTargetSpan::PhysicalString {
+                decay_seconds: ValueSpan::linear(decay_seconds, decay_seconds),
+                brightness: ValueSpan::linear(0.5, 0.5),
+                stiffness: ValueSpan::linear(0.0, 0.0),
+                coupling: ValueSpan::linear(0.0, 0.0),
+                body_resonance: ValueSpan::linear(0.0, 0.0),
+            };
+            render_stereo(&mut runtime, 8_192, 69, &targets).0
+        };
+        let short = render(0.25);
+        let long = render(5.0);
+        let short_tail: f64 = short[2_048..]
+            .iter()
+            .map(|sample| f64::from(*sample) * f64::from(*sample))
+            .sum();
+        let long_tail: f64 = long[2_048..]
+            .iter()
+            .map(|sample| f64::from(*sample) * f64::from(*sample))
+            .sum();
+        assert!(long_tail > short_tail * 2.0);
+    }
+
+    #[test]
+    fn brightness_changes_feedback_tail_energy() {
+        let spec = ProcessSpec::new(48_000.0, 4_096, 0, 2).expect("spec");
+        let render = |brightness: f32| {
+            let mut runtime = PhysicalStringRuntime::new(&compiled(), spec).expect("runtime");
+            runtime.start(3, 1.0);
+            render_stereo(&mut runtime, 4_096, 69, &targets(brightness, 0.0, 0.0, 0.0)).0
+        };
+        let dark = render(0.0);
+        let bright = render(1.0);
+        let dark_tail: f32 = dark[512..].iter().map(|sample| sample * sample).sum();
+        let bright_tail: f32 = bright[512..].iter().map(|sample| sample * sample).sum();
+        assert!(bright_tail > dark_tail * 1.5);
     }
 
     #[test]
@@ -671,7 +742,6 @@ mod tests {
             decay_seconds: ValueSpan::linear(decay_seconds, decay_seconds),
             brightness: ValueSpan::linear(brightness, brightness),
             stiffness: ValueSpan::linear(stiffness, stiffness),
-            pick_position: ValueSpan::linear(0.2, 0.2),
             coupling: ValueSpan::linear(0.0, 0.0),
             body_resonance: ValueSpan::linear(0.0, 0.0),
         };
@@ -727,14 +797,16 @@ mod tests {
         estimates[estimates.len() / 2]
     }
 
-    fn low_band_energy(samples: &[f32]) -> f32 {
-        let mut state = 0.0_f32;
-        let coefficient = 0.02_f32;
+    fn band_energy(samples: &[f32], frequency: f32) -> f32 {
+        use crate::runtime::dsp::{SvfCoefficients, SvfFilter, SvfMode};
+        let coefficients =
+            SvfCoefficients::compute(48_000.0, SvfMode::BandPass, frequency, 5.0, 0.0);
+        let mut filter = SvfFilter::default();
         samples
             .iter()
             .map(|sample| {
-                state += coefficient * (sample - state);
-                state * state
+                let filtered = filter.process_with_coeffs(*sample, &coefficients);
+                filtered * filtered
             })
             .sum()
     }

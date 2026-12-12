@@ -49,9 +49,9 @@ pub(crate) struct SpectralRuntime {
     mid_magnitudes: Vec<f32>,
     left_magnitudes: Vec<f32>,
     right_magnitudes: Vec<f32>,
-    source_bin_map: Vec<usize>,
     peak_indices: Vec<usize>,
-    blur_accumulators: Vec<f32>,
+    analysis_left: Vec<SpectralBinValues>,
+    analysis_right: Vec<SpectralBinValues>,
     blur_initialized: bool,
     inverse_input: Vec<Complex<f32>>,
     inverse_output: Vec<f32>,
@@ -121,9 +121,23 @@ impl SpectralRuntime {
             mid_magnitudes: vec![0.0; bin_count],
             left_magnitudes: vec![0.0; bin_count],
             right_magnitudes: vec![0.0; bin_count],
-            source_bin_map: vec![0; bin_count],
             peak_indices: vec![0; bin_count / 2 + 1],
-            blur_accumulators: vec![0.0; bin_count],
+            analysis_left: vec![
+                SpectralBinValues {
+                    magnitude: 0.0,
+                    frequency: 0.0,
+                    phase: 0.0,
+                };
+                bin_count
+            ],
+            analysis_right: vec![
+                SpectralBinValues {
+                    magnitude: 0.0,
+                    frequency: 0.0,
+                    phase: 0.0,
+                };
+                bin_count
+            ],
             blur_initialized: false,
             inverse_input: vec![Complex::new(0.0, 0.0); bin_count],
             inverse_output: vec![0.0; fft_size],
@@ -277,7 +291,7 @@ impl SpectralRuntime {
                         )?;
                         frame_scheduled = true;
                     } else {
-                        self.blur_accumulators.fill(0.0);
+                        self.mid_magnitudes.fill(0.0);
                     }
                 }
                 if frame_scheduled {
@@ -307,31 +321,31 @@ impl SpectralRuntime {
         Ok(self.is_finished())
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )]
     fn source_frame_position(
         source: &PreparedSpectralAsset,
         normalized_position: f64,
     ) -> Option<SpectralFramePosition> {
+        #[allow(clippy::cast_precision_loss)]
         let source_frames = source.source_frames as f64;
+        #[allow(clippy::cast_precision_loss)]
         let hop_size = source.hop_size as f64;
         let frame_position = normalized_position * source_frames / hop_size;
+        #[allow(clippy::cast_precision_loss)]
         let last_frame = source.spectral_frame_count.saturating_sub(1) as f64;
         if !frame_position.is_finite() || frame_position > last_frame + f64::EPSILON {
             return None;
         }
         let clamped = frame_position.max(0.0).min(last_frame);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let lower = clamped.floor() as usize;
         let upper = lower.saturating_add(1).min(source.spectral_frame_count - 1);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
         let mix = (clamped - lower as f64) as f32;
         Some(SpectralFramePosition { lower, upper, mix })
     }
 
-    #[allow(clippy::cast_precision_loss)]
     fn advance_scan(&mut self, source: &PreparedSpectralAsset, freeze: f32) {
+        #[allow(clippy::cast_precision_loss)]
         let hop_ratio = source.hop_size as f64 / source.source_frames as f64;
         self.scan_progress += hop_ratio * f64::from(1.0 - freeze);
     }
@@ -351,7 +365,7 @@ impl SpectralRuntime {
             transient = source
                 .transient_flags
                 .get(self.last_frame_index + 1..=end)
-                .is_some_and(|flags| flags.iter().any(|flag| *flag != 0));
+                .is_some_and(|flags| flags.iter().any(|flag| *flag));
             self.last_frame_index = current;
         }
         // The analysis window of the frame after an onset still contains the transient.
@@ -399,7 +413,6 @@ impl SpectralRuntime {
             let source_bin = (source_bin_frequency * fft_size as f64 / source_a.sample_rate)
                 .round()
                 .clamp(0.0, (bin_count - 1) as f64) as usize;
-            self.source_bin_map[bin] = source_bin;
 
             let left_values = Self::spectral_bin_values(
                 source_a,
@@ -423,6 +436,8 @@ impl SpectralRuntime {
             } else {
                 left_values
             };
+            self.analysis_left[bin] = left_values;
+            self.analysis_right[bin] = right_values;
             let (left_magnitude, right_magnitude) = if initialize_blur || blur_seconds <= 0.0 {
                 (left_values.magnitude, right_values.magnitude)
             } else {
@@ -443,42 +458,14 @@ impl SpectralRuntime {
             )
             .sqrt() as f32;
             self.mid_magnitudes[bin] = mid;
-            self.blur_accumulators[bin] = mid;
         }
-
-        let analyzed_phases =
-            |runtime: &SpectralRuntime, bin: usize| -> Result<(f32, f32, f32), ProcessError> {
-                let source_bin = runtime.source_bin_map[bin];
-                let left = Self::spectral_bin_values(
-                    source_a,
-                    source_b,
-                    source_a_position,
-                    secondary_position,
-                    0,
-                    source_bin,
-                    morph,
-                )?;
-                let right = if runtime.channels == 2 {
-                    Self::spectral_bin_values(
-                        source_a,
-                        source_b,
-                        source_a_position,
-                        secondary_position,
-                        1,
-                        source_bin,
-                        morph,
-                    )?
-                } else {
-                    left
-                };
-                Ok((left.phase, right.phase, left.frequency))
-            };
 
         if is_transient || initialize_phase {
             for bin in 0..bin_count {
-                let (left_phase, right_phase, _) = analyzed_phases(self, bin)?;
-                self.phase_left[bin] = wrap_phase(left_phase);
-                self.phase_right[bin] = wrap_phase(right_phase);
+                let left = self.analysis_left[bin];
+                let right = self.analysis_right[bin];
+                self.phase_left[bin] = wrap_phase(left.phase);
+                self.phase_right[bin] = wrap_phase(right.phase);
                 self.phase_reference[bin] = self.phase_left[bin];
             }
             self.phase_initialized = true;
@@ -506,29 +493,8 @@ impl SpectralRuntime {
 
         for peak in 0..peak_count {
             let peak_bin = self.peak_indices[peak];
-            let source_peak = self.source_bin_map[peak_bin];
-            let left_analysis = Self::spectral_bin_values(
-                source_a,
-                source_b,
-                source_a_position,
-                secondary_position,
-                0,
-                source_peak,
-                morph,
-            )?;
-            let right_analysis = if self.channels == 2 {
-                Self::spectral_bin_values(
-                    source_a,
-                    source_b,
-                    source_a_position,
-                    secondary_position,
-                    1,
-                    source_peak,
-                    morph,
-                )?
-            } else {
-                left_analysis
-            };
+            let left_analysis = self.analysis_left[peak_bin];
+            let right_analysis = self.analysis_right[peak_bin];
             let left_weight =
                 f64::from(left_analysis.magnitude) * f64::from(left_analysis.magnitude);
             let right_weight =
@@ -544,31 +510,8 @@ impl SpectralRuntime {
             let reference = wrap_phase(self.phase_reference[peak_bin] + advance as f32);
             self.phase_reference[peak_bin] = reference;
             let dominant_left = self.left_magnitudes[peak_bin] >= self.right_magnitudes[peak_bin];
-            let (peak_left, peak_right) = {
-                let left = Self::spectral_bin_values(
-                    source_a,
-                    source_b,
-                    source_a_position,
-                    secondary_position,
-                    0,
-                    source_peak,
-                    morph,
-                )?;
-                let right = if self.channels == 2 {
-                    Self::spectral_bin_values(
-                        source_a,
-                        source_b,
-                        source_a_position,
-                        secondary_position,
-                        1,
-                        source_peak,
-                        morph,
-                    )?
-                } else {
-                    left
-                };
-                (left.phase, right.phase)
-            };
+            let peak_left = left_analysis.phase;
+            let peak_right = right_analysis.phase;
 
             let low = if peak == 0 {
                 0
@@ -581,7 +524,8 @@ impl SpectralRuntime {
                 usize::midpoint(peak_bin, self.peak_indices[peak + 1])
             };
             for bin in low..=high {
-                let (analysis_left, analysis_right, _) = analyzed_phases(self, bin)?;
+                let analysis_left = self.analysis_left[bin].phase;
+                let analysis_right = self.analysis_right[bin].phase;
                 let (dominant_offset, subordinate_offset) = if dominant_left {
                     (analysis_left - peak_left, analysis_right - analysis_left)
                 } else {
@@ -661,7 +605,6 @@ impl SpectralRuntime {
         Ok(())
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn spectral_bin_values(
         source_a: &PreparedSpectralAsset,
         source_b: Option<&PreparedSpectralAsset>,
@@ -671,6 +614,7 @@ impl SpectralRuntime {
         bin: usize,
         morph: f32,
     ) -> Result<SpectralBinValues, ProcessError> {
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
         let nominal_frequency = bin as f32 * source_a.sample_rate as f32 / source_a.fft_size as f32;
         let magnitude_a = Self::frame_value(
             source_a,
@@ -742,13 +686,14 @@ impl SpectralRuntime {
             return Err(super::non_finite());
         }
         let frequency = if total_weight > f64::EPSILON {
-            {
-                ((weight_a * f64::from(frequency_a) + weight_b * f64::from(frequency_b))
-                    / total_weight) as f32
-            }
+            #[allow(clippy::cast_possible_truncation)]
+            let blended = ((weight_a * f64::from(frequency_a) + weight_b * f64::from(frequency_b))
+                / total_weight) as f32;
+            blended
         } else {
             nominal_frequency
         };
+        #[allow(clippy::cast_possible_truncation)]
         let magnitude = total_weight.sqrt() as f32;
         Ok(SpectralBinValues {
             magnitude,
@@ -806,7 +751,6 @@ impl SpectralRuntime {
         Ok(lower + (upper - lower) * position.mix)
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn blur_alpha(
         blur_seconds: f32,
         sample_rate: f64,
@@ -815,7 +759,9 @@ impl SpectralRuntime {
         if blur_seconds <= 0.0 {
             return Ok(1.0);
         }
+        #[allow(clippy::cast_precision_loss)]
         let exponent = -(hop_size as f64) / (f64::from(blur_seconds) * sample_rate);
+        #[allow(clippy::cast_possible_truncation)]
         let alpha = (1.0 - exponent.exp()) as f32;
         if alpha.is_finite() {
             Ok(alpha)
@@ -828,10 +774,10 @@ impl SpectralRuntime {
         blur_seconds > 0.0 && !self.blur_is_silent()
     }
 
-    #[allow(clippy::cast_precision_loss)]
     fn blur_is_silent(&self) -> bool {
+        #[allow(clippy::cast_precision_loss)]
         let threshold = BLUR_SILENCE_THRESHOLD * self.synthesis_plan.fft_size() as f32;
-        self.blur_accumulators
+        self.mid_magnitudes
             .iter()
             .all(|value| value.abs() <= threshold)
     }
@@ -862,7 +808,7 @@ impl SpectralRuntime {
         self.inverse_scratch.fill(Complex::new(0.0, 0.0));
         self.ola_left.fill(0.0);
         self.ola_right.fill(0.0);
-        self.blur_accumulators.fill(0.0);
+        self.mid_magnitudes.fill(0.0);
         self.blur_initialized = false;
         self.scan_progress = 0.0;
         self.read_position = 0;
@@ -907,7 +853,6 @@ mod tests {
         test_runtime_with(reset_phase, 1024, false, false)
     }
 
-    #[allow(clippy::cast_precision_loss)]
     fn test_runtime_with(
         reset_phase: bool,
         fft_size: usize,
@@ -917,14 +862,16 @@ mod tests {
         let frame_count = fft_size * 4;
         let left_samples = (0..frame_count)
             .map(|index| {
+                #[allow(clippy::cast_precision_loss)]
                 let time = index as f32 / 48_000.0;
                 (std::f32::consts::TAU * 440.0 * time).sin()
             })
             .collect::<Vec<_>>();
         let right_samples = (0..frame_count)
             .map(|index| {
+                #[allow(clippy::cast_precision_loss)]
                 let time = index as f32 / 48_000.0;
-                (std::f32::consts::TAU * 660.0 * time).sin()
+                (std::f32::consts::TAU * 440.0 * time).cos()
             })
             .collect::<Vec<_>>();
         let make_audio = |left: Vec<f32>, right: Vec<f32>| {
@@ -953,12 +900,14 @@ mod tests {
         let source_b = morph.then(|| {
             let left = (0..frame_count)
                 .map(|index| {
+                    #[allow(clippy::cast_precision_loss)]
                     let time = index as f32 / 48_000.0;
                     (std::f32::consts::TAU * 880.0 * time).sin()
                 })
                 .collect::<Vec<_>>();
             let right = (0..frame_count)
                 .map(|index| {
+                    #[allow(clippy::cast_precision_loss)]
                     let time = index as f32 / 48_000.0;
                     (std::f32::consts::TAU * 550.0 * time).sin()
                 })
@@ -1119,9 +1068,9 @@ mod tests {
         let target_magnitude = source.magnitudes[target_index];
         runtime.start(1, 0).expect("spectral runtime starts");
         let _ = render(&mut runtime, 64, &targets_with_blur(0.0, 0.0, 0.02, 0.0));
-        let initial_magnitude = runtime.blur_accumulators[9];
+        let initial_magnitude = runtime.mid_magnitudes[9];
         let _ = render(&mut runtime, 256, &targets_with_blur(0.75, 1.0, 0.02, 0.0));
-        let smoothed_magnitude = runtime.blur_accumulators[9];
+        let smoothed_magnitude = runtime.mid_magnitudes[9];
         assert!((smoothed_magnitude - initial_magnitude).abs() > 1.0e-4);
         assert!((smoothed_magnitude - target_magnitude).abs() > 1.0e-4);
     }
@@ -1167,11 +1116,25 @@ mod tests {
         let mut runtime = test_runtime_with(true, 1024, true, false);
         runtime.start(1, 0).expect("spectral runtime starts");
         let (left, right) = render(&mut runtime, 4_096, &targets(0.1, 0.0, 0.0));
+        let difference = phase_at(&right[2_048..], 440.0) - phase_at(&left[2_048..], 440.0);
+        let difference = (difference + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+            - std::f64::consts::PI;
         assert!(
-            left.iter()
-                .zip(&right)
-                .any(|(left, right)| left.to_bits() != right.to_bits())
+            (difference - std::f64::consts::FRAC_PI_2).abs() < 0.2,
+            "phase difference is {difference}"
         );
         assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn phase_at(samples: &[f32], frequency: f64) -> f64 {
+        let mut real = 0.0_f64;
+        let mut imaginary = 0.0_f64;
+        for (index, sample) in samples.iter().enumerate() {
+            let angle = std::f64::consts::TAU * frequency * index as f64 / 48_000.0;
+            real += f64::from(*sample) * angle.cos();
+            imaginary -= f64::from(*sample) * angle.sin();
+        }
+        imaginary.atan2(real)
     }
 }

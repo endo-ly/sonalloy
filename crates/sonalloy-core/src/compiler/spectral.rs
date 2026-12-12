@@ -40,9 +40,9 @@ pub struct PreparedSpectralAsset {
     pub phases: Arc<[f32]>,
     /// Contiguous channel-major instantaneous-frequency storage.
     pub instantaneous_frequencies_hz: Arc<[f32]>,
-    /// Per-frame transient onset flag (1 = reset analysis phase, 0 = normal).
-    pub transient_flags: Arc<[u8]>,
-    /// Bytes occupied by the four spectral arrays.
+    /// Per-frame transient onset flag (true = reset analysis phase).
+    pub transient_flags: Box<[bool]>,
+    /// Bytes occupied by the prepared spectral arrays.
     pub prepared_bytes: usize,
 }
 
@@ -218,7 +218,7 @@ pub(crate) fn prepare_spectral_asset(
     let prepared_bytes = cell_count
         .checked_mul(3)
         .and_then(|value| value.checked_mul(std::mem::size_of::<f32>()))
-        .and_then(|value| value.checked_add(cell_count / bin_count))
+        .and_then(|value| value.checked_add(spectral_frame_count))
         .ok_or(SpectralPreparationError::ResourceLimit(usize::MAX))?;
     if prepared_bytes > MAX_PREPARED_SPECTRAL_BYTES_PER_ASSET {
         return Err(SpectralPreparationError::ResourceLimit(prepared_bytes));
@@ -289,7 +289,7 @@ pub(crate) fn prepare_spectral_asset(
         magnitudes: Arc::from(magnitudes.into_boxed_slice()),
         phases: Arc::from(phases.into_boxed_slice()),
         instantaneous_frequencies_hz: Arc::from(instantaneous_frequencies_hz.into_boxed_slice()),
-        transient_flags: Arc::from(transient_flags.into_boxed_slice()),
+        transient_flags: transient_flags.into_boxed_slice(),
         prepared_bytes,
     };
     if prepared.check_layout() {
@@ -301,11 +301,7 @@ pub(crate) fn prepare_spectral_asset(
     }
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::too_many_arguments
-)]
+#[allow(clippy::too_many_arguments)]
 fn append_channel_spectrum(
     samples: &[f32],
     sample_rate: f64,
@@ -361,13 +357,19 @@ fn append_channel_spectrum(
         for (bin, value) in spectrum.iter().enumerate() {
             let magnitude = value.norm();
             let phase = value.im.atan2(value.re);
+            #[allow(clippy::cast_precision_loss)]
             let nominal_frequency = bin as f64 * sample_rate / fft_size as f64;
             let frequency = if frame == 0 {
-                nominal_frequency as f32
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    nominal_frequency as f32
+                }
             } else {
+                #[allow(clippy::cast_precision_loss)]
                 let expected_phase_advance = TAU * bin as f32 * hop_size as f32 / fft_size as f32;
                 let phase_delta = wrap_phase(phase - previous_phases[bin] - expected_phase_advance);
                 let true_phase_advance = expected_phase_advance + phase_delta;
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
                 {
                     (f64::from(true_phase_advance) * sample_rate
                         / (f64::from(TAU) * hop_size as f64)) as f32
@@ -387,9 +389,18 @@ fn append_channel_spectrum(
     Ok(())
 }
 
+/// Local spectral-flux window radius in frames.
+const TRANSIENT_RADIUS: usize = 8;
+/// Relative spectral-flux threshold above the local mean.
+const TRANSIENT_THRESHOLD: f64 = 2.5;
+/// Absolute spectral-flux floor as a fraction of the maximum flux.
+const TRANSIENT_FLOOR_RATIO: f64 = 0.02;
+/// Absolute spectral-flux floor in raw magnitude units.
+const TRANSIENT_FLOOR_OFFSET: f64 = 1.0e-5;
+/// Minimum spacing between transient resets in seconds.
+const TRANSIENT_MIN_INTERVAL_SECONDS: f64 = 0.030;
+
 /// Detect per-frame transient onsets from the channel-averaged spectral flux.
-#[allow(clippy::cast_precision_loss)]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn detect_transients(
     magnitudes: &[f32],
     channels: usize,
@@ -397,17 +408,15 @@ fn detect_transients(
     bin_count: usize,
     hop_size: usize,
     sample_rate: f64,
-) -> Vec<u8> {
-    let mut flags = vec![0_u8; frame_count];
-    if frame_count == 0 || channels == 0 || bin_count < 2 {
-        return flags;
-    }
+) -> Vec<bool> {
+    let mut flags = vec![false; frame_count];
     let mean_magnitude = |frame: usize, bin: usize| {
         let mut sum = 0.0_f64;
         for channel in 0..channels {
             let index = (channel * frame_count + frame) * bin_count + bin;
             sum += f64::from(magnitudes[index]);
         }
+        #[allow(clippy::cast_precision_loss)]
         let divisor = channels as f64;
         sum / divisor
     };
@@ -421,25 +430,28 @@ fn detect_transients(
         *value = sum;
     }
     let maximum = flux.iter().copied().fold(0.0_f64, f64::max);
-    let floor = 0.02 * maximum + 1.0e-5;
-    let minimum_distance = ((0.030 * sample_rate / hop_size as f64).ceil() as usize).max(1);
-    flags[0] = 1;
+    let floor = TRANSIENT_FLOOR_RATIO * maximum + TRANSIENT_FLOOR_OFFSET;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    let minimum_distance =
+        ((TRANSIENT_MIN_INTERVAL_SECONDS * sample_rate / hop_size as f64).ceil() as usize).max(1);
+    flags[0] = true;
     let mut last_flag = 0_usize;
     for frame in 1..frame_count {
-        let start = frame.saturating_sub(8);
-        let end = (frame + 8).min(frame_count - 1);
-        let window = &flux[start..=end];
-        if window.is_empty() {
-            continue;
-        }
-        let local_mean = window.iter().sum::<f64>() / window.len() as f64;
+        let start = frame.saturating_sub(TRANSIENT_RADIUS);
+        let end = (frame + TRANSIENT_RADIUS).min(frame_count - 1);
+        #[allow(clippy::cast_precision_loss)]
+        let local_mean = flux[start..=end].iter().sum::<f64>() / (end - start + 1) as f64;
         let local_maximum = flux[frame] >= flux[frame - 1]
             && (frame + 1 >= frame_count || flux[frame] >= flux[frame + 1]);
-        if flux[frame] > 2.5 * local_mean + floor
+        if flux[frame] > TRANSIENT_THRESHOLD * local_mean + floor
             && frame >= last_flag + minimum_distance
             && local_maximum
         {
-            flags[frame] = 1;
+            flags[frame] = true;
             last_flag = frame;
         }
     }
@@ -453,8 +465,8 @@ pub(crate) fn spectral_hop_size(fft_size: usize) -> Result<usize, SpectralPrepar
     Ok(fft_size / 4)
 }
 
-#[allow(clippy::cast_precision_loss)]
 pub(crate) fn build_analysis_window(fft_size: usize) -> Vec<f32> {
+    #[allow(clippy::cast_precision_loss)]
     (0..fft_size)
         .map(|index| 0.5 - 0.5 * (TAU * index as f32 / fft_size as f32).cos())
         .collect()
@@ -530,29 +542,30 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn instantaneous_frequency_tracks_a_non_bin_center_tone() {
         let sample_rate = 48_000.0;
         let fft_size = 2048;
         let hop_size = fft_size / 4;
         let samples = (0..(fft_size * 4))
             .map(|index| {
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
                 let time = index as f32 / sample_rate as f32;
                 (TAU * 440.0 * time).sin()
             })
             .collect::<Vec<_>>();
-        let audio = PreparedAudio::new(
+        let audio = PreparedAudio {
             sample_rate,
-            SampleMetadata {
+            frames: samples.len(),
+            source_metadata: SampleMetadata {
                 source_sample_rate: 48_000,
                 source_channels: 1,
                 bits_per_sample: Some(32),
                 source_frames: samples.len(),
             },
-            PreparedAudioChannels::Mono {
+            channels: PreparedAudioChannels::Mono {
                 samples: Arc::from(samples.into_boxed_slice()),
             },
-        );
+        };
         let prepared = prepare_spectral_asset(&audio, fft_size).expect("spectral preparation");
         let frame = prepared.spectral_frame_count / 2;
         let index = prepared.index(0, frame, 19).expect("bin index");
@@ -562,7 +575,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
     fn real_fft_roundtrip_preserves_an_impulse_index() {
         let fft_size = 1024;
         let impulse_index = 123;
@@ -583,6 +595,7 @@ mod tests {
             .process_with_scratch(&mut spectrum, &mut output, &mut inverse_scratch)
             .expect("inverse transform");
         for sample in &mut output {
+            #[allow(clippy::cast_precision_loss)]
             {
                 *sample /= fft_size as f32;
             }

@@ -3,10 +3,11 @@ use std::sync::Arc;
 use crate::definition::MAX_PARTIALS;
 use crate::process::{ProcessError, ProcessorFailureKind};
 
+use super::{invalid_state, non_finite};
+
 const ALIAS_FADE_START_RATIO: f64 = 0.40;
 const ALIAS_FADE_END_RATIO: f64 = 0.45;
 
-#[allow(clippy::cast_possible_truncation)]
 pub(super) fn alias_fade(frequency: f64, sample_rate: f64) -> f32 {
     let normalized = frequency / sample_rate;
     if normalized <= ALIAS_FADE_START_RATIO {
@@ -17,7 +18,9 @@ pub(super) fn alias_fade(frequency: f64, sample_rate: f64) -> f32 {
     }
     let transition =
         (normalized - ALIAS_FADE_START_RATIO) / (ALIAS_FADE_END_RATIO - ALIAS_FADE_START_RATIO);
-    f64::midpoint(1.0, (std::f64::consts::PI * transition).cos()) as f32
+    #[allow(clippy::cast_possible_truncation)]
+    let gain = f64::midpoint(1.0, (std::f64::consts::PI * transition).cos()) as f32;
+    gain
 }
 
 pub(super) struct PartialBankRuntime {
@@ -118,7 +121,6 @@ impl PartialBankRuntime {
         Ok(())
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     pub(super) fn render_sample<F>(
         &mut self,
         base_frequency: f32,
@@ -136,6 +138,7 @@ impl PartialBankRuntime {
             if !envelope.is_finite() {
                 return Err(non_finite());
             }
+            #[allow(clippy::cast_possible_truncation)]
             let phase = self.phases[index] as f32;
             let value = lookup_sine(&self.sine_table, phase) * self.gains[index] * envelope;
             if !value.is_finite() {
@@ -184,16 +187,22 @@ impl PartialBankRuntime {
     }
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss
-)]
 fn lookup_sine(table: &[f32], phase: f32) -> f32 {
     let phase = phase.rem_euclid(1.0);
     let table_length = table.len() - 1;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
     let position = phase * table_length as f32;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
     let index = position.floor() as usize;
+    #[allow(clippy::cast_precision_loss)]
     let fraction = position - index as f32;
     table[index] + (table[index + 1] - table[index]) * fraction
 }
@@ -204,21 +213,9 @@ fn spectral_control_interval(sample_rate: f64) -> usize {
     frames.max(1)
 }
 
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
 fn invalid_input() -> ProcessError {
     ProcessError::ProcessorFailure {
         kind: ProcessorFailureKind::InvalidInput,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 
@@ -242,15 +239,16 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_possible_truncation)]
     fn alias_fade_is_c1_continuous_and_monotonic() {
         let sample_rate = 48_000.0;
         let mut previous = alias_fade(0.30 * sample_rate, sample_rate);
         let mut previous_derivative = 0.0_f32;
         for step in 1..=2_000 {
+            #[allow(clippy::cast_precision_loss)]
             let frequency = (0.30 + 0.20 * f64::from(step) / 2_000.0) * sample_rate;
             let value = alias_fade(frequency, sample_rate);
             assert!(value <= previous + 1.0e-6);
+            #[allow(clippy::cast_possible_truncation)]
             let rate = 0.20 * sample_rate as f32;
             let derivative = (value - previous) * 2_000.0 / rate;
             assert!(

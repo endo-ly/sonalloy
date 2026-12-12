@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::asset::{AudioChannel, PreparedAudio, PreparedAudioMipmaps};
+use crate::asset::PreparedAudioSource;
 use crate::compiler::{
     CompiledSampleDirection, CompiledWaveSequence, CompiledWaveSequenceDuration,
     CompiledWaveSequenceStep, CompiledWaveSequenceStepPlayback,
@@ -10,6 +10,7 @@ use crate::process::ProcessError;
 
 use super::ensure_finite;
 use super::playback_ratio;
+use crate::runtime::dsp::cosine_fade_gain;
 
 const INACTIVE_STEP: usize = usize::MAX;
 const WAVE_SEQUENCE_END_FADE_SECONDS: f64 = 0.003;
@@ -355,7 +356,6 @@ impl WaveSequenceRuntime {
         slot.progress += progress_increment(step.duration, tempo_bpm, sample_rate);
     }
 
-    #[allow(clippy::cast_precision_loss)]
     fn render_slot(
         steps: &Arc<[CompiledWaveSequenceStep]>,
         root_note: u8,
@@ -373,7 +373,6 @@ impl WaveSequenceRuntime {
         let Some(source) = step.source.as_ref() else {
             return Ok((0.0, 0.0));
         };
-        let mipmaps = step.mipmaps.as_ref().ok_or_else(super::invalid_state)?;
         if step.start_frame >= step.end_frame || step.end_frame > source.frames {
             return Err(super::invalid_state());
         }
@@ -386,7 +385,7 @@ impl WaveSequenceRuntime {
             return Err(ProcessError::InvalidFrequency);
         }
         let length = step.end_frame - step.start_frame;
-        let mut position = slot.source_position;
+        let position = slot.source_position;
         let looping = step.playback == CompiledWaveSequenceStepPlayback::Loop;
         let (left, right, fade) = if looping {
             let normalized = normalize_position(position, step.start_frame, length);
@@ -394,7 +393,6 @@ impl WaveSequenceRuntime {
                 region_fade_frames(sample_rate, WAVE_SEQUENCE_LOOP_CROSSFADE_SECONDS, length);
             let samples = loop_crossfade(
                 source,
-                mipmaps,
                 normalized,
                 step.start_frame,
                 step.end_frame,
@@ -406,15 +404,15 @@ impl WaveSequenceRuntime {
             if !is_inside_region(position, step.start_frame, step.end_frame) {
                 return Ok((0.0, 0.0));
             }
-            position = position.max(step.start_frame as f64);
             let fade_frames =
                 region_fade_frames(sample_rate, WAVE_SEQUENCE_END_FADE_SECONDS, length);
-            let samples = read_stereo(source, mipmaps, position, ratio);
+            let samples = source.read_frame(position, ratio, step.start_frame, step.end_frame);
+            #[allow(clippy::cast_precision_loss)]
             let remaining = match step.playback_direction {
                 CompiledSampleDirection::Forward => step.end_frame as f64 - position,
                 CompiledSampleDirection::Reverse => position - step.start_frame as f64,
             };
-            let fade = end_fade_gain(remaining, fade_frames);
+            let fade = cosine_fade_gain(remaining, fade_frames);
             (samples.0, samples.1, fade)
         };
         let direction = match step.playback_direction {
@@ -474,12 +472,13 @@ fn progress_increment(
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn interpolate_tuning(start: f32, end: f32, frame: usize, frames: usize) -> f32 {
     if frames == 0 {
         return start;
     }
-    start + (end - start) * frame as f32 / frames as f32
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = frame as f32 / frames as f32;
+    start + (end - start) * ratio
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -492,49 +491,17 @@ fn is_inside_region(position: f64, start_frame: usize, end_frame: usize) -> bool
     position >= start_frame as f64 && position < end_frame as f64
 }
 
-fn read_stereo(
-    source: &PreparedAudio,
-    mipmaps: &PreparedAudioMipmaps,
-    position: f64,
-    ratio: f64,
-) -> (f32, f32) {
-    let left = mipmaps.sample_bandlimited(source, AudioChannel::Left, position, ratio);
-    let right = if source.channel_count() == 2 {
-        mipmaps.sample_bandlimited(source, AudioChannel::Right, position, ratio)
-    } else {
-        left
-    };
-    (left, right)
-}
-
-/// Cosine fade applied over the last part of a region.
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-fn end_fade_gain(remaining: f64, fade_frames: usize) -> f32 {
-    if fade_frames == 0 {
-        return 1.0;
-    }
-    if remaining <= 0.0 {
-        return 0.0;
-    }
-    let fade_frames_f64 = fade_frames as f64;
-    if remaining >= fade_frames_f64 {
-        return 1.0;
-    }
-    (0.5 * (1.0 - (std::f64::consts::PI * remaining / fade_frames_f64).cos())) as f32
-}
-
-/// Equal-power crossfade toward the loop head across the final overlap.
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+/// Equal-amplitude crossfade toward the loop head across the final overlap.
+#[allow(clippy::cast_precision_loss)]
 fn loop_crossfade(
-    source: &PreparedAudio,
-    mipmaps: &PreparedAudioMipmaps,
+    source: &PreparedAudioSource,
     position: f64,
     start_frame: usize,
     end_frame: usize,
     fade_frames: usize,
     ratio: f64,
 ) -> (f32, f32) {
-    let tail = read_stereo(source, mipmaps, position, ratio);
+    let tail = source.read_frame(position, ratio, start_frame, end_frame);
     if fade_frames < 2 || end_frame.saturating_sub(start_frame) < 4 {
         return tail;
     }
@@ -543,11 +510,11 @@ fn loop_crossfade(
         return tail;
     }
     let head_position = start_frame as f64 + (position - fade_start);
-    let progress = ((position - fade_start) / fade_frames as f64).clamp(0.0, 1.0);
-    let head = read_stereo(source, mipmaps, head_position, ratio);
-    let angle = progress * std::f64::consts::FRAC_PI_2;
-    let tail_gain = angle.cos() as f32;
-    let head_gain = angle.sin() as f32;
+    let progress = (position - fade_start) / fade_frames as f64;
+    let head = source.read_frame(head_position, ratio, start_frame, end_frame);
+    #[allow(clippy::cast_possible_truncation)]
+    let head_gain = progress as f32;
+    let tail_gain = 1.0 - head_gain;
     (
         tail.0 * tail_gain + head.0 * head_gain,
         tail.1 * tail_gain + head.1 * head_gain,
@@ -566,7 +533,8 @@ mod tests {
 
     use super::{WaveSequenceRuntime, duration_seconds};
     use crate::asset::{
-        PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps, SampleMetadata,
+        PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps, PreparedAudioSource,
+        SampleMetadata,
     };
     use crate::compiler::{
         CompiledSampleDirection, CompiledWaveSequence, CompiledWaveSequenceDuration,
@@ -587,11 +555,14 @@ mod tests {
                 samples: Arc::from([0.0, 0.25, 0.5, 0.75]),
             },
         ));
+        let source = Arc::new(PreparedAudioSource::new(
+            Arc::clone(&source),
+            Arc::new(PreparedAudioMipmaps::new(&source)),
+        ));
         let steps = (0..3)
             .map(|index| CompiledWaveSequenceStep {
                 id: format!("step_{index}"),
                 source: Some(Arc::clone(&source)),
-                mipmaps: Some(Arc::new(PreparedAudioMipmaps::new(&source))),
                 asset_path: "fixture.wav".to_owned(),
                 start_frame: 0,
                 end_frame: 4,
@@ -639,9 +610,10 @@ mod tests {
                 samples: Arc::from(vec![0.5_f32; 480]),
             },
         ));
+        let mipmaps = Arc::new(PreparedAudioMipmaps::new(&source));
+        let source = Arc::new(PreparedAudioSource::new(source, mipmaps));
         let step = CompiledWaveSequenceStep {
             id: "loop".to_owned(),
-            mipmaps: Some(Arc::new(PreparedAudioMipmaps::new(&source))),
             source: Some(source),
             asset_path: "fixture.wav".to_owned(),
             start_frame: 0,
@@ -677,6 +649,12 @@ mod tests {
         assert!(
             maximum_difference < 0.02,
             "loop boundary discontinuity is {maximum_difference}"
+        );
+        let maximum_level = left.iter().copied().fold(0.0_f32, f32::max);
+        let minimum_level = left.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(
+            (maximum_level - 0.5).abs() < 1.0e-3 && (minimum_level - 0.5).abs() < 1.0e-3,
+            "loop crossfade changes the level: {minimum_level}..{maximum_level}"
         );
         assert!(left.iter().all(|sample| sample.is_finite()));
     }

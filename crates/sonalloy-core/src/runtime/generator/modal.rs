@@ -18,9 +18,6 @@ pub(crate) struct ModalRuntime {
     scratch: Vec<f32>,
     sample_rate: f32,
     effective_max_frequency: f32,
-    note_id: NoteId,
-    velocity: f32,
-    excitation_started: bool,
 }
 
 impl ModalRuntime {
@@ -49,17 +46,13 @@ impl ModalRuntime {
             scratch: vec![0.0; spec.max_block_size],
             sample_rate,
             effective_max_frequency: compiled.effective_max_frequency,
-            note_id: 0,
-            velocity: 1.0,
-            excitation_started: false,
         })
     }
 
     /// Start one note. `velocity` is normalized to the inclusive zero-to-one range by the voice.
     pub(super) fn start(&mut self, note_id: NoteId, velocity: f32) -> Result<(), ProcessError> {
         self.reset()?;
-        self.note_id = note_id;
-        self.velocity = velocity;
+        self.exciter.start(note_id, velocity, 0);
         Ok(())
     }
 
@@ -112,10 +105,6 @@ impl ModalRuntime {
         {
             return Err(ProcessError::InvalidFrequency);
         }
-        if !self.excitation_started {
-            self.exciter.start(self.note_id, self.velocity, 0);
-            self.excitation_started = true;
-        }
         self.exciter.render(frames, &mut self.scratch[..frames])?;
         self.resonator
             .process_ramp(
@@ -154,7 +143,6 @@ impl ModalRuntime {
             .map_err(ProcessError::from_modal_resonator_error)?;
         self.exciter.reset();
         self.scratch.fill(0.0);
-        self.excitation_started = false;
         Ok(())
     }
 }

@@ -320,7 +320,7 @@ Exciter → Low-pass → DC Blocker → Pick Comb
          Givens Coupling → Stereo Mix → 3-Band Body Resonator
 ```
 
-各導波管はThiran 1次All-passのFractional Delay、1次Low-pass、4段Dispersion All-pass、Loop内DC Blockerで構成します。Note Frequencyと`brightness`・`stiffness`から各Filterの基本波位相遅延を求め、Delay長を補正して±1 cent以内のPitchに保ちます。`decay_seconds`は周波数ごとのFeedback GainへのT60変換、`pick_position`はExciterのコムFilter、`coupling`は偏波間のGivens回転、`body_resonance`は110 Hz / 240 Hz / 480 Hzの固定Peak EQのDry/Wetです。TuningとGenerator Targetは同じSpan位置式で補間するため、Block Sizeを変えても同じ時間軸をたどります。
+各導波管はThiran 1次All-passのFractional Delay、1次Low-pass、4段Dispersion All-pass、Loop内DC Blockerで構成します。Note Frequencyと`brightness`・`stiffness`から各Filterの基本波位相遅延を求め、Delay長を補正して±1 cent以内のPitchに保ちます。`decay_seconds`は周波数ごとのFeedback GainへのT60変換、`pick_position`はNote On時に確定するExciterのコムFilter、`coupling`は偏波間のGivens回転、`body_resonance`は110 Hz / 240 Hz / 480 Hzの固定Peak EQのDry/Wetです。TuningとGenerator Targetは同じSpan位置式で補間するため、Block Sizeを変えても同じ時間軸をたどります。
 
 Delay BufferとScratch BufferはPrepare時に確保し、Process中に拡張しません。Note OffではGeneratorを止めず、Layer ADSRのReleaseだけを後段で適用します。
 

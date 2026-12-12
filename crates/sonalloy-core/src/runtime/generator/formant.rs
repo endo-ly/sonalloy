@@ -18,6 +18,7 @@ use super::{
 
 const FORMANT_COUNT: usize = 5;
 const SCHROEDER_REFERENCE_PARTIALS: f64 = 64.0;
+const FORMANT_MIN_ENERGY: f32 = 1.0e-6;
 const ASPIRATION_CENTER_HZ: f32 = 2_200.0;
 const ASPIRATION_Q: f32 = 1.2;
 const ASPIRATION_LEVEL: f32 = 0.18;
@@ -37,7 +38,6 @@ pub(crate) struct FormantRuntime {
 }
 
 impl FormantRuntime {
-    #[allow(clippy::cast_precision_loss)]
     pub(super) fn new(compiled: &CompiledFormant, spec: ProcessSpec) -> Result<Self, ProcessError> {
         let partial_count = compiled.partial_count;
         if !(1..=MAX_PARTIALS).contains(&partial_count)
@@ -55,6 +55,7 @@ impl FormantRuntime {
             spec.sample_rate,
             std::sync::Arc::clone(&compiled.sine_table),
         )?;
+        #[allow(clippy::cast_precision_loss)]
         let target_ratios = std::array::from_fn(|index| (index + 1) as f32);
         Ok(Self {
             bank,
@@ -160,7 +161,6 @@ impl FormantRuntime {
         self.random_state = 0;
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn update_spectral_controls(
         &mut self,
         base_frequency: f32,
@@ -219,6 +219,7 @@ impl FormantRuntime {
             if !frequency.is_finite() || frequency <= 0.0 {
                 return Err(ProcessError::InvalidFrequency);
             }
+            #[allow(clippy::cast_possible_truncation)]
             let frequency_hz = frequency as f32;
             let gain =
                 cascade_envelope(&bands, frequency_hz) * db_to_linear(spectral_tilt * ratio.log2());
@@ -232,7 +233,11 @@ impl FormantRuntime {
         if !energy.is_finite() {
             return Err(super::non_finite());
         }
-        let normalization = 1.0 / energy.sqrt().max(1.0e-6);
+        let normalization = if energy >= FORMANT_MIN_ENERGY {
+            1.0 / energy.sqrt()
+        } else {
+            0.0
+        };
         for gain in &mut self.target_gains[..self.partial_count] {
             *gain *= normalization;
         }

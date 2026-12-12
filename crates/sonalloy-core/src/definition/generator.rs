@@ -12,9 +12,9 @@ use crate::parameter::generator::{
     GRAIN_SIZE, GRANULAR_POSITION, MODAL_BRIGHTNESS, MODAL_DECAY, MODAL_POSITION,
     MODAL_STEREO_WIDTH, MODAL_STRUCTURE, NOISE_CORRELATION, OSCILLATOR_FEEDBACK, PHASE_DISTORTION,
     PHYSICAL_STRING_BODY_RESONANCE, PHYSICAL_STRING_BRIGHTNESS, PHYSICAL_STRING_COUPLING,
-    PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_PICK_POSITION, PHYSICAL_STRING_STIFFNESS,
-    PULSE_WIDTH, SPECTRAL_BLUR, SPECTRAL_FREEZE, SPECTRAL_MORPH, SPECTRAL_POSITION, SPECTRAL_SHIFT,
-    SYNC_RATIO, UNISON_SPREAD, WAVEFOLD, WAVESHAPE, WAVETABLE_POSITION,
+    PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_STIFFNESS, PULSE_WIDTH, SPECTRAL_BLUR,
+    SPECTRAL_FREEZE, SPECTRAL_MORPH, SPECTRAL_POSITION, SPECTRAL_SHIFT, SYNC_RATIO, UNISON_SPREAD,
+    WAVEFOLD, WAVESHAPE, WAVETABLE_POSITION,
 };
 use crate::parameter::is_component_id;
 
@@ -25,6 +25,9 @@ pub(crate) const HAMMER_DURATION_SECONDS_MIN: f32 = 0.0005;
 pub(crate) const HAMMER_DURATION_SECONDS_MAX: f32 = 0.050;
 pub(crate) const HAMMER_ASYMMETRY_MIN: f32 = 0.1;
 pub(crate) const HAMMER_ASYMMETRY_MAX: f32 = 0.9;
+const PHYSICAL_STRING_PICK_POSITION_MIN: f32 = 0.05;
+const PHYSICAL_STRING_PICK_POSITION_MAX: f32 = 0.50;
+
 pub(crate) const STRETCH_FORMANT_SEMITONES_MIN: f32 = -24.0;
 pub(crate) const STRETCH_FORMANT_SEMITONES_MAX: f32 = 24.0;
 pub(crate) const STRETCH_FORMANT_BASE_HZ_MIN: f32 = 20.0;
@@ -252,7 +255,7 @@ pub enum PhysicalExciterDefinition {
         duration_seconds: f32,
         /// Low-pass brightness in the inclusive zero-to-one range.
         brightness: f32,
-        /// Normalized time of the pulse peak in the inclusive zero-to-one range.
+        /// Normalized time of the pulse peak, between 0.1 and 0.9.
         #[serde(default = "default_hammer_asymmetry")]
         asymmetry: f32,
     },
@@ -272,13 +275,13 @@ pub struct PhysicalStringDefinition {
     pub decay_seconds: f32,
     /// Low-pass loop brightness.
     pub brightness: f32,
-    /// First-order all-pass dispersion amount.
+    /// Four-stage first-order all-pass dispersion amount.
     pub stiffness: f32,
     /// Normalized pluck position along the string.
     #[serde(default = "default_pick_position")]
     pub pick_position: f32,
     /// Coupling amount between the two string polarizations.
-    #[serde(default = "default_low_normalized")]
+    #[serde(default = "default_coupling")]
     pub coupling: f32,
     /// Dry-to-body resonance blend.
     #[serde(default)]
@@ -289,7 +292,7 @@ const fn default_pick_position() -> f32 {
     0.20
 }
 
-const fn default_low_normalized() -> f32 {
+const fn default_coupling() -> f32 {
     0.25
 }
 
@@ -472,7 +475,7 @@ pub enum SampleNormalizationMeasure {
     RmsActive,
 }
 
-/// Granular generator settings.
+/// Grain amplitude window shape.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GranularWindow {
@@ -1803,7 +1806,7 @@ fn validate_stretch_options(
 ) {
     validate_range(
         diagnostics,
-        format!("{path}.playback.time.formant_semitones"),
+        format!("{path}.playback.time.stretch.formant_semitones"),
         options.formant_semitones,
         STRETCH_FORMANT_SEMITONES_MIN..=STRETCH_FORMANT_SEMITONES_MAX,
         "sample stretch formant_semitones must be finite and between -24 and 24",
@@ -1818,7 +1821,7 @@ fn validate_stretch_options(
                 DiagnosticCode::ValueOutOfRange,
                 "sample stretch formant_base_hz must be zero or between 20 and 4000 Hz",
             )
-            .with_path(format!("{path}.playback.time.formant_base_hz")),
+            .with_path(format!("{path}.playback.time.stretch.formant_base_hz")),
         );
     }
     if options.tonality_limit_hz != 0.0
@@ -1831,7 +1834,7 @@ fn validate_stretch_options(
                 DiagnosticCode::ValueOutOfRange,
                 "sample stretch tonality_limit_hz must be zero or between 200 and 20000 Hz",
             )
-            .with_path(format!("{path}.playback.time.tonality_limit_hz")),
+            .with_path(format!("{path}.playback.time.stretch.tonality_limit_hz")),
         );
     }
 }
@@ -2415,7 +2418,7 @@ pub(super) fn validate_physical_string(
         diagnostics,
         format!("{string_path}.pick_position"),
         physical_string.pick_position,
-        PHYSICAL_STRING_PICK_POSITION.min..=PHYSICAL_STRING_PICK_POSITION.max,
+        PHYSICAL_STRING_PICK_POSITION_MIN..=PHYSICAL_STRING_PICK_POSITION_MAX,
         "physical string pick_position must be finite and between 0.05 and 0.5",
     );
     validate_range(

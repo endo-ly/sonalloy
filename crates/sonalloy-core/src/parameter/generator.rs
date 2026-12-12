@@ -245,15 +245,6 @@ pub(crate) const PHYSICAL_STRING_STIFFNESS: GeneratorParameterSpec = GeneratorPa
     smoothing_seconds: 0.010,
 };
 
-pub(crate) const PHYSICAL_STRING_PICK_POSITION: GeneratorParameterSpec = GeneratorParameterSpec {
-    suffix: "physical_string_pick_position",
-    unit: ParameterUnit::Normalized,
-    scale: ParameterScale::Linear,
-    min: 0.05,
-    max: 0.50,
-    smoothing_seconds: 0.010,
-};
-
 pub(crate) const PHYSICAL_STRING_COUPLING: GeneratorParameterSpec = GeneratorParameterSpec {
     suffix: "physical_string_coupling",
     unit: ParameterUnit::Normalized,
@@ -396,7 +387,6 @@ pub(crate) fn is_suffix(value: &str) -> bool {
         PHYSICAL_STRING_DECAY_SECONDS,
         PHYSICAL_STRING_BRIGHTNESS,
         PHYSICAL_STRING_STIFFNESS,
-        PHYSICAL_STRING_PICK_POSITION,
         PHYSICAL_STRING_COUPLING,
         PHYSICAL_STRING_BODY_RESONANCE,
         MODAL_STRUCTURE,

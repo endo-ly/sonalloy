@@ -99,6 +99,22 @@ fn phase_mode_name(mode: sonalloy_core::PhaseMode) -> &'static str {
     }
 }
 
+fn stretch_preset_name(preset: sonalloy_core::SampleStretchPreset) -> &'static str {
+    match preset {
+        sonalloy_core::SampleStretchPreset::Default => "default",
+        sonalloy_core::SampleStretchPreset::Percussive => "percussive",
+        sonalloy_core::SampleStretchPreset::Pad => "pad",
+    }
+}
+
+fn frame_phase_mode_name(mode: sonalloy_core::WavetableFramePhaseMode) -> &'static str {
+    match mode {
+        sonalloy_core::WavetableFramePhaseMode::Preserve => "preserve",
+        sonalloy_core::WavetableFramePhaseMode::AlignFundamental => "align_fundamental",
+        sonalloy_core::WavetableFramePhaseMode::MinimumPhase => "minimum_phase",
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum InspectGenerator {
@@ -1649,7 +1665,7 @@ fn inspect_modulation(descriptor: &sonalloy_core::ParameterDescriptor) -> Inspec
 fn inspect_sample_zones(
     sample: &sonalloy_core::compiler::CompiledSample,
 ) -> (Vec<InspectSampleZone>, usize) {
-    let mut unique_sources: Vec<Arc<sonalloy_core::PreparedAudio>> = Vec::new();
+    let mut unique_sources: Vec<Arc<sonalloy_core::PreparedAudioSource>> = Vec::new();
     let zones = sample
         .zones
         .iter()
@@ -1687,11 +1703,7 @@ fn inspect_sample_zones(
                     .time
                     .stretch_options()
                     .map(|options| InspectStretchOptions {
-                        preset: match options.preset {
-                            sonalloy_core::SampleStretchPreset::Default => "default",
-                            sonalloy_core::SampleStretchPreset::Percussive => "percussive",
-                            sonalloy_core::SampleStretchPreset::Pad => "pad",
-                        },
+                        preset: stretch_preset_name(options.preset),
                         formant_semitones: options.formant_semitones,
                         formant_compensate_pitch: options.formant_compensate_pitch,
                         formant_base_hz: options.formant_base_hz,
@@ -2183,11 +2195,7 @@ fn inspect_wavetable_generator(
             position_parameter: parameter_descriptor_id(compiled, wavetable.parameters.position),
             phase_mode: phase_mode_name(wavetable.phase_mode),
             phase: wavetable.phase,
-            frame_phase_mode: match wavetable.frame_phase_mode {
-                sonalloy_core::WavetableFramePhaseMode::Preserve => "preserve",
-                sonalloy_core::WavetableFramePhaseMode::AlignFundamental => "align_fundamental",
-                sonalloy_core::WavetableFramePhaseMode::MinimumPhase => "minimum_phase",
-            },
+            frame_phase_mode: frame_phase_mode_name(wavetable.frame_phase_mode),
             unison_voices: wavetable.unison.detune_distribution.len(),
             unison_detune_parameter: wavetable
                 .parameters

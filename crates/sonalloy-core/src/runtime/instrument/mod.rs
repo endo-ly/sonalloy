@@ -459,12 +459,7 @@ impl RuntimeGeneration {
         Ok(())
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss,
-        clippy::too_many_lines
-    )]
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn active_quantum_frames(
         &self,
         tempo_bpm: f64,
@@ -523,6 +518,7 @@ impl RuntimeGeneration {
         if has_high_rate_lfo {
             return SUB_QUANTUM_FRAMES;
         }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let fast_segment_frames = (sample_rate * FAST_MOD_ENV_THRESHOLD_SECONDS)
             .round()
             .max(1.0) as usize;
@@ -575,8 +571,12 @@ impl RuntimeGeneration {
                 if rate <= 0.0 {
                     return false;
                 }
+                #[allow(clippy::cast_precision_loss)]
                 let step_frames = sample_rate / rate;
-                step_frames <= QUANTUM_FRAMES as f64
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    step_frames <= QUANTUM_FRAMES as f64
+                }
             });
         if fast_step {
             return SUB_QUANTUM_FRAMES;
@@ -666,7 +666,7 @@ impl RuntimeGeneration {
         result
     }
 
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     pub(crate) fn transport_boundary_remaining(
         &self,
         context: ProcessContext,
@@ -716,11 +716,8 @@ impl RuntimeGeneration {
         Some(boundary.max(1).min(remaining))
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::too_many_lines
-    )]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn advance_shared(
         &mut self,
         frames: usize,
@@ -802,6 +799,7 @@ impl RuntimeGeneration {
                 let start = *phase;
                 let next = (start + increment).fract();
                 *phase = next;
+                #[allow(clippy::cast_possible_truncation)]
                 (
                     lfo_value(waveform, start as f32),
                     lfo_value(waveform, next as f32),
@@ -1290,6 +1288,7 @@ impl RuntimeGeneration {
 }
 
 impl RuntimeGeneration {
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn process_inner(
         &mut self,
         block: &mut ProcessBlock<'_>,
@@ -1812,12 +1811,16 @@ pub(crate) mod tests {
             .expect("process succeeds");
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn write_pcm_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
         let directory = tempfile::tempdir().expect("fixture directory creates");
         let path = directory.path().join("fixture.wav");
         let samples = (0..128)
-            .map(|index| (30_000.0 * (std::f32::consts::TAU * index as f32 / 64.0).sin()) as i16)
+            .map(|index| {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+                {
+                    (30_000.0 * (std::f32::consts::TAU * index as f32 / 64.0).sin()) as i16
+                }
+            })
             .collect::<Vec<_>>();
         let payload_length = u32::try_from(samples.len() * 2).expect("fixture fits RIFF");
         let mut bytes = Vec::with_capacity(44 + samples.len() * 2);

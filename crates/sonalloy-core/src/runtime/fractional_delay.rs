@@ -34,9 +34,9 @@ impl FractionalDelayReader {
 }
 
 /// Exact phase delay of the first-order Thiran allpass at `omega_rad`.
-#[allow(clippy::cast_precision_loss)]
 pub(crate) fn thiran1_phase_delay(delay_frames: f32, omega_rad: f64) -> Result<f64, ProcessError> {
     let terms = thiran1_terms(delay_frames)?;
+    #[allow(clippy::cast_precision_loss)]
     let integer_delay = terms.integer_delay as f64;
     Ok(integer_delay + allpass_phase_delay(&[terms.a1, 1.0], &[1.0, terms.a1], omega_rad))
 }
@@ -47,16 +47,13 @@ struct ThiranTerms {
     a2: f32,
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss
-)]
 fn thiran1_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
     if !delay_frames.is_finite() || delay_frames < 1.5 {
         return Err(invalid_state());
     }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let integer_delay = (delay_frames - 0.5).floor() as usize;
+    #[allow(clippy::cast_precision_loss)]
     let fraction = delay_frames - integer_delay as f32;
     Ok(ThiranTerms {
         integer_delay,
@@ -65,16 +62,13 @@ fn thiran1_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
     })
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss
-)]
 fn thiran2_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
     if !delay_frames.is_finite() || delay_frames < 2.5 {
         return Err(invalid_state());
     }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let integer_delay = (delay_frames - 1.5).floor() as usize;
+    #[allow(clippy::cast_precision_loss)]
     let fraction = delay_frames - integer_delay as f32;
     Ok(ThiranTerms {
         integer_delay,
@@ -83,12 +77,12 @@ fn thiran2_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
     })
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn allpass_phase_delay(numerator: &[f32], denominator: &[f32], omega_rad: f64) -> f64 {
     let response = |coefficients: &[f32]| {
         let mut real = 0.0;
         let mut imaginary = 0.0;
         for (index, coefficient) in coefficients.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
             let phase = omega_rad * index as f64;
             real += f64::from(*coefficient) * phase.cos();
             imaginary -= f64::from(*coefficient) * phase.sin();
@@ -115,12 +109,8 @@ impl FractionalDelayLine {
         }
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )]
     pub(crate) fn read(&self, delay_frames: f32) -> Result<f32, ProcessError> {
+        #[allow(clippy::cast_precision_loss)]
         let buffer_length = self.buffer.len() as f32;
         if !delay_frames.is_finite() || delay_frames < 0.0 || delay_frames + 2.0 >= buffer_length {
             return Err(ProcessError::ProcessorFailure {
@@ -132,7 +122,9 @@ impl FractionalDelayLine {
         // delay is fractional. Keeping the buffer position as an integer and
         // carrying only the interpolation fraction avoids rounding a wrapped
         // float up to `length`.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let delay_ceiling = delay_frames.ceil() as usize;
+        #[allow(clippy::cast_precision_loss)]
         let fraction = delay_ceiling as f32 - delay_frames;
         let index = (self.write_position + length - delay_ceiling % length) % length;
         let p0 = self.buffer[(index + length - 1) % length];
@@ -258,7 +250,6 @@ mod tests {
     use super::{DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader};
 
     #[test]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn integer_delay_reads_the_written_impulse() {
         for mode in [
             DelayInterpolationMode::Cubic,
@@ -273,6 +264,7 @@ mod tests {
                 DelayInterpolationMode::Thiran1 => 2.0,
                 DelayInterpolationMode::Thiran2 => 3.0,
             };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             for _ in 1..delay as usize {
                 line.write(0.0).expect("advance delay line");
             }
@@ -285,7 +277,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
     fn thiran_fractional_delays_keep_amplitude_flat() {
         for (mode, delay) in [
             (DelayInterpolationMode::Thiran1, 2.5_f32),
@@ -300,6 +291,7 @@ mod tests {
                 let mut input_energy = 0.0;
                 let mut output_energy = 0.0;
                 for index in 0..frames {
+                    #[allow(clippy::cast_precision_loss)]
                     let phase = std::f32::consts::TAU * frequency * index as f32 / 48_000.0;
                     let input = phase.sin();
                     line.write(input).expect("write sine");
@@ -355,11 +347,11 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
     fn fractional_reads_wrap_without_exposing_the_buffer_length() {
         let mut line = FractionalDelayLine::new(8);
         let mut reader = FractionalDelayReader::new(DelayInterpolationMode::Cubic);
         for value in 0..line.capacity() {
+            #[allow(clippy::cast_precision_loss)]
             let value = value as f32;
             line.write(value).expect("write sample");
         }

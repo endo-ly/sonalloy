@@ -1304,11 +1304,6 @@ impl VoiceRuntime {
                             value.parameters.stiffness,
                             shared,
                         )?,
-                        pick_position: self.evaluate_target(
-                            compiled,
-                            value.parameters.pick_position,
-                            shared,
-                        )?,
                         coupling: self.evaluate_target(
                             compiled,
                             value.parameters.coupling,

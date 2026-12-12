@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::asset::{AudioChannel, PreparedAudio, PreparedAudioMipmaps};
+use crate::asset::{PreparedAudioChannels, PreparedAudioSource};
 use crate::compiler::{CompiledGranular, GRANULAR_GRAIN_POOL_LIMIT};
 use crate::definition::GranularWindow;
 use crate::parameter::generator::{
@@ -59,8 +59,7 @@ impl GrainState {
 
 /// Runtime state for one prepared Granular Generator.
 pub(crate) struct GranularRuntime {
-    source: Option<Arc<PreparedAudio>>,
-    mipmaps: Option<Arc<PreparedAudioMipmaps>>,
+    source: Option<Arc<PreparedAudioSource>>,
     root_note: u8,
     start_frame: usize,
     end_frame: usize,
@@ -79,7 +78,6 @@ pub(crate) struct GranularRuntime {
 }
 
 impl GranularRuntime {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(super) fn new(compiled: &CompiledGranular, sample_rate: f64) -> Result<Self, ProcessError> {
         if !(1..=GRANULAR_GRAIN_POOL_LIMIT).contains(&compiled.grain_pool_limit)
             || (compiled.source.is_some() && compiled.start_frame >= compiled.end_frame)
@@ -88,14 +86,15 @@ impl GranularRuntime {
         {
             return Err(invalid_state());
         }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let steal_fade_frames = (GRANULAR_STEAL_FADE_SECONDS * sample_rate)
             .round()
             .clamp(16.0, 256.0) as u16;
+        #[allow(clippy::cast_possible_truncation)]
         let normalization_alpha =
             (1.0 - (-1.0 / (NORMALIZATION_SECONDS * sample_rate)).exp()) as f32;
         Ok(Self {
             source: compiled.source.clone(),
-            mipmaps: compiled.mipmaps.clone(),
             root_note: compiled.root_note,
             start_frame: compiled.start_frame,
             end_frame: compiled.end_frame,
@@ -186,11 +185,7 @@ impl GranularRuntime {
             self.scheduler_phase += step;
             while self.scheduler_phase >= 1.0 {
                 self.scheduler_phase -= 1.0;
-                let subsample_offset = if step > 0.0 {
-                    (self.scheduler_phase / step).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
+                let subsample_offset = (self.scheduler_phase / step).clamp(0.0, 1.0);
                 self.spawn_grain(
                     frame,
                     frames,
@@ -351,38 +346,40 @@ impl GranularRuntime {
         Ok(())
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn render_frame(&mut self) -> Result<(f32, f32), ProcessError> {
-        let source = self.source.clone().ok_or_else(invalid_state)?;
-        let mipmaps = self.mipmaps.clone().ok_or_else(invalid_state)?;
         let normalization = self.effective_normalization();
-        let stereo = source.channel_count() == 2;
+        let (start_frame, end_frame) = (self.start_frame, self.end_frame);
+        let Self {
+            source,
+            window,
+            grains,
+            ..
+        } = self;
+        let source = source.as_ref().ok_or_else(invalid_state)?;
+        let stereo = matches!(source.channels, PreparedAudioChannels::Stereo { .. });
         let mut left = 0.0;
         let mut right = 0.0;
-        for grain in &mut self.grains {
+        for grain in grains.iter_mut() {
             if !grain.active {
                 continue;
             }
-            let position = (grain.age_frames / grain.length_frames as f64).clamp(0.0, 1.0);
-            let window = self.window.evaluate(position) as f32;
+            #[allow(clippy::cast_precision_loss)]
+            let length_frames = grain.length_frames as f64;
+            let position = (grain.age_frames / length_frames).clamp(0.0, 1.0);
+            #[allow(clippy::cast_possible_truncation)]
+            let window = window.evaluate(position) as f32;
             let fade = if grain.is_fading() {
                 f32::from(grain.steal_fade_remaining) / f32::from(grain.steal_fade_total)
             } else {
                 1.0
             };
-            let left_source = mipmaps.sample_bandlimited(
-                &source,
-                AudioChannel::Left,
+            let (left_source, right_source) = source.read_frame(
                 grain.source_position,
                 grain.source_increment,
+                start_frame,
+                end_frame,
             );
             let (grain_left, grain_right) = if stereo {
-                let right_source = mipmaps.sample_bandlimited(
-                    &source,
-                    AudioChannel::Right,
-                    grain.source_position,
-                    grain.source_increment,
-                );
                 let (left_gain, right_gain) = stereo_combined_pan(grain.pan).apply(1.0, 1.0);
                 (left_source * left_gain, right_source * right_gain)
             } else {
@@ -403,8 +400,7 @@ impl GranularRuntime {
                     continue;
                 }
             }
-            let length = grain.length_frames as f64;
-            if grain.age_frames >= length {
+            if grain.age_frames >= length_frames {
                 *grain = GrainState::inactive();
             }
         }
@@ -444,7 +440,6 @@ impl GranularRuntime {
 impl GranularWindow {
     /// Evaluate the grain amplitude window at normalized position `position`.
     fn evaluate(self, position: f64) -> f64 {
-        let position = position.clamp(0.0, 1.0);
         match self {
             Self::Hann => 0.5 * (1.0 - (std::f64::consts::TAU * position).cos()),
             Self::Tukey => {
@@ -458,8 +453,7 @@ impl GranularWindow {
             }
             Self::Gaussian => {
                 let peak = gaussian_window(0.5);
-                ((gaussian_window(position) - gaussian_floor()) / (peak - gaussian_floor()))
-                    .clamp(0.0, 1.0)
+                (gaussian_window(position) - gaussian_floor()) / (peak - gaussian_floor())
             }
         }
     }
@@ -500,21 +494,23 @@ fn random_value(seed: u64, layer_hash: u64, note_id: u64, serial: u64, stream: u
     )
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn frame_ratio(frame: usize, frames: usize) -> f32 {
     if frames == 0 {
         0.0
     } else {
-        frame as f32 / frames as f32
+        #[allow(clippy::cast_precision_loss)]
+        let ratio = frame as f32 / frames as f32;
+        ratio
     }
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn rounded_frame_count(seconds: f64) -> usize {
     if !seconds.is_finite() || seconds <= 0.0 {
         1
     } else {
-        seconds.round() as usize
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let frames = seconds.round() as usize;
+        frames
     }
 }
 
@@ -524,7 +520,9 @@ mod tests {
 
     use super::{GRANULAR_POOL_CAPACITY, GranularRuntime, fold_unit};
     use crate::asset::SampleMetadata;
-    use crate::asset::{PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps};
+    use crate::asset::{
+        PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps, PreparedAudioSource,
+    };
     use crate::compiler::GRANULAR_GRAIN_POOL_LIMIT;
     use crate::compiler::{CompiledGranular, CompiledGranularParameters};
     use crate::definition::GranularWindow;
@@ -549,6 +547,7 @@ mod tests {
         let position = crate::parameter::ParameterHandle::new(0);
         let end_frame = source.frames;
         let mipmaps = Arc::new(PreparedAudioMipmaps::new(&source));
+        let source = Arc::new(PreparedAudioSource::new(source, mipmaps));
         CompiledGranular {
             source: Some(source),
             asset_path: "test.wav".to_owned(),
@@ -568,7 +567,6 @@ mod tests {
             seed: 1,
             layer_hash: 2,
             grain_pool_limit: GRANULAR_GRAIN_POOL_LIMIT,
-            mipmaps: Some(mipmaps),
         }
     }
 

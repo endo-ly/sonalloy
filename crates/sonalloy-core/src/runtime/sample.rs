@@ -1,15 +1,17 @@
 use std::sync::Arc;
 
-use crate::asset::{AudioChannel, PreparedAudio, PreparedAudioMipmaps};
+use crate::asset::PreparedAudioSource;
 use crate::compiler::{
     CompiledSample, CompiledSampleDirection, CompiledSampleLoop, CompiledSampleTime,
     CompiledSampleZone, CompiledStretchLatency, CompiledStretchPresetLatency, cents_to_ratio,
     stretch_backend_preset,
 };
 use crate::definition::{SampleStretchOptions, SampleStretchPreset};
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{ProcessError, ProcessSpec};
 use sonalloy_dsp_sys::DspStretch;
 
+use super::dsp::cosine_fade_gain;
+use super::generator::{invalid_state, non_finite};
 use super::smoothing::rounded_frame_count;
 
 const END_FADE_SECONDS: f64 = 0.005;
@@ -89,6 +91,13 @@ impl StretchBackend {
         self.preset = preset;
     }
 
+    fn selected_backend(
+        backends: &mut [Option<DspStretch>; 3],
+        preset: usize,
+    ) -> Result<&mut DspStretch, ProcessError> {
+        backends[preset].as_mut().ok_or_else(invalid_state)
+    }
+
     fn reset(&mut self) -> Result<(), ProcessError> {
         for backend in self.backends.iter_mut().flatten() {
             backend.reset().map_err(ProcessError::from_stretch_error)?;
@@ -97,17 +106,13 @@ impl StretchBackend {
     }
 
     fn output_seek_length(&mut self, playback_rate: f32) -> Result<usize, ProcessError> {
-        self.backends[self.preset]
-            .as_mut()
-            .ok_or_else(invalid_state)?
+        Self::selected_backend(&mut self.backends, self.preset)?
             .output_seek_length(playback_rate)
             .map_err(ProcessError::from_stretch_error)
     }
 
     fn seek(&mut self, frames: usize) -> Result<(), ProcessError> {
-        let backend = self.backends[self.preset]
-            .as_mut()
-            .ok_or_else(invalid_state)?;
+        let backend = Self::selected_backend(&mut self.backends, self.preset)?;
         let input: [&[f32]; 2] = [&self.input_left[..frames], &self.input_right[..frames]];
         backend
             .output_seek(&input)
@@ -115,14 +120,11 @@ impl StretchBackend {
     }
 
     fn set_formant(&mut self, options: SampleStretchOptions) -> Result<(), ProcessError> {
-        self.backends[self.preset]
-            .as_mut()
-            .ok_or_else(invalid_state)?
+        let backend = Self::selected_backend(&mut self.backends, self.preset)?;
+        backend
             .set_formant_semitones(options.formant_semitones, options.formant_compensate_pitch)
             .map_err(ProcessError::from_stretch_error)?;
-        self.backends[self.preset]
-            .as_mut()
-            .ok_or_else(invalid_state)?
+        backend
             .set_formant_base(options.formant_base_hz)
             .map_err(ProcessError::from_stretch_error)
     }
@@ -133,9 +135,7 @@ impl StretchBackend {
         tonality_limit_hz: f32,
     ) -> Result<(), ProcessError> {
         let multiplier = cents_to_ratio(semitones * 100.0);
-        self.backends[self.preset]
-            .as_mut()
-            .ok_or_else(invalid_state)?
+        Self::selected_backend(&mut self.backends, self.preset)?
             .set_transpose_factor(multiplier, tonality_limit_hz)
             .map_err(ProcessError::from_stretch_error)
     }
@@ -146,9 +146,7 @@ impl StretchBackend {
         output_left: &mut [f32],
         output_right: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let backend = self.backends[self.preset]
-            .as_mut()
-            .ok_or_else(invalid_state)?;
+        let backend = Self::selected_backend(&mut self.backends, self.preset)?;
         let input: [&[f32]; 2] = [
             &self.input_left[..input_frames],
             &self.input_right[..input_frames],
@@ -160,9 +158,7 @@ impl StretchBackend {
     }
 
     fn process_input_only(&mut self, input_frames: usize) -> Result<(), ProcessError> {
-        let backend = self.backends[self.preset]
-            .as_mut()
-            .ok_or_else(invalid_state)?;
+        let backend = Self::selected_backend(&mut self.backends, self.preset)?;
         let input: [&[f32]; 2] = [
             &self.input_left[..input_frames],
             &self.input_right[..input_frames],
@@ -174,9 +170,7 @@ impl StretchBackend {
     }
 
     fn flush(&mut self, playback_rate: f32) -> Result<(), ProcessError> {
-        let backend = self.backends[self.preset]
-            .as_mut()
-            .ok_or_else(invalid_state)?;
+        let backend = Self::selected_backend(&mut self.backends, self.preset)?;
         let mut output: [&mut [f32]; 2] = [&mut self.flush_left, &mut self.flush_right];
         backend
             .flush(&mut output, playback_rate)
@@ -186,8 +180,7 @@ impl StretchBackend {
 
 /// Sample playback state owned by a voice layer.
 pub(crate) struct SampleRuntime {
-    source: Option<Arc<PreparedAudio>>,
-    mipmaps: Option<Arc<PreparedAudioMipmaps>>,
+    source: Option<Arc<PreparedAudioSource>>,
     root_note: u8,
     pitch_tracking: bool,
     gain_linear: f32,
@@ -218,7 +211,6 @@ impl SampleRuntime {
     pub(crate) fn new() -> Self {
         Self {
             source: None,
-            mipmaps: None,
             root_note: 60,
             pitch_tracking: true,
             gain_linear: 1.0,
@@ -279,11 +271,7 @@ impl SampleRuntime {
             self.finished = true;
             return Ok(());
         };
-        let Some(mipmaps) = zone.mipmaps.as_ref() else {
-            return Err(invalid_state());
-        };
         self.source = Some(Arc::clone(source));
-        self.mipmaps = Some(Arc::clone(mipmaps));
         self.root_note = zone.root_note;
         self.pitch_tracking = zone.pitch_tracking;
         self.gain_linear = zone.gain_linear;
@@ -327,7 +315,6 @@ impl SampleRuntime {
             stretch.reset()?;
         }
         self.source = None;
-        self.mipmaps = None;
         self.root_note = 60;
         self.pitch_tracking = true;
         self.gain_linear = 1.0;
@@ -501,16 +488,16 @@ impl SampleRuntime {
         Ok(self.finished)
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn start_stretch(
         &mut self,
-        source: &PreparedAudio,
+        source: &PreparedAudioSource,
         note_number: u8,
         tuning_start: f32,
         duration_ratio: f64,
     ) -> Result<(), ProcessError> {
         let options = self.time.stretch_options().ok_or_else(invalid_state)?;
         let playback_rate = 1.0 / duration_ratio;
+        #[allow(clippy::cast_possible_truncation)]
         let playback_rate_f32 = playback_rate as f32;
         let seek_length = self.stretch_mut()?.output_seek_length(playback_rate_f32)?;
         if seek_length == 0 || seek_length > self.stretch_input_capacity()? {
@@ -550,7 +537,7 @@ impl SampleRuntime {
 
     fn fill_stretch_input(
         &mut self,
-        source: &PreparedAudio,
+        source: &PreparedAudioSource,
         input_frames: usize,
         pad_silence: bool,
     ) -> Result<(), ProcessError> {
@@ -569,17 +556,9 @@ impl SampleRuntime {
                 stretch.input_right[frame] = 0.0;
                 continue;
             }
-            let mipmaps = self.mipmaps.as_ref().ok_or_else(invalid_state)?;
-            let mipmaps = Arc::clone(mipmaps);
-            let current = read_frame(
-                source,
-                &mipmaps,
-                self.position,
-                self.start_frame,
-                self.end_frame,
-                1.0,
-            );
-            let current = self.crossfaded_frame(source, &mipmaps, current, 1.0);
+            let (start_frame, end_frame) = self.read_bounds();
+            let current = read_frame(source, self.position, start_frame, end_frame, 1.0);
+            let current = self.crossfaded_frame(source, current, 1.0);
             let stretch = self.stretch_mut()?;
             stretch.input_left[frame] = current.0;
             stretch.input_right[frame] = current.1;
@@ -636,47 +615,41 @@ impl SampleRuntime {
         self.position = next_position;
     }
 
-    pub(crate) fn next_frame_with_ratio(
-        &mut self,
-        playback_ratio: f64,
-    ) -> Result<(f32, f32), ProcessError> {
+    pub(crate) fn next_frame_with_ratio(&mut self, playback_ratio: f64) -> (f32, f32) {
         let Some(source) = self.source.as_deref() else {
             self.finished = true;
-            return Ok((0.0, 0.0));
+            return (0.0, 0.0);
         };
         if self.finished || self.start_frame >= self.end_frame {
             self.finished = true;
-            return Ok((0.0, 0.0));
+            return (0.0, 0.0);
         }
         if playback_ratio <= 0.0 {
             self.finished = true;
-            return Ok((0.0, 0.0));
+            return (0.0, 0.0);
         }
-        let mipmaps = self.mipmaps.as_ref().ok_or_else(invalid_state)?;
-
+        let (start_frame, end_frame) = self.read_bounds();
         let current = read_frame(
             source,
-            mipmaps,
             self.position,
-            self.start_frame,
-            self.end_frame,
+            start_frame,
+            end_frame,
             playback_ratio,
         );
-        let current = self.crossfaded_frame(source, mipmaps, current, playback_ratio);
+        let current = self.crossfaded_frame(source, current, playback_ratio);
         let next_position = match self.direction {
             CompiledSampleDirection::Forward => self.position + playback_ratio,
             CompiledSampleDirection::Reverse => self.position - playback_ratio,
         };
         let gain = self.end_fade_gain(next_position);
         self.advance_position(next_position);
-        Ok((current.0 * gain, current.1 * gain))
+        (current.0 * gain, current.1 * gain)
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn crossfaded_frame(
         &self,
-        source: &PreparedAudio,
-        mipmaps: &PreparedAudioMipmaps,
+        source: &PreparedAudioSource,
         current: (f32, f32),
         playback_ratio: f64,
     ) -> (f32, f32) {
@@ -723,12 +696,12 @@ impl SampleRuntime {
                 )
             }
         };
+        let (start_frame, end_frame) = self.read_bounds();
         let other = read_frame(
             source,
-            mipmaps,
             other_position,
-            self.start_frame,
-            self.end_frame,
+            start_frame,
+            end_frame,
             playback_ratio,
         );
         (
@@ -737,34 +710,26 @@ impl SampleRuntime {
         )
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn read_bounds(&self) -> (usize, usize) {
+        self.loop_region
+            .map_or((self.start_frame, self.end_frame), |loop_region| {
+                (loop_region.start_frame, loop_region.end_frame)
+            })
+    }
+
     fn end_fade_gain(&self, next_position: f64) -> f32 {
         if self.loop_region.is_some() {
             return 1.0;
         }
-        let fade_length = (self.end_fade_frames as f64)
-            .min(self.end_frame.saturating_sub(self.start_frame) as f64);
-        if fade_length == 0.0 {
-            return 1.0;
-        }
-        match self.direction {
-            CompiledSampleDirection::Forward => {
-                let fade_start = self.end_frame as f64 - fade_length;
-                if next_position <= fade_start {
-                    1.0
-                } else {
-                    ((self.end_frame as f64 - next_position) / fade_length).clamp(0.0, 1.0) as f32
-                }
-            }
-            CompiledSampleDirection::Reverse => {
-                let fade_start = self.start_frame as f64 + fade_length;
-                if next_position >= fade_start {
-                    1.0
-                } else {
-                    ((next_position - self.start_frame as f64) / fade_length).clamp(0.0, 1.0) as f32
-                }
-            }
-        }
+        let fade_frames = self
+            .end_fade_frames
+            .min(self.end_frame.saturating_sub(self.start_frame));
+        #[allow(clippy::cast_precision_loss)]
+        let remaining = match self.direction {
+            CompiledSampleDirection::Forward => self.end_frame as f64 - next_position,
+            CompiledSampleDirection::Reverse => next_position - self.start_frame as f64,
+        };
+        cosine_fade_gain(remaining, fade_frames)
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -817,18 +782,6 @@ impl SampleRuntime {
 
     pub(crate) fn gain_linear(&self) -> f32 {
         self.gain_linear
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 
@@ -889,21 +842,14 @@ fn max_output_for_input(input_frames: usize, duration_ratio: f64, input_fraction
 }
 
 fn read_frame(
-    source: &PreparedAudio,
-    mipmaps: &PreparedAudioMipmaps,
+    source: &PreparedAudioSource,
     position: f64,
     start_frame: usize,
     end_frame: usize,
     playback_ratio: f64,
 ) -> (f32, f32) {
     let position = clamp_position(position, start_frame, end_frame);
-    let left = mipmaps.sample_bandlimited(source, AudioChannel::Left, position, playback_ratio);
-    let right = if source.channel_count() == 2 {
-        mipmaps.sample_bandlimited(source, AudioChannel::Right, position, playback_ratio)
-    } else {
-        left
-    };
-    (left, right)
+    source.read_frame(position, playback_ratio, start_frame, end_frame)
 }
 
 /// Keep a fractional read inside the playable region before band-limited interpolation.
@@ -930,7 +876,8 @@ mod tests {
 
     use super::{SampleRuntime, clamp_position, playback_ratio};
     use crate::asset::{
-        PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps, SampleMetadata,
+        PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps, PreparedAudioSource,
+        SampleMetadata,
     };
     use crate::compiler::{
         CompiledSample, CompiledSampleDirection, CompiledSampleLoop, CompiledSamplePlayback,
@@ -941,9 +888,7 @@ mod tests {
     use sonalloy_dsp_sys::StretchPreset;
 
     fn next_sample(runtime: &mut SampleRuntime, playback_ratio: f64) -> f32 {
-        let (left, right) = runtime
-            .next_frame_with_ratio(playback_ratio)
-            .expect("sample read");
+        let (left, right) = runtime.next_frame_with_ratio(playback_ratio);
         f32::midpoint(left, right)
     }
 
@@ -1018,7 +963,6 @@ mod tests {
         }
     }
 
-    #[allow(clippy::cast_precision_loss)]
     fn render_stretch_blocks(
         compiled: &CompiledSample,
         block_size: usize,
@@ -1039,7 +983,9 @@ mod tests {
             let mut mono = vec![0.0; frames];
             let mut left = vec![0.0; frames];
             let mut right = vec![0.0; frames];
+            #[allow(clippy::cast_precision_loss)]
             let tuning_start = tuning_end * offset as f32 / render_frames as f32;
+            #[allow(clippy::cast_precision_loss)]
             let tuning_block_end = tuning_end * (offset + frames) as f32 / render_frames as f32;
             runtime
                 .render_stretched(
@@ -1061,10 +1007,10 @@ mod tests {
 
     fn zone(source: PreparedAudio, playback: CompiledSamplePlayback) -> CompiledSampleZone {
         let mipmaps = Arc::new(PreparedAudioMipmaps::new(&source));
+        let source = Arc::new(PreparedAudioSource::new(Arc::new(source), mipmaps));
         CompiledSampleZone {
             id: "test".to_owned(),
-            source: Some(Arc::new(source)),
-            mipmaps: Some(mipmaps),
+            source: Some(source),
             root_note: 60,
             pitch_tracking: true,
             gain_db: 0.0,
@@ -1223,7 +1169,7 @@ mod tests {
         let zone = zone(stereo_sample(&left, &right), one_shot(0, 512));
         let mut runtime = SampleRuntime::new();
         runtime.start(Some(&zone)).expect("sample start");
-        let (left, right) = runtime.next_frame_with_ratio(1.5).expect("sample read");
+        let (left, right) = runtime.next_frame_with_ratio(1.5);
         assert!(left.is_finite() && right.is_finite());
         assert!((right - left - 10.0).abs() < 1.0e-5);
     }

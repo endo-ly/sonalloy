@@ -1,7 +1,7 @@
 use crate::compiler::{CompiledPhysicalExciter, PHYSICAL_FREQUENCY_LIMIT_RATIO};
 use crate::process::{ProcessError, ProcessorFailureKind};
 
-use super::super::dsp::{DcBlocker, db_to_linear};
+use super::super::dsp::{DcBlocker, MonoIntegerDelay, db_to_linear};
 use super::super::random::{bipolar_f32, splitmix64_finalizer};
 
 const STREAM_PHYSICAL_EXCITER: u64 = 0x7068_7973_6963_0001;
@@ -10,7 +10,7 @@ pub(super) const PHYSICAL_MIN_CUTOFF_HZ: f32 = 200.0;
 pub(super) const PHYSICAL_MAX_CUTOFF_HZ: f32 = 18_000.0;
 pub(super) const MIN_PHYSICAL_FREQUENCY_HZ: f32 = 4.0;
 const EXCITER_DC_BLOCK_HZ: f64 = 20.0;
-pub(super) const MAX_PICK_DELAY_FRAMES: usize = 4096;
+const MAX_PICK_POSITION: f64 = 0.5;
 
 #[allow(clippy::cast_possible_truncation)]
 pub(super) fn physical_max_cutoff(sample_rate: f32) -> f32 {
@@ -39,13 +39,11 @@ pub(crate) struct PhysicalExciterRuntime {
     lowpass_state: f32,
     random_state: u64,
     dc_blocker: DcBlocker,
-    pick_history: Vec<f32>,
-    pick_write: usize,
+    pick_comb: MonoIntegerDelay,
     pick_delay: usize,
 }
 
 impl PhysicalExciterRuntime {
-    #[allow(clippy::cast_possible_truncation)]
     pub(super) fn new(
         definition: CompiledPhysicalExciter,
         layer_hash: u64,
@@ -54,6 +52,7 @@ impl PhysicalExciterRuntime {
         if !sample_rate.is_finite() || sample_rate <= 0.0 {
             return Err(ProcessError::InvalidSampleRate);
         }
+        #[allow(clippy::cast_possible_truncation)]
         let sample_rate_f32 = sample_rate as f32;
         Ok(Self {
             definition,
@@ -67,8 +66,7 @@ impl PhysicalExciterRuntime {
             lowpass_state: 0.0,
             random_state: 0,
             dc_blocker: DcBlocker::new(sample_rate, EXCITER_DC_BLOCK_HZ),
-            pick_history: vec![0.0; MAX_PICK_DELAY_FRAMES + 1],
-            pick_write: 0,
+            pick_comb: MonoIntegerDelay::new(max_pick_delay_frames(f64::from(sample_rate_f32))),
             pick_delay: 0,
         })
     }
@@ -76,11 +74,6 @@ impl PhysicalExciterRuntime {
     /// Start one note with velocity-dependent excitation and a pick-position comb delay.
     ///
     /// `velocity` is normalized to the inclusive zero-to-one range by the voice.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )]
     pub(super) fn start(&mut self, note_id: u64, velocity: f32, pick_delay_frames: usize) {
         let duration_seconds = match self.definition {
             CompiledPhysicalExciter::Impulse => 0.0,
@@ -91,17 +84,18 @@ impl PhysicalExciterRuntime {
                 duration_seconds, ..
             } => duration_seconds * (1.4 - 0.8 * velocity),
         };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let excitation_frames = if matches!(self.definition, CompiledPhysicalExciter::Impulse) {
             1
         } else {
             let frames = (f64::from(duration_seconds) * f64::from(self.sample_rate)).round();
-            (frames.max(1.0) as usize).max(1)
+            frames.max(1.0) as usize
         };
         let brightness = match self.definition {
             CompiledPhysicalExciter::Impulse => 1.0,
             CompiledPhysicalExciter::NoiseBurst { brightness, .. } => brightness,
             CompiledPhysicalExciter::Hammer { brightness, .. } => {
-                (brightness * (0.35 + 0.65 * velocity)).clamp(0.0, 1.0)
+                brightness * (0.35 + 0.65 * velocity)
             }
         };
         let cutoff = brightness_cutoff(brightness, self.sample_rate);
@@ -125,8 +119,7 @@ impl PhysicalExciterRuntime {
             }
         };
         self.dc_blocker.reset();
-        self.pick_history.fill(0.0);
-        self.pick_write = 0;
+        self.pick_comb.reset();
         self.pick_delay = pick_delay_frames;
     }
 
@@ -144,9 +137,11 @@ impl PhysicalExciterRuntime {
             };
             self.frame = self.frame.saturating_add(1);
             let blocked = self.dc_blocker.process(excitation);
-            let delayed = self.read_pick_delay();
-            self.write_pick_delay(blocked);
-            let combined = blocked - delayed;
+            let combined = if self.pick_delay == 0 {
+                blocked
+            } else {
+                blocked - self.pick_comb.process(blocked, self.pick_delay)
+            };
             *sample = combined * PHYSICAL_EXCITER_GAIN;
             if !sample.is_finite() {
                 return Err(ProcessError::ProcessorFailure {
@@ -190,32 +185,13 @@ impl PhysicalExciterRuntime {
         }
     }
 
-    fn read_pick_delay(&self) -> f32 {
-        if self.pick_delay == 0 {
-            return 0.0;
-        }
-        let length = self.pick_history.len();
-        let index = (self.pick_write + length - self.pick_delay) % length;
-        self.pick_history[index]
-    }
-
-    fn write_pick_delay(&mut self, value: f32) {
-        if self.pick_delay == 0 {
-            return;
-        }
-        let length = self.pick_history.len();
-        self.pick_history[self.pick_write] = value;
-        self.pick_write = (self.pick_write + 1) % length;
-    }
-
     pub(super) fn reset(&mut self) {
         self.frame = 0;
         self.envelope = 1.0;
         self.lowpass_state = 0.0;
         self.random_state = 0;
         self.dc_blocker.reset();
-        self.pick_history.fill(0.0);
-        self.pick_write = 0;
+        self.pick_comb.reset();
         self.pick_delay = 0;
     }
 }
@@ -236,21 +212,21 @@ fn hammer_pulse(position: f32, peak: f32) -> f32 {
 /// Pick-position comb delay in frames for one string length and open frequency.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(super) fn pick_delay_frames(pick_position: f32, sample_rate: f32, frequency: f32) -> usize {
-    if !pick_position.is_finite()
-        || !sample_rate.is_finite()
-        || !frequency.is_finite()
-        || sample_rate <= 0.0
-        || frequency <= 0.0
-    {
-        return 0;
-    }
-    let frames = (f64::from(pick_position) * f64::from(sample_rate) / f64::from(frequency)).round();
-    (frames.max(0.0) as usize).min(MAX_PICK_DELAY_FRAMES)
+    (f64::from(pick_position) * f64::from(sample_rate) / f64::from(frequency)).round() as usize
+}
+
+/// Largest pick delay the comb buffer must hold.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn max_pick_delay_frames(sample_rate: f64) -> usize {
+    (MAX_PICK_POSITION * sample_rate / f64::from(MIN_PHYSICAL_FREQUENCY_HZ)).ceil() as usize + 1
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PHYSICAL_EXCITER_GAIN, PhysicalExciterRuntime, hammer_pulse};
+    use super::{
+        PHYSICAL_EXCITER_GAIN, PhysicalExciterRuntime, hammer_pulse, max_pick_delay_frames,
+        pick_delay_frames,
+    };
     use crate::compiler::CompiledPhysicalExciter;
 
     #[test]
@@ -287,6 +263,12 @@ mod tests {
     }
 
     #[test]
+    fn pick_delay_is_not_truncated_at_low_frequencies() {
+        assert_eq!(pick_delay_frames(0.5, 192_000.0, 4.0), 24_000);
+        assert!(max_pick_delay_frames(192_000.0) > 24_000);
+    }
+
+    #[test]
     fn pick_comb_emits_the_inverted_echo_after_excitation() {
         let mut exciter =
             PhysicalExciterRuntime::new(CompiledPhysicalExciter::Impulse, 7, 48_000.0)
@@ -298,6 +280,20 @@ mod tests {
         assert!((output[1] + PHYSICAL_EXCITER_GAIN).abs() < 1.0e-3);
         let tail: f32 = output[2..].iter().map(|sample| sample.abs()).sum();
         assert!(tail < 1.0e-4);
+    }
+
+    #[test]
+    fn noise_burst_ends_after_its_duration() {
+        let definition = CompiledPhysicalExciter::NoiseBurst {
+            duration_seconds: 0.01,
+            brightness: 0.5,
+            seed: 11,
+        };
+        let mut exciter = PhysicalExciterRuntime::new(definition, 7, 48_000.0).expect("exciter");
+        exciter.start(3, 1.0, 0);
+        let mut output = vec![0.0; 8_192];
+        exciter.render(8_192, &mut output).expect("render");
+        assert!(output[6_000..].iter().all(|sample| sample.abs() < 1.0e-5));
     }
 
     #[test]

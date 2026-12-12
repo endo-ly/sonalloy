@@ -538,20 +538,25 @@ fn spectral_asset_cache_shares_prepared_audio_between_layers() {
 }
 
 #[test]
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 fn spectral_preserves_stereo_source_channels() {
     let directory = fixture_directory();
     let path = directory.path().join("stereo.wav");
     let left: Vec<i16> = (0..4_096)
         .map(|index| {
+            #[allow(clippy::cast_precision_loss)]
             let phase = std::f32::consts::TAU * 440.0 * index as f32 / 48_000.0;
-            (phase.sin() * 20_000.0) as i16
+            #[allow(clippy::cast_possible_truncation)]
+            let sample = (phase.sin() * 20_000.0) as i16;
+            sample
         })
         .collect();
     let right: Vec<i16> = (0..4_096)
         .map(|index| {
+            #[allow(clippy::cast_precision_loss)]
             let phase = std::f32::consts::TAU * 440.0 * index as f32 / 48_000.0;
-            (phase.cos() * 20_000.0) as i16
+            #[allow(clippy::cast_possible_truncation)]
+            let sample = (phase.cos() * 20_000.0) as i16;
+            sample
         })
         .collect();
     write_stereo_pcm16_wav(&path, &left, &right);
@@ -597,6 +602,7 @@ fn spectral_preserves_stereo_source_channels() {
             .iter()
             .enumerate()
         {
+            #[allow(clippy::cast_precision_loss)]
             let phase = std::f64::consts::TAU * 440.0 * index as f64 / 48_000.0;
             real += f64::from(*sample) * phase.cos();
             imaginary -= f64::from(*sample) * phase.sin();
@@ -622,9 +628,8 @@ fn spectral_position_and_freeze_hold_the_selected_source_frame() {
             #[allow(clippy::cast_precision_loss)]
             let time = index as f32 / 48_000.0;
             #[allow(clippy::cast_possible_truncation)]
-            {
-                (f32::sin(std::f32::consts::TAU * frequency * time) * 24_000.0) as i16
-            }
+            let sample = (f32::sin(std::f32::consts::TAU * frequency * time) * 24_000.0) as i16;
+            sample
         })
         .collect::<Vec<_>>();
     write_pcm16_wav(&path, &samples);

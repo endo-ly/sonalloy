@@ -15,6 +15,7 @@ const MAX_FRAME_LENGTH: usize = 4096;
 const MIN_STORED_FRAME_LENGTH: usize = 2048;
 const MAX_FRAME_COUNT: usize = 256;
 const MAX_PREPARED_BYTES: usize = 256 * 1024 * 1024;
+const FUNDAMENTAL_SILENCE_FLOOR: f32 = 1.0e-7;
 const MINIMUM_PHASE_FLOOR: f32 = 1.0e-7;
 
 /// Harmonic limits of the stored wavetable bands, spaced by half an octave.
@@ -239,7 +240,7 @@ fn align_fundamental(spectrum: &mut [Complex<f32>]) {
     let length = spectrum.len();
     let nyquist = length / 2;
     let fundamental = spectrum[1];
-    if fundamental.norm() <= MINIMUM_PHASE_FLOOR {
+    if fundamental.norm() <= FUNDAMENTAL_SILENCE_FLOOR {
         return;
     }
     let rotation = -(fundamental.im.atan2(fundamental.re) + std::f32::consts::FRAC_PI_2);

@@ -5,7 +5,7 @@ use crate::definition::PhaseMode;
 use crate::parameter::generator::{UNISON_DETUNE, UNISON_SPREAD, WAVETABLE_POSITION};
 use crate::process::{NoteId, ProcessError, ProcessSpec};
 
-use super::super::dsp::smoothstep;
+use super::super::dsp::{OCTAVE_CROSSFADE_WIDTH, octave_crossfade};
 use super::super::interpolation::cubic_interpolate;
 use super::super::mix::mix_component;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
@@ -13,8 +13,6 @@ use super::{
     base_frequencies, deterministic_phase, ensure_finite, initial_phase, invalid_state, non_finite,
     validate_generator_span,
 };
-
-const BAND_CROSSFADE_OCTAVES: f32 = 1.5 / 12.0;
 
 struct WavetableComponentRuntime {
     phase: f32,
@@ -274,7 +272,6 @@ fn read_sample(
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn select_band(
     prepared: &PreparedWavetable,
     frequency: f32,
@@ -286,6 +283,7 @@ fn select_band(
     let budget = f64::from(max_frequency) / f64::from(frequency).max(1.0);
     let mut safe_index = 0;
     for (index, band) in prepared.bands.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
         let limit = band.max_harmonic as f64;
         if limit <= budget {
             safe_index = index;
@@ -302,15 +300,12 @@ fn select_band(
     if safe_limit == 0 {
         return Err(invalid_state());
     }
+    #[allow(clippy::cast_precision_loss)]
     let margin = (budget / safe_limit as f64).max(1.0).log2();
-    if margin >= f64::from(BAND_CROSSFADE_OCTAVES) {
+    if margin >= OCTAVE_CROSSFADE_WIDTH {
         return Ok((safe_index, safe_index, 0.0));
     }
-    let progress = (margin / f64::from(BAND_CROSSFADE_OCTAVES)).clamp(0.0, 1.0);
-    #[allow(clippy::cast_possible_truncation)]
-    {
-        Ok((safe_index - 1, safe_index, smoothstep(progress as f32)))
-    }
+    Ok((safe_index - 1, safe_index, octave_crossfade(margin)))
 }
 
 fn select_frame(

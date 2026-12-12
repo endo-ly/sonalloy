@@ -245,7 +245,8 @@ impl GeneratorRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn render(
         &mut self,
         frames: usize,
@@ -440,7 +441,7 @@ impl GeneratorRuntime {
         }
     }
 
-    #[allow(clippy::cast_precision_loss, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn render_sample(
         sample: &mut SampleRuntime,
         frames: usize,
@@ -497,12 +498,13 @@ impl GeneratorRuntime {
                     .zip(&mut left[..frames])
                     .zip(&mut right[..frames])
                 {
-                    let (sample_left, sample_right) = sample.next_frame_with_ratio(start_ratio)?;
+                    let (sample_left, sample_right) = sample.next_frame_with_ratio(start_ratio);
                     *mono = f32::midpoint(sample_left, sample_right);
                     *left = sample_left;
                     *right = sample_right;
                 }
             } else {
+                #[allow(clippy::cast_precision_loss)]
                 let ratio_step = (end_ratio / start_ratio).powf(1.0 / frames as f64);
                 let mut ratio = start_ratio;
                 for ((mono, left), right) in mono[..frames]
@@ -510,7 +512,7 @@ impl GeneratorRuntime {
                     .zip(&mut left[..frames])
                     .zip(&mut right[..frames])
                 {
-                    let (sample_left, sample_right) = sample.next_frame_with_ratio(ratio)?;
+                    let (sample_left, sample_right) = sample.next_frame_with_ratio(ratio);
                     *mono = f32::midpoint(sample_left, sample_right);
                     *left = sample_left;
                     *right = sample_right;

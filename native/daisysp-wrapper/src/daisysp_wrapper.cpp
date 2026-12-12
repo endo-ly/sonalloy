@@ -38,16 +38,32 @@ struct sonalloy_dsp_variable_oscillator {
 };
 
 constexpr int32_t kModalMaxModes = 24;
+constexpr uint32_t kModalControlFrames = 16;
+constexpr double kPi = 3.14159265358979323846;
 
 struct ModalSvfState {
     double ic1eq = 0.0;
     double ic2eq = 0.0;
 };
 
+struct ModalMode {
+    double frequency = 0.0;
+    double damping = 1.0;
+    double g = 0.0;
+    double a1 = 0.0;
+    double a2 = 0.0;
+    double a3 = 0.0;
+    double gain_left = 0.0;
+    double gain_right = 0.0;
+};
+
 struct sonalloy_dsp_modal_resonator {
     double sample_rate = 0.0;
     int32_t mode_count = 0;
     ModalSvfState states[kModalMaxModes][2];
+    ModalMode modes[kModalMaxModes];
+    uint32_t control_phase = 0;
+    bool modes_valid = false;
     bool prepared = false;
 #ifdef SONALLOY_DSP_TEST_HOOKS
     bool throw_on_process = false;
@@ -110,17 +126,6 @@ constexpr double kModalMaxQ = 2000.0;
 constexpr double kModalFrequencyCeiling = 0.45;
 constexpr double kModalPositionFloor = 0.08;
 
-struct ModalMode {
-    double frequency = 0.0;
-    double damping = 1.0;
-    double g = 0.0;
-    double a1 = 0.0;
-    double a2 = 0.0;
-    double a3 = 0.0;
-    double gain_left = 0.0;
-    double gain_right = 0.0;
-};
-
 double lerp(float start, float end, double progress) {
     return static_cast<double>(start) +
            (static_cast<double>(end) - static_cast<double>(start)) * progress;
@@ -133,6 +138,8 @@ void clear_modal_states(sonalloy_dsp_modal_resonator* handle) {
             channel.ic2eq = 0.0;
         }
     }
+    handle->control_phase = 0;
+    handle->modes_valid = false;
 }
 
 void clear_modal_outputs(float* output_left, float* output_right, uint32_t frames) {
@@ -150,7 +157,7 @@ void clear_modal_outputs(float* output_left, float* output_right, uint32_t frame
 
 double modal_position_weight(int32_t mode, double position) {
     const double clamped = std::min(std::max(position, 0.01), 0.99);
-    const double weight = std::sin(3.14159265358979323846 * static_cast<double>(mode + 1) * clamped);
+    const double weight = std::sin(kPi * static_cast<double>(mode + 1) * clamped);
     return std::max(std::fabs(weight), kModalPositionFloor);
 }
 
@@ -178,7 +185,7 @@ void build_modal_modes(
         ModalMode& current = modes[mode];
         current.frequency = mode_frequency;
         current.damping = 1.0 / q;
-        current.g = std::tan(3.14159265358979323846 * mode_frequency / sample_rate);
+        current.g = std::tan(kPi * mode_frequency / sample_rate);
         const double a1 = 1.0 / (1.0 + current.g * (current.g + current.damping));
         current.a1 = a1;
         current.a2 = current.g * a1;
@@ -187,7 +194,7 @@ void build_modal_modes(
         const double pan = mode == 0
             ? 0.0
             : (mode % 2 == 1 ? -1.0 : 1.0) * stereo_width * spread;
-        const double angle = 0.25 * 3.14159265358979323846 * (pan + 1.0);
+        const double angle = 0.25 * kPi * (pan + 1.0);
         const double weight = modal_position_weight(mode, position);
         // The unity-peak band-pass responds to a single-sample excitation with `k` gain,
         // so normalize the mode impulse response back to unity amplitude.
@@ -197,24 +204,16 @@ void build_modal_modes(
     }
 }
 
-void render_modal_block(
+void render_modal_chunk(
     sonalloy_dsp_modal_resonator* handle,
     const float* input,
     float* output_left,
     float* output_right,
     uint32_t input_offset,
     uint32_t frames,
-    uint32_t output_offset,
-    double frequency_hz,
-    double structure,
-    double brightness,
-    double decay,
-    double position,
-    double stereo_width
+    uint32_t output_offset
 ) {
-    ModalMode modes[kModalMaxModes];
-    build_modal_modes(modes, handle->mode_count, handle->sample_rate, frequency_hz, structure,
-                      brightness, decay, position, stereo_width);
+    const ModalMode* modes = handle->modes;
     const double normalization = 1.0 / std::sqrt(static_cast<double>(handle->mode_count));
     const double ceiling = handle->sample_rate * kModalFrequencyCeiling;
     for (uint32_t frame = 0; frame < frames; ++frame) {
@@ -1209,40 +1208,53 @@ extern "C" int32_t sonalloy_dsp_modal_resonator_process_ramp(
             start_decay == end_decay && start_position == end_position &&
             start_stereo_width == end_stereo_width;
         if (constant) {
-            render_modal_block(handle, input, output_left, output_right, 0u, frames, 0u,
-                               static_cast<double>(end_frequency_hz),
-                               static_cast<double>(end_structure),
-                               static_cast<double>(end_brightness),
-                               static_cast<double>(end_decay),
-                               static_cast<double>(end_position),
-                               static_cast<double>(end_stereo_width));
+            build_modal_modes(handle->modes, handle->mode_count, handle->sample_rate,
+                              static_cast<double>(end_frequency_hz),
+                              static_cast<double>(end_structure),
+                              static_cast<double>(end_brightness),
+                              static_cast<double>(end_decay),
+                              static_cast<double>(end_position),
+                              static_cast<double>(end_stereo_width));
+            handle->modes_valid = true;
+            handle->control_phase = (handle->control_phase + frames) % kModalControlFrames;
+            render_modal_chunk(handle, input, output_left, output_right, 0u, frames, 0u);
             return SONALLOY_DSP_OK;
         }
-        const double frequency_ratio = frames > 1u
-            ? std::pow(static_cast<double>(end_frequency_hz) / static_cast<double>(start_frequency_hz),
-                       1.0 / static_cast<double>(frames - 1u))
-            : 1.0;
-        double frequency_hz = static_cast<double>(start_frequency_hz);
-        for (uint32_t index = 0; index < frames; ++index) {
-            const double progress =
-                static_cast<double>(index) / static_cast<double>(frames);
-            const double frame_frequency =
-                index + 1u == frames ? static_cast<double>(end_frequency_hz) : frequency_hz;
-            render_modal_block(
-                handle,
-                input,
-                output_left,
-                output_right,
-                index,
-                1u,
-                index,
+        const auto update_modes = [&](uint32_t offset) {
+            const double linear_progress = static_cast<double>(offset) /
+                                           static_cast<double>(frames);
+            const double frequency_progress = frames > 1u
+                ? static_cast<double>(offset) / static_cast<double>(frames - 1u)
+                : 0.0;
+            const double frame_frequency = static_cast<double>(start_frequency_hz) *
+                std::pow(static_cast<double>(end_frequency_hz) /
+                             static_cast<double>(start_frequency_hz),
+                         frequency_progress);
+            build_modal_modes(
+                handle->modes,
+                handle->mode_count,
+                handle->sample_rate,
                 frame_frequency,
-                lerp(start_structure, end_structure, progress),
-                lerp(start_brightness, end_brightness, progress),
-                lerp(start_decay, end_decay, progress),
-                lerp(start_position, end_position, progress),
-                lerp(start_stereo_width, end_stereo_width, progress));
-            frequency_hz *= frequency_ratio;
+                lerp(start_structure, end_structure, linear_progress),
+                lerp(start_brightness, end_brightness, linear_progress),
+                lerp(start_decay, end_decay, linear_progress),
+                lerp(start_position, end_position, linear_progress),
+                lerp(start_stereo_width, end_stereo_width, linear_progress));
+            handle->modes_valid = true;
+        };
+        if (!handle->modes_valid || handle->control_phase == 0) {
+            update_modes(0u);
+        }
+        uint32_t offset = 0;
+        while (offset < frames) {
+            if (offset > 0u && handle->control_phase == 0) {
+                update_modes(offset);
+            }
+            const uint32_t chunk = std::min(kModalControlFrames - handle->control_phase,
+                                            frames - offset);
+            render_modal_chunk(handle, input, output_left, output_right, offset, chunk, offset);
+            offset += chunk;
+            handle->control_phase = (handle->control_phase + chunk) % kModalControlFrames;
         }
         for (uint32_t index = 0; index < frames; ++index) {
             if (!std::isfinite(output_left[index]) || !std::isfinite(output_right[index])) {
