@@ -1,6 +1,6 @@
 use crate::compiler::{CompiledDelayProcessor, CompiledDelayTime};
 use crate::definition::{DelayFeedbackMode, MAX_DELAY_TAPS};
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 use crate::runtime::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
 };
@@ -92,7 +92,7 @@ impl StereoDelayRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() || !tempo_bpm.is_finite() || tempo_bpm <= 0.0 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let target_delay = self.resolve_time(self.time, tempo_bpm)?;
         let mut tap_targets = [0.0; MAX_DELAY_TAPS];
@@ -115,7 +115,7 @@ impl StereoDelayRuntime {
                 || !left[index].is_finite()
                 || !right[index].is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.resolved_delay_frames +=
                 self.smoothing * (target_delay - self.resolved_delay_frames);
@@ -186,7 +186,7 @@ impl StereoDelayRuntime {
             self.wow_phase = (self.wow_phase + WOW_HZ / self.sample_rate).fract();
             self.flutter_phase = (self.flutter_phase + FLUTTER_HZ / self.sample_rate).fract();
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -209,7 +209,7 @@ impl StereoDelayRuntime {
         if high.is_finite() {
             Ok(high)
         } else {
-            Err(non_finite())
+            Err(ProcessError::non_finite())
         }
     }
 
@@ -242,7 +242,7 @@ impl StereoDelayRuntime {
         if frames.is_finite() {
             Ok(frames)
         } else {
-            Err(invalid_state())
+            Err(ProcessError::invalid_state())
         }
     }
 }
@@ -264,18 +264,6 @@ fn saturate_feedback(input: f32, drive: f32) -> f32 {
     } else {
         let drive = 1.0 + 3.0 * drive;
         (drive * input).tanh() / drive.tanh()
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

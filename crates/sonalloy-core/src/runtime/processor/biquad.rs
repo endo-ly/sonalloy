@@ -1,4 +1,4 @@
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 /// Second-order filter coefficients in single precision.
 #[derive(Clone, Copy)]
@@ -164,7 +164,7 @@ impl BiquadCoefficients {
         if self.is_finite() {
             Ok(self)
         } else {
-            Err(invalid_state())
+            Err(ProcessError::invalid_state())
         }
     }
 
@@ -201,7 +201,7 @@ impl MatchedParameters {
             || frequency_hz >= sample_rate * 0.5
             || q <= 0.0
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         Ok(Self {
             omega: std::f64::consts::TAU * f64::from(frequency_hz) / f64::from(sample_rate),
@@ -340,7 +340,7 @@ impl BiquadState {
         input: f32,
     ) -> Result<f32, ProcessError> {
         if !input.is_finite() || !self.z1.is_finite() || !self.z2.is_finite() {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         let output = coefficients.b0 * input + self.z1;
         self.z1 = flush_denormal(coefficients.b1 * input - coefficients.a1 * output + self.z2);
@@ -348,7 +348,7 @@ impl BiquadState {
         if output.is_finite() && self.z1.is_finite() && self.z2.is_finite() {
             Ok(output)
         } else {
-            Err(non_finite())
+            Err(ProcessError::non_finite())
         }
     }
 
@@ -397,24 +397,12 @@ fn biquad_terms(
         || !q.is_finite()
         || q <= 0.0
     {
-        return Err(invalid_state());
+        return Err(ProcessError::invalid_state());
     }
     let omega = std::f32::consts::TAU * frequency_hz.clamp(10.0, sample_rate * 0.45) / sample_rate;
     let cos_omega = omega.cos();
     let alpha = omega.sin() / (2.0 * q);
     Ok((omega, cos_omega, alpha, 1.0 + alpha))
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
-    }
 }
 
 #[cfg(test)]

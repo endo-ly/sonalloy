@@ -10,8 +10,7 @@ use super::super::interpolation::cubic_interpolate;
 use super::super::mix::mix_component;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::{
-    base_frequencies, deterministic_phase, ensure_finite, initial_phase, invalid_state, non_finite,
-    validate_generator_span,
+    base_frequencies, deterministic_phase, ensure_finite, initial_phase, validate_generator_span,
 };
 
 struct WavetableComponentRuntime {
@@ -38,7 +37,7 @@ impl WavetableRuntime {
             || !compiled.effective_max_frequency.is_finite()
             || compiled.effective_max_frequency <= 0.0
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let components = compiled
             .unison
@@ -64,7 +63,7 @@ impl WavetableRuntime {
         layer_index: usize,
     ) -> Result<(), ProcessError> {
         if self.prepared.is_none() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         match self.phase_mode {
             PhaseMode::Reset => self.reset(),
@@ -103,9 +102,12 @@ impl WavetableRuntime {
             unison_spread,
         } = targets
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
-        let prepared = self.prepared.as_ref().ok_or_else(invalid_state)?;
+        let prepared = self
+            .prepared
+            .as_ref()
+            .ok_or_else(ProcessError::invalid_state)?;
         if prepared.frame_count == 0
             || prepared.bands.is_empty()
             || prepared
@@ -113,7 +115,7 @@ impl WavetableRuntime {
                 .iter()
                 .any(|band| band.frames.len() != prepared.frame_count)
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         validate_generator_span(position, WAVETABLE_POSITION)?;
         let detune = unison_detune.unwrap_or(ValueSpan::linear(0.0, 0.0));
@@ -124,7 +126,10 @@ impl WavetableRuntime {
         let max_frequency = self.effective_max_frequency;
 
         if self.components.len() == 1 {
-            let component = self.components.first_mut().ok_or_else(invalid_state)?;
+            let component = self
+                .components
+                .first_mut()
+                .ok_or_else(ProcessError::invalid_state)?;
             render_component(
                 frames,
                 base_start,
@@ -148,13 +153,16 @@ impl WavetableRuntime {
                 .unison
                 .detune_distribution
                 .get(index)
-                .ok_or_else(invalid_state)?;
+                .ok_or_else(ProcessError::invalid_state)?;
             let pan = *self
                 .unison
                 .pan_distribution
                 .get(index)
-                .ok_or_else(invalid_state)?;
-            let component = self.components.get_mut(index).ok_or_else(invalid_state)?;
+                .ok_or_else(ProcessError::invalid_state)?;
+            let component = self
+                .components
+                .get_mut(index)
+                .ok_or_else(ProcessError::invalid_state)?;
             render_component(
                 frames,
                 base_start,
@@ -177,7 +185,7 @@ impl WavetableRuntime {
                 spread,
                 self.unison.normalization,
             ) {
-                return Err(invalid_state());
+                return Err(ProcessError::invalid_state());
             }
         }
         ensure_finite(&left[..frames])?;
@@ -215,7 +223,7 @@ fn render_component(
         || !max_frequency.is_finite()
         || max_frequency <= 0.0
     {
-        return Err(invalid_state());
+        return Err(ProcessError::invalid_state());
     }
     for (index, sample) in output.iter_mut().take(frames).enumerate() {
         let base = ValueSpan::linear(base_start, base_end).value_at(index, frames);
@@ -268,7 +276,7 @@ fn read_sample(
     if output.is_finite() {
         Ok(output)
     } else {
-        Err(non_finite())
+        Err(ProcessError::non_finite())
     }
 }
 
@@ -278,7 +286,7 @@ fn select_band(
     max_frequency: f32,
 ) -> Result<(usize, usize, f32), ProcessError> {
     if prepared.bands.is_empty() {
-        return Err(invalid_state());
+        return Err(ProcessError::invalid_state());
     }
     let budget = f64::from(max_frequency) / f64::from(frequency).max(1.0);
     let mut safe_index = 0;
@@ -295,10 +303,10 @@ fn select_band(
     let safe_limit = prepared
         .bands
         .get(safe_index)
-        .ok_or_else(invalid_state)?
+        .ok_or_else(ProcessError::invalid_state)?
         .max_harmonic;
     if safe_limit == 0 {
-        return Err(invalid_state());
+        return Err(ProcessError::invalid_state());
     }
     #[allow(clippy::cast_precision_loss)]
     let margin = (budget / safe_limit as f64).max(1.0).log2();
@@ -332,26 +340,44 @@ fn interpolate_frame(
     frame_index: usize,
     phase: f32,
 ) -> Result<f32, ProcessError> {
-    let band = prepared.bands.get(band_index).ok_or_else(invalid_state)?;
-    let frame = band.frames.get(frame_index).ok_or_else(invalid_state)?;
+    let band = prepared
+        .bands
+        .get(band_index)
+        .ok_or_else(ProcessError::invalid_state)?;
+    let frame = band
+        .frames
+        .get(frame_index)
+        .ok_or_else(ProcessError::invalid_state)?;
     #[allow(clippy::cast_precision_loss)]
     let table_position = phase.rem_euclid(1.0) * prepared.frame_length as f32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let base = table_position.floor() as usize;
     let fraction = table_position.fract();
     let samples = &frame.guarded_samples;
-    let offset = base.checked_add(1).ok_or_else(invalid_state)?;
+    let offset = base
+        .checked_add(1)
+        .ok_or_else(ProcessError::invalid_state)?;
     let p0 = *samples
-        .get(offset.checked_sub(1).ok_or_else(invalid_state)?)
-        .ok_or_else(invalid_state)?;
-    let p1 = *samples.get(offset).ok_or_else(invalid_state)?;
-    let p2 = *samples.get(offset + 1).ok_or_else(invalid_state)?;
-    let p3 = *samples.get(offset + 2).ok_or_else(invalid_state)?;
+        .get(
+            offset
+                .checked_sub(1)
+                .ok_or_else(ProcessError::invalid_state)?,
+        )
+        .ok_or_else(ProcessError::invalid_state)?;
+    let p1 = *samples
+        .get(offset)
+        .ok_or_else(ProcessError::invalid_state)?;
+    let p2 = *samples
+        .get(offset + 1)
+        .ok_or_else(ProcessError::invalid_state)?;
+    let p3 = *samples
+        .get(offset + 2)
+        .ok_or_else(ProcessError::invalid_state)?;
     let output = cubic_interpolate(p0, p1, p2, p3, fraction);
     if output.is_finite() {
         Ok(output)
     } else {
-        Err(non_finite())
+        Err(ProcessError::non_finite())
     }
 }
 

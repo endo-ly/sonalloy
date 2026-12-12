@@ -2,7 +2,7 @@ use crate::compiler::{
     CompiledReverbProcessor, CompiledReverbTopology, ReverbEarlyTap, ReverbOutputTap,
     ReverbTapSource,
 };
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::super::fractional_delay::FractionalDelayLine;
 use super::ValueSpan;
@@ -260,7 +260,7 @@ impl PlateReverbRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for index in 0..left.len() {
             let decay = decay.value_at(index, left.len());
@@ -273,7 +273,7 @@ impl PlateReverbRuntime {
                 .into_iter()
                 .all(f32::is_finite)
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let front = self.front.process(dry_left, dry_right)?;
             let feedback = decay.clamp(0.0, 0.98);
@@ -317,7 +317,7 @@ impl PlateReverbRuntime {
             left[index] = dry_left + (wet_left - dry_left) * mix;
             right[index] = dry_right + (wet_right - dry_right) * mix;
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             for (phase, increment) in self.lfo_phases.iter_mut().zip(self.lfo_increments) {
                 *phase = (*phase + increment).fract();
@@ -359,7 +359,7 @@ impl HadamardFdnReverbRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for index in 0..left.len() {
             let decay = decay.value_at(index, left.len());
@@ -372,7 +372,7 @@ impl HadamardFdnReverbRuntime {
                 .into_iter()
                 .all(f32::is_finite)
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let front = self.front.process(dry_left, dry_right)?;
             let damping_coeff = damping_coefficient(damping, self.front.sample_rate);
@@ -431,7 +431,7 @@ impl HadamardFdnReverbRuntime {
             left[index] = dry_left + (wet_left - dry_left) * mix;
             right[index] = dry_right + (wet_right - dry_right) * mix;
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             for (phase, increment) in self.lfo_phases.iter_mut().zip(self.lfo_increments) {
                 *phase = (*phase + increment).fract();
@@ -500,7 +500,7 @@ fn sum_early_taps(
         let line = if tap.cross_channel { cross } else { primary };
         sum += tap.gain * line.read_tap(tap.delay_frames)?;
     }
-    finite(sum)
+    ProcessError::finite(sum)
 }
 
 struct Tank {
@@ -560,7 +560,7 @@ impl Tank {
         let output = self.output_delay.read_tap(self.output_delay_frames)?;
         self.output_delay.write(second)?;
         self.last_output = flush_denormal(output);
-        finite(self.last_output)?;
+        ProcessError::finite(self.last_output)?;
         Ok(())
     }
 
@@ -610,7 +610,7 @@ fn sum_output_taps(
         };
         sum += f32::from(tap.sign) * value;
     }
-    finite(OUTPUT_GAIN * sum)
+    ProcessError::finite(OUTPUT_GAIN * sum)
 }
 
 fn blend(
@@ -688,7 +688,7 @@ impl Allpass {
         let written = input + self.coefficient * delayed;
         let output = delayed - self.coefficient * written;
         self.delay.write(written)?;
-        finite(output)
+        ProcessError::finite(output)
     }
 
     fn tap(&self, delay: usize) -> Result<f32, ProcessError> {
@@ -697,26 +697,6 @@ impl Allpass {
 
     fn reset(&mut self) {
         self.delay.reset();
-    }
-}
-
-fn finite(value: f32) -> Result<f32, ProcessError> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(non_finite())
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

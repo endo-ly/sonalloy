@@ -1,6 +1,6 @@
 use crate::compiler::{CompiledDriveProcessor, GeneratorOutputMode};
 use crate::definition::DriveTopologyDefinition;
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{ProcessError, ProcessSpec};
 
 use super::super::dsp::{
     Adaa1State, Adaa2State, DcBlocker, HardClipShaper, MonoOversampler, OversamplingFactor,
@@ -58,7 +58,7 @@ impl DriveRuntime {
         output_mode: GeneratorOutputMode,
     ) -> Result<Self, ProcessError> {
         if spec.max_block_size == 0 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         Ok(Self {
             topology: compiled.topology,
@@ -99,7 +99,7 @@ impl DriveRuntime {
     ) -> Result<(), ProcessError> {
         let frames = buffer.len();
         if frames > self.dry_left.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.dry_left[..frames].copy_from_slice(buffer);
         let Self {
@@ -130,11 +130,11 @@ impl DriveRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         if frames > self.dry_left.len() || frames > self.dry_right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.dry_left[..frames].copy_from_slice(left);
         self.dry_right[..frames].copy_from_slice(right);
@@ -148,7 +148,9 @@ impl DriveRuntime {
             right: right_channel,
             ..
         } = self;
-        let right_channel = right_channel.as_mut().ok_or_else(invalid_state)?;
+        let right_channel = right_channel
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         process_channel(
             left_channel,
             *topology,
@@ -193,7 +195,7 @@ fn process_channel(
     let frames = buffer.len();
     for sample in buffer.iter_mut() {
         if !sample.is_finite() {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         *sample = channel.pre.process_with_coeffs(*sample, pre_coefficients);
     }
@@ -205,11 +207,11 @@ fn process_channel(
         let amount = amount.value_at(index, frames);
         let mix = mix.value_at(index, frames);
         if !amount.is_finite() || !mix.is_finite() {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         let output = dry[index] + (wet - dry[index]) * (amount * mix);
         if !output.is_finite() {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         *sample = output;
     }
@@ -240,7 +242,7 @@ fn apply_nonlinear(
     if buffer.iter().all(|sample| sample.is_finite()) {
         Ok(())
     } else {
-        Err(non_finite())
+        Err(ProcessError::non_finite())
     }
 }
 
@@ -268,18 +270,6 @@ fn shaped_sample(
         DriveTopologyDefinition::Fold => adaa2.process(&SinWavefolder, gain * input),
     };
     input + (shaped - input) * amount
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
-    }
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::interpolation::cubic_interpolate;
 
@@ -49,7 +49,7 @@ struct ThiranTerms {
 
 fn thiran1_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
     if !delay_frames.is_finite() || delay_frames < 1.5 {
-        return Err(invalid_state());
+        return Err(ProcessError::invalid_state());
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let integer_delay = (delay_frames - 0.5).floor() as usize;
@@ -64,7 +64,7 @@ fn thiran1_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
 
 fn thiran2_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
     if !delay_frames.is_finite() || delay_frames < 2.5 {
-        return Err(invalid_state());
+        return Err(ProcessError::invalid_state());
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let integer_delay = (delay_frames - 1.5).floor() as usize;
@@ -113,9 +113,7 @@ impl FractionalDelayLine {
         #[allow(clippy::cast_precision_loss)]
         let buffer_length = self.buffer.len() as f32;
         if !delay_frames.is_finite() || delay_frames < 0.0 || delay_frames + 2.0 >= buffer_length {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         let length = self.buffer.len();
         // `write_position - delay_frames` may be just below an integer when the
@@ -135,9 +133,7 @@ impl FractionalDelayLine {
         if value.is_finite() {
             Ok(value)
         } else {
-            Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::NonFinite,
-            })
+            Err(ProcessError::non_finite())
         }
     }
 
@@ -145,10 +141,10 @@ impl FractionalDelayLine {
     pub(crate) fn read_tap(&self, delay_frames: usize) -> Result<f32, ProcessError> {
         let length = self.buffer.len();
         if delay_frames == 0 || delay_frames >= length {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let index = (self.write_position + length - delay_frames) % length;
-        finite(self.buffer[index])
+        ProcessError::finite(self.buffer[index])
     }
 
     pub(crate) fn read_with(
@@ -172,13 +168,13 @@ impl FractionalDelayLine {
         let limit = length.saturating_sub(2);
         let terms = thiran1_terms(delay_frames)?;
         if terms.integer_delay < 1 || terms.integer_delay >= limit {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let x0 = self.sample_at(terms.integer_delay);
         let x1 = self.sample_at(terms.integer_delay + 1);
         let output = flush_denormal(terms.a1 * x0 + x1 - terms.a1 * reader.y1);
         reader.y1 = output;
-        finite(output)
+        ProcessError::finite(output)
     }
 
     fn read_thiran2(
@@ -190,7 +186,7 @@ impl FractionalDelayLine {
         let limit = length.saturating_sub(3);
         let terms = thiran2_terms(delay_frames)?;
         if terms.integer_delay < 1 || terms.integer_delay >= limit {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let x0 = self.sample_at(terms.integer_delay);
         let x1 = self.sample_at(terms.integer_delay + 1);
@@ -200,7 +196,7 @@ impl FractionalDelayLine {
         );
         reader.y2 = reader.y1;
         reader.y1 = output;
-        finite(output)
+        ProcessError::finite(output)
     }
 
     fn sample_at(&self, lag: usize) -> f32 {
@@ -210,9 +206,7 @@ impl FractionalDelayLine {
 
     pub(crate) fn write(&mut self, value: f32) -> Result<(), ProcessError> {
         if !value.is_finite() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::NonFinite,
-            });
+            return Err(ProcessError::non_finite());
         }
         self.buffer[self.write_position] = value;
         self.write_position = (self.write_position + 1) % self.buffer.len();
@@ -226,22 +220,6 @@ impl FractionalDelayLine {
 
     pub(crate) fn capacity(&self) -> usize {
         self.buffer.len()
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn finite(value: f32) -> Result<f32, ProcessError> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(ProcessError::ProcessorFailure {
-            kind: ProcessorFailureKind::NonFinite,
-        })
     }
 }
 

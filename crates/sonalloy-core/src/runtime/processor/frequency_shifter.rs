@@ -1,5 +1,5 @@
 use crate::definition::FrequencyShifterStereoMode;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 use crate::runtime::dsp::DcBlocker;
 
 use super::ValueSpan;
@@ -111,7 +111,7 @@ impl FrequencyShifterRuntime {
         sample_rate: f32,
     ) -> Result<Self, ProcessError> {
         if !sample_rate.is_finite() || sample_rate <= 0.0 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         Ok(Self {
             sample_rate,
@@ -133,18 +133,18 @@ impl FrequencyShifterRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for index in 0..left.len() {
             let shift = shift_hz.value_at(index, left.len());
             let mix = mix.value_at(index, left.len());
             if !shift.is_finite() || !mix.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let input_left = left[index];
             let input_right = right[index];
             if !input_left.is_finite() || !input_right.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let (in_phase_left, quadrature_left) = self.left.process(f64::from(input_left));
             let (in_phase_right, quadrature_right) = self.right.process(f64::from(input_right));
@@ -163,7 +163,7 @@ impl FrequencyShifterRuntime {
             left[index] = input_left * (1.0 - mix) + blocked_left * mix;
             right[index] = input_right * (1.0 - mix) + blocked_right * mix;
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.phase =
                 (self.phase + f64::from(shift) / f64::from(self.sample_rate)).rem_euclid(1.0);
@@ -177,18 +177,6 @@ impl FrequencyShifterRuntime {
         self.phase = 0.0;
         self.left_dc_blocker.reset();
         self.right_dc_blocker.reset();
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

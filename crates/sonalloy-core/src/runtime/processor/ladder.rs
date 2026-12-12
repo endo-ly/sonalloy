@@ -1,5 +1,5 @@
 use crate::compiler::CompiledLadderFilterProcessor;
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{ProcessError, ProcessSpec};
 
 use super::super::dsp::{MonoOversampler, OversamplingFactor};
 use super::ValueSpan;
@@ -80,7 +80,7 @@ impl LadderFilterRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let Self {
             os_sample_rate,
@@ -155,7 +155,7 @@ fn process_channel(
     if buffer.iter().all(|sample| sample.is_finite()) {
         Ok(())
     } else {
-        Err(non_finite())
+        Err(ProcessError::non_finite())
     }
 }
 
@@ -251,18 +251,6 @@ fn process_sample(
     #[allow(clippy::cast_possible_truncation)]
     {
         solution[3] as f32
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

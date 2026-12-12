@@ -1,6 +1,6 @@
 use crate::compiler::{CompiledEqProcessor, GeneratorOutputMode};
 use crate::definition::EqSlopeDefinition;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
 use super::ValueSpan;
@@ -121,7 +121,7 @@ impl EqRuntime {
         output_mode: GeneratorOutputMode,
     ) -> Result<Self, ProcessError> {
         if !sample_rate.is_finite() || sample_rate <= 0.0 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let high_pass = compiled.high_pass_hz.map(|cutoff_hz| {
             FilterSection::new(
@@ -192,7 +192,7 @@ impl EqRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         let constant =
@@ -228,7 +228,9 @@ impl EqRuntime {
         right_channel: bool,
     ) -> Result<f32, ProcessError> {
         let channel = if right_channel {
-            self.right.as_mut().ok_or_else(invalid_state)?
+            self.right
+                .as_mut()
+                .ok_or_else(ProcessError::invalid_state)?
         } else {
             &mut self.left
         };
@@ -245,7 +247,7 @@ impl EqRuntime {
         if value.is_finite() {
             Ok(value)
         } else {
-            Err(non_finite())
+            Err(ProcessError::non_finite())
         }
     }
 
@@ -304,18 +306,6 @@ impl EqRuntime {
                 high_gain_db,
             )?,
         })
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

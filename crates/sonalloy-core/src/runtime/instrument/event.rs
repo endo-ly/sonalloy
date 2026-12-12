@@ -4,7 +4,7 @@ use super::super::smoothing::rounded_frame_count;
 use super::super::voice::{NoteRequest, PreparedLayerSelection, VoiceRuntime, VoiceState};
 use super::{
     CONTROL_SMOOTHING_TAU_SECONDS, HeldNote, MAX_MONOPHONIC_HELD_NOTES, RuntimeGeneration,
-    STEAL_FADE_OUT_SECONDS, invalid_state,
+    STEAL_FADE_OUT_SECONDS,
 };
 use crate::compiler::{
     CompiledChokeGroups, CompiledGenerator, CompiledPerformanceMode, CompiledSampleZone,
@@ -110,7 +110,7 @@ impl RuntimeGeneration {
             ..
         }) = event
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if revision != self.compiled.parameter_catalog_revision() {
             return Ok(());
@@ -123,7 +123,7 @@ impl RuntimeGeneration {
         let state = self
             .parameter_states
             .get_mut(parameter.index())
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         match event {
             ProcessEventKind::ParameterChange { normalized, .. } => {
                 let sample_rate = self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate;
@@ -138,7 +138,7 @@ impl RuntimeGeneration {
                 duration_frames,
                 ..
             } => state.start_ramp_from_current(to_normalized, duration_frames),
-            _ => return Err(invalid_state()),
+            _ => return Err(ProcessError::invalid_state()),
         }
         Ok(())
     }
@@ -174,7 +174,7 @@ impl RuntimeGeneration {
             return self
                 .voices
                 .get_mut(voice_index)
-                .ok_or_else(invalid_state)?
+                .ok_or_else(ProcessError::invalid_state)?
                 .activate_note_immediately(&self.compiled, request, &self.note_layer_selection);
         }
         let drain_index = select_drain_slot(&self.drain_voices)?;
@@ -186,12 +186,12 @@ impl RuntimeGeneration {
         ) {
             std::mem::swap(voice, drain);
         } else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.drain_voices[drain_index].start_drain_fade(fade_frames);
         self.voices
             .get_mut(voice_index)
-            .ok_or_else(invalid_state)?
+            .ok_or_else(ProcessError::invalid_state)?
             .activate_note_immediately(&self.compiled, request, &self.note_layer_selection)
     }
 
@@ -242,7 +242,7 @@ impl RuntimeGeneration {
             portamento_frames,
         } = self.compiled.performance.mode
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if connected
             && legato
@@ -253,7 +253,7 @@ impl RuntimeGeneration {
         {
             self.voices
                 .get_mut(0)
-                .ok_or_else(invalid_state)?
+                .ok_or_else(ProcessError::invalid_state)?
                 .transition_legato(&self.compiled, request, portamento_frames)?;
             return Ok(());
         }
@@ -264,7 +264,10 @@ impl RuntimeGeneration {
             self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate * STEAL_FADE_OUT_SECONDS,
         );
         self.choke_selected_layers(fade_frames);
-        let voice = self.voices.get_mut(0).ok_or_else(invalid_state)?;
+        let voice = self
+            .voices
+            .get_mut(0)
+            .ok_or_else(ProcessError::invalid_state)?;
         if connected {
             voice.retrigger_monophonic(
                 &self.compiled,
@@ -299,7 +302,7 @@ impl RuntimeGeneration {
             portamento_frames,
         } = self.compiled.performance.mode
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if let Some(note) = self.held_notes.last().copied() {
             let request = NoteRequest::new(
@@ -316,12 +319,12 @@ impl RuntimeGeneration {
             {
                 self.voices
                     .get_mut(0)
-                    .ok_or_else(invalid_state)?
+                    .ok_or_else(ProcessError::invalid_state)?
                     .transition_legato(&self.compiled, request, portamento_frames)?;
             } else if self.prepare_note_request(request)? {
                 self.voices
                     .get_mut(0)
-                    .ok_or_else(invalid_state)?
+                    .ok_or_else(ProcessError::invalid_state)?
                     .retrigger_monophonic(
                         &self.compiled,
                         request,
@@ -332,7 +335,7 @@ impl RuntimeGeneration {
         } else {
             self.voices
                 .get_mut(0)
-                .ok_or_else(invalid_state)?
+                .ok_or_else(ProcessError::invalid_state)?
                 .release_note(&self.compiled, note_id, self.sustain_down)?;
         }
         Ok(())
@@ -395,7 +398,7 @@ impl RuntimeGeneration {
 
     fn prepare_note_request(&mut self, note: NoteRequest) -> Result<bool, ProcessError> {
         if self.note_layer_selection.len() != self.compiled.layers.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.note_layer_selection
             .fill(PreparedLayerSelection::Inactive);
@@ -423,7 +426,7 @@ impl RuntimeGeneration {
                     *self
                         .note_layer_selection
                         .get_mut(layer_index)
-                        .ok_or_else(invalid_state)? = match layer.trigger.event {
+                        .ok_or_else(ProcessError::invalid_state)? = match layer.trigger.event {
                         LayerTriggerEvent::NoteOn => {
                             PreparedLayerSelection::Active { sample_zone: None }
                         }
@@ -443,7 +446,7 @@ impl RuntimeGeneration {
                         *self
                             .note_layer_selection
                             .get_mut(layer_index)
-                            .ok_or_else(invalid_state)? = match layer.trigger.event {
+                            .ok_or_else(ProcessError::invalid_state)? = match layer.trigger.event {
                             LayerTriggerEvent::NoteOn => PreparedLayerSelection::Active {
                                 sample_zone: Some(zone_index),
                             },
@@ -477,13 +480,16 @@ impl RuntimeGeneration {
         let Some(group_index) = first_zone.group else {
             return Ok(Some(first_index));
         };
-        let group = sample.groups.get(group_index).ok_or_else(invalid_state)?;
+        let group = sample
+            .groups
+            .get(group_index)
+            .ok_or_else(ProcessError::invalid_state)?;
         let counter = self
             .round_robin_counters
             .get(layer_index)
             .and_then(|counters| counters.get(group_index))
             .copied()
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let matching_count = group
             .enabled_member_zone_indices
             .iter()
@@ -497,8 +503,9 @@ impl RuntimeGeneration {
         if matching_count == 0 {
             return Ok(None);
         }
-        let divisor = u64::try_from(matching_count).map_err(|_| invalid_state())?;
-        let selected_offset = usize::try_from(counter % divisor).map_err(|_| invalid_state())?;
+        let divisor = u64::try_from(matching_count).map_err(|_| ProcessError::invalid_state())?;
+        let selected_offset =
+            usize::try_from(counter % divisor).map_err(|_| ProcessError::invalid_state())?;
         let selected = group
             .enabled_member_zone_indices
             .iter()
@@ -510,13 +517,13 @@ impl RuntimeGeneration {
                     .is_some_and(|zone| zone_matches(zone, note_number, velocity))
             })
             .nth(selected_offset)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let next_counter = counter.wrapping_add(1);
         *self
             .round_robin_counters
             .get_mut(layer_index)
             .and_then(|counters| counters.get_mut(group_index))
-            .ok_or_else(invalid_state)? = next_counter;
+            .ok_or_else(ProcessError::invalid_state)? = next_counter;
         Ok(Some(selected))
     }
 
@@ -574,7 +581,7 @@ fn select_drain_slot(drains: &[VoiceRuntime]) -> Result<usize, ProcessError> {
         .enumerate()
         .min_by_key(|(_, voice)| voice.fade_out_remaining())
         .map(|(index, _)| index)
-        .ok_or_else(invalid_state)
+        .ok_or_else(ProcessError::invalid_state)
 }
 
 fn zone_matches(zone: &CompiledSampleZone, note_number: u8, velocity: u8) -> bool {

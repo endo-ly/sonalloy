@@ -1,5 +1,5 @@
 use crate::compiler::CompiledChorusProcessor;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::super::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
@@ -68,7 +68,7 @@ impl ChorusRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for index in 0..left.len() {
             let rate = rate_hz.value_at(index, left.len());
@@ -80,7 +80,7 @@ impl ChorusRuntime {
                 .into_iter()
                 .all(f32::is_finite)
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let input_left = left[index];
             let input_right = right[index];
@@ -125,7 +125,7 @@ impl ChorusRuntime {
             left[index] = input_left * (1.0 - mix) + filtered_left * mix;
             right[index] = input_right * (1.0 - mix) + filtered_right * mix;
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.phase = (self.phase + rate / self.sample_rate).fract();
         }
@@ -146,18 +146,6 @@ impl ChorusRuntime {
         self.high_pass_right.reset();
         self.low_pass_left.reset();
         self.low_pass_right.reset();
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

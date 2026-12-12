@@ -9,7 +9,7 @@ use crate::parameter::generator::{
     WAVEFOLD, WAVESHAPE,
 };
 use crate::process::NoteId;
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{ProcessError, ProcessSpec};
 
 use super::super::dsp::{
     Adaa1State, Adaa2State, DcBlocker, MonoOversampler, OversamplingFactor, SinWavefolder,
@@ -19,8 +19,7 @@ use super::super::mix::mix_component;
 use super::super::modulation::LayerGeneratorTargetSpan;
 use super::super::modulation::ValueSpan;
 use super::{
-    base_frequencies, deterministic_phase, ensure_finite, initial_phase, invalid_state, non_finite,
-    validate_generator_span,
+    base_frequencies, deterministic_phase, ensure_finite, initial_phase, validate_generator_span,
 };
 
 enum OscillatorComponentRuntime {
@@ -81,7 +80,7 @@ impl OscillatorRuntime {
     ) -> Result<Self, ProcessError> {
         let voices = compiled.unison.detune_distribution.len();
         if voices == 0 || compiled.unison.phase_distribution.len() != voices {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let mut components = Vec::with_capacity(voices);
         for index in 0..voices {
@@ -195,31 +194,31 @@ impl OscillatorRuntime {
             unison_spread,
         } = targets
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         let sync_ratio = match self.backend {
             CompiledOscillatorBackend::Basic | CompiledOscillatorBackend::PhaseDomain => None,
             CompiledOscillatorBackend::VariableShapeSync { .. } => {
-                Some(sync_ratio.ok_or_else(invalid_state)?)
+                Some(sync_ratio.ok_or_else(ProcessError::invalid_state)?)
             }
         };
         let phase_distortion = if self.parameters.phase_distortion.is_some() {
-            Some(phase_distortion.ok_or_else(invalid_state)?)
+            Some(phase_distortion.ok_or_else(ProcessError::invalid_state)?)
         } else {
             None
         };
         let oscillator_feedback = if self.parameters.oscillator_feedback.is_some() {
-            Some(oscillator_feedback.ok_or_else(invalid_state)?)
+            Some(oscillator_feedback.ok_or_else(ProcessError::invalid_state)?)
         } else {
             None
         };
         let wavefold = if self.wavefolder.is_some() {
-            Some(wavefold.ok_or_else(invalid_state)?)
+            Some(wavefold.ok_or_else(ProcessError::invalid_state)?)
         } else {
             None
         };
         let waveshape = if self.waveshaper.is_some() {
-            Some(waveshape.ok_or_else(invalid_state)?)
+            Some(waveshape.ok_or_else(ProcessError::invalid_state)?)
         } else {
             None
         };
@@ -244,7 +243,7 @@ impl OscillatorRuntime {
         }
         let (base_start, base_end) = base_frequencies(note_number, tuning_start, tuning_end)?;
         let pulse_width = if matches!(self.waveform, OscillatorWaveform::Pulse { .. }) {
-            pulse_width.ok_or_else(invalid_state)?
+            pulse_width.ok_or_else(ProcessError::invalid_state)?
         } else {
             ValueSpan::linear(0.5, 0.5)
         };
@@ -256,7 +255,7 @@ impl OscillatorRuntime {
                 .detune_distribution
                 .first()
                 .copied()
-                .ok_or_else(invalid_state)?;
+                .ok_or_else(ProcessError::invalid_state)?;
             let (start_master, end_master) = component_frequency(
                 base_start,
                 base_end,
@@ -347,7 +346,7 @@ impl OscillatorRuntime {
                 spread,
                 self.unison.normalization,
             ) {
-                return Err(invalid_state());
+                return Err(ProcessError::invalid_state());
             }
         }
         if matches!(self.nonlinear_scope, NonlinearScopeDefinition::PostMix) {
@@ -417,9 +416,12 @@ impl OscillatorRuntime {
         sample_rate: f64,
         output: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let component = self.components.get_mut(index).ok_or_else(invalid_state)?;
+        let component = self
+            .components
+            .get_mut(index)
+            .ok_or_else(ProcessError::invalid_state)?;
         let OscillatorComponentRuntime::PhaseDomain(component) = component else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if !sample_rate.is_finite() || sample_rate <= 0.0 {
             return Err(ProcessError::InvalidFrequency);
@@ -437,13 +439,13 @@ impl OscillatorRuntime {
                 return Err(ProcessError::InvalidFrequency);
             }
             if !component.previous_output.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let feedback_phase = oscillator_feedback.map_or(0.0, |amount| {
                 (component.previous_output * amount.value_at(index, frames) * 2.5).tanh() * 0.25
             });
             if !feedback_phase.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let read_phase = (component.phase + feedback_phase).rem_euclid(1.0);
             let phase = phase_distortion.map_or(read_phase, |amount| {
@@ -451,7 +453,7 @@ impl OscillatorRuntime {
             });
             let value = (phase * std::f32::consts::TAU).sin();
             if !value.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             *sample = value;
             component.previous_output = value;
@@ -472,7 +474,10 @@ impl OscillatorRuntime {
         pulse_width: ValueSpan,
         output: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let component = self.components.get_mut(index).ok_or_else(invalid_state)?;
+        let component = self
+            .components
+            .get_mut(index)
+            .ok_or_else(ProcessError::invalid_state)?;
         let result = match component {
             OscillatorComponentRuntime::Basic(oscillator) => {
                 if let OscillatorWaveform::Pulse { .. } = self.waveform {
@@ -501,8 +506,8 @@ impl OscillatorRuntime {
             }
             OscillatorComponentRuntime::HardSync(oscillator) => {
                 let (start_slave, end_slave) = (
-                    start_slave.ok_or_else(invalid_state)?,
-                    end_slave.ok_or_else(invalid_state)?,
+                    start_slave.ok_or_else(ProcessError::invalid_state)?,
+                    end_slave.ok_or_else(ProcessError::invalid_state)?,
                 );
                 if same_value(start_master, end_master)
                     && same_value(start_slave, end_slave)
@@ -526,7 +531,7 @@ impl OscillatorRuntime {
                     )
                 }
             }
-            OscillatorComponentRuntime::PhaseDomain(_) => return Err(invalid_state()),
+            OscillatorComponentRuntime::PhaseDomain(_) => return Err(ProcessError::invalid_state()),
         };
         result.map_err(ProcessError::from_dsp_error)?;
         ensure_finite(&output[..frames])
@@ -537,7 +542,10 @@ impl OscillatorRuntime {
         amount: ValueSpan,
         output: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let waveshaper = self.waveshaper.as_mut().ok_or_else(invalid_state)?;
+        let waveshaper = self
+            .waveshaper
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         waveshaper.stage_mut(0)?.process(amount, output)
     }
 
@@ -547,18 +555,21 @@ impl OscillatorRuntime {
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let waveshaper = self.waveshaper.as_mut().ok_or_else(invalid_state)?;
+        let waveshaper = self
+            .waveshaper
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         let WaveshaperRuntime::PostMix {
             left: left_stage,
             right: right_stage,
         } = waveshaper
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         left_stage.process(amount, left)?;
         right_stage
             .as_mut()
-            .ok_or_else(invalid_state)?
+            .ok_or_else(ProcessError::invalid_state)?
             .process(amount, right)
     }
 
@@ -568,7 +579,10 @@ impl OscillatorRuntime {
         amount: ValueSpan,
         output: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let waveshaper = self.waveshaper.as_mut().ok_or_else(invalid_state)?;
+        let waveshaper = self
+            .waveshaper
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         waveshaper.stage_mut(index)?.process(amount, output)
     }
 
@@ -577,7 +591,10 @@ impl OscillatorRuntime {
         amount: ValueSpan,
         output: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let wavefolder = self.wavefolder.as_mut().ok_or_else(invalid_state)?;
+        let wavefolder = self
+            .wavefolder
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         wavefolder.stage_mut(0)?.process(amount, output);
         Ok(())
     }
@@ -588,18 +605,21 @@ impl OscillatorRuntime {
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let wavefolder = self.wavefolder.as_mut().ok_or_else(invalid_state)?;
+        let wavefolder = self
+            .wavefolder
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         let WavefolderRuntime::PostMix {
             left: left_stage,
             right: right_stage,
         } = wavefolder
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         left_stage.process(amount, left);
         right_stage
             .as_mut()
-            .ok_or_else(invalid_state)?
+            .ok_or_else(ProcessError::invalid_state)?
             .process(amount, right);
         Ok(())
     }
@@ -610,17 +630,23 @@ impl OscillatorRuntime {
         amount: ValueSpan,
         output: &mut [f32],
     ) -> Result<(), ProcessError> {
-        let wavefolder = self.wavefolder.as_mut().ok_or_else(invalid_state)?;
+        let wavefolder = self
+            .wavefolder
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         wavefolder.stage_mut(index)?.process(amount, output);
         Ok(())
     }
 
     fn apply_dc_blocker_mono(&mut self, output: &mut [f32]) -> Result<(), ProcessError> {
-        let blockers = self.dc_blocker.as_mut().ok_or_else(invalid_state)?;
+        let blockers = self
+            .dc_blocker
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         for sample in output {
             *sample = blockers[0].process(*sample);
             if !sample.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -632,14 +658,17 @@ impl OscillatorRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
-        let blockers = self.dc_blocker.as_mut().ok_or_else(invalid_state)?;
+        let blockers = self
+            .dc_blocker
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         for (left, right) in left.iter_mut().zip(right.iter_mut()) {
             *left = blockers[0].process(*left);
             *right = blockers[1].process(*right);
             if !left.is_finite() || !right.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -711,9 +740,7 @@ fn component_frequency(
 
 fn cents_ratio(cents: f32) -> Result<f32, ProcessError> {
     if !cents.is_finite() {
-        return Err(ProcessError::ProcessorFailure {
-            kind: ProcessorFailureKind::NonFinite,
-        });
+        return Err(ProcessError::non_finite());
     }
     let ratio = 2.0_f32.powf(cents / 1200.0);
     if ratio.is_finite() && ratio > 0.0 {
@@ -763,8 +790,10 @@ impl WavefolderRuntime {
     fn stage_mut(&mut self, index: usize) -> Result<&mut WavefolderStage, ProcessError> {
         match self {
             Self::PostMix { left, .. } if index == 0 => Ok(left),
-            Self::PerVoice(stages) => stages.get_mut(index).ok_or_else(invalid_state),
-            Self::PostMix { .. } => Err(invalid_state()),
+            Self::PerVoice(stages) => stages
+                .get_mut(index)
+                .ok_or_else(ProcessError::invalid_state),
+            Self::PostMix { .. } => Err(ProcessError::invalid_state()),
         }
     }
 
@@ -832,8 +861,10 @@ impl WaveshaperRuntime {
     fn stage_mut(&mut self, index: usize) -> Result<&mut WaveshaperStage, ProcessError> {
         match self {
             Self::PostMix { left, .. } if index == 0 => Ok(left),
-            Self::PerVoice(stages) => stages.get_mut(index).ok_or_else(invalid_state),
-            Self::PostMix { .. } => Err(invalid_state()),
+            Self::PerVoice(stages) => stages
+                .get_mut(index)
+                .ok_or_else(ProcessError::invalid_state),
+            Self::PostMix { .. } => Err(ProcessError::invalid_state()),
         }
     }
 
@@ -867,18 +898,18 @@ impl WaveshaperStage {
         let tanh = TanhShaper;
         for (index, sample) in buffer.iter_mut().enumerate() {
             if !sample.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let amount = amount.value_at(index, frames);
             let shape = 1.0 + amount * 3.0;
             let wet = self.adaa.process(&tanh, shape * *sample) / shape.tanh();
             let shaped = *sample + (wet - *sample) * amount;
             if !shaped.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             *sample = self.dc_blocker.process(shaped);
             if !sample.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())

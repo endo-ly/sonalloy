@@ -12,7 +12,7 @@ use crate::process::{NoteId, ProcessError, ProcessSpec};
 
 use super::super::dsp::one_pole;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
-use super::{deterministic_phase, ensure_finite, invalid_state, validate_generator_span};
+use super::{deterministic_phase, ensure_finite, validate_generator_span};
 
 const TAU: f32 = std::f32::consts::TAU;
 const PI: f32 = std::f32::consts::PI;
@@ -79,7 +79,7 @@ impl SpectralRuntime {
             || hop_size != compiled.hop_size
             || compiled.synthesis_plan.bin_count() != fft_size / 2 + 1
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let channels = if let Some(source) = &compiled.source {
             if !source.check_layout()
@@ -87,7 +87,7 @@ impl SpectralRuntime {
                 || source.fft_size != fft_size
                 || source.hop_size != hop_size
             {
-                return Err(invalid_state());
+                return Err(ProcessError::invalid_state());
             }
             if let Some(source_b) = &compiled.source_b {
                 if !source_b.check_layout()
@@ -97,7 +97,7 @@ impl SpectralRuntime {
                     || source_b.hop_size != hop_size
                     || source_b.channels != source.channels
                 {
-                    return Err(invalid_state());
+                    return Err(ProcessError::invalid_state());
                 }
             }
             source.channels
@@ -164,7 +164,7 @@ impl SpectralRuntime {
         layer_index: usize,
     ) -> Result<(), ProcessError> {
         if self.source.is_none() || (self.asset_b_required && self.source_b.is_none()) {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.reset_note_state();
         match self.phase_mode {
@@ -215,7 +215,7 @@ impl SpectralRuntime {
             morph,
         } = targets
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         validate_generator_span(position, SPECTRAL_POSITION)?;
         validate_generator_span(freeze, SPECTRAL_FREEZE)?;
@@ -225,15 +225,18 @@ impl SpectralRuntime {
             validate_generator_span(morph, SPECTRAL_MORPH)?;
         }
         if mono.len() < frames || left.len() < frames || right.len() < frames {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         mono[..frames].fill(0.0);
         left[..frames].fill(0.0);
         right[..frames].fill(0.0);
-        let source = self.source.clone().ok_or_else(invalid_state)?;
+        let source = self
+            .source
+            .clone()
+            .ok_or_else(ProcessError::invalid_state)?;
         let source_b = self.source_b.clone();
         if self.asset_b_required && source_b.is_none() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         if frames == 0 {
             return Ok(self.is_finished());
@@ -591,7 +594,7 @@ impl SpectralRuntime {
                 &mut self.inverse_output,
                 &mut self.inverse_scratch,
             )
-            .map_err(|_| invalid_state())?;
+            .map_err(|_| ProcessError::invalid_state())?;
             for (offset, sample) in self.inverse_output.iter().copied().enumerate() {
                 let index = (read_position + offset) % capacity;
                 let output = if channel == 0 {
@@ -683,7 +686,7 @@ impl SpectralRuntime {
         let weight_b = f64::from(morph) * f64::from(magnitude_b) * f64::from(magnitude_b);
         let total_weight = weight_a + weight_b;
         if !total_weight.is_finite() {
-            return Err(super::non_finite());
+            return Err(ProcessError::non_finite());
         }
         let frequency = if total_weight > f64::EPSILON {
             #[allow(clippy::cast_possible_truncation)]
@@ -714,20 +717,20 @@ impl SpectralRuntime {
         };
         let lower_index = source
             .index(channel, position.lower, bin)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let upper_index = source
             .index(channel, position.upper, bin)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let lower = source
             .phases
             .get(lower_index)
             .copied()
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let upper = source
             .phases
             .get(upper_index)
             .copied()
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         Ok(wrap_phase(lower + wrap_phase(upper - lower) * position.mix))
     }
 
@@ -743,12 +746,18 @@ impl SpectralRuntime {
         };
         let lower_index = source
             .index(channel, position.lower, bin)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let upper_index = source
             .index(channel, position.upper, bin)
-            .ok_or_else(invalid_state)?;
-        let lower = values.get(lower_index).copied().ok_or_else(invalid_state)?;
-        let upper = values.get(upper_index).copied().ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
+        let lower = values
+            .get(lower_index)
+            .copied()
+            .ok_or_else(ProcessError::invalid_state)?;
+        let upper = values
+            .get(upper_index)
+            .copied()
+            .ok_or_else(ProcessError::invalid_state)?;
         Ok(lower + (upper - lower) * position.mix)
     }
 
@@ -767,7 +776,7 @@ impl SpectralRuntime {
         if alpha.is_finite() {
             Ok(alpha)
         } else {
-            Err(super::non_finite())
+            Err(ProcessError::non_finite())
         }
     }
 

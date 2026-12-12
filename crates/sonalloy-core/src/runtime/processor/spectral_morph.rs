@@ -7,7 +7,7 @@ use crate::compiler::spectral::{build_analysis_window, build_synthesis_window};
 use crate::compiler::{
     CompiledSpectralMorphProcessor, SPECTRAL_MORPH_FFT_SIZE, SPECTRAL_MORPH_HOP_SIZE,
 };
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{ProcessError, ProcessSpec};
 use crate::runtime::dsp::db_to_linear;
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
@@ -149,11 +149,11 @@ impl SpectralMorphRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for index in 0..left.len() {
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let (external_left, external_right) = self.external_input.next(external, index);
             self.carrier_history[self.write_position] = left[index];
@@ -188,7 +188,7 @@ impl SpectralMorphRuntime {
             self.write_position = (self.write_position + 1) % SPECTRAL_MORPH_FFT_SIZE;
             self.frames_seen = self.frames_seen.saturating_add(1);
             if !gain.is_finite() || !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -302,7 +302,7 @@ impl SpectralMorphRuntime {
         }
         forward
             .process_with_scratch(input, spectrum, scratch)
-            .map_err(|_| invalid_state())
+            .map_err(|_| ProcessError::invalid_state())
     }
 
     fn inverse_frame(
@@ -316,7 +316,7 @@ impl SpectralMorphRuntime {
     ) -> Result<(), ProcessError> {
         inverse
             .process_with_scratch(spectrum, output, scratch)
-            .map_err(|_| invalid_state())?;
+            .map_err(|_| ProcessError::invalid_state())?;
         for index in 0..SPECTRAL_MORPH_FFT_SIZE {
             let output_index = (output_start + index) % ola.len();
             #[allow(clippy::cast_precision_loss)]
@@ -445,18 +445,6 @@ fn spectrum_energy(spectrum: &[Complex<f32>]) -> f32 {
 fn clear_real_fft_imaginary_bin(value: &mut Complex<f32>, index: usize, bin_count: usize) {
     if index == 0 || index + 1 == bin_count {
         value.im = 0.0;
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

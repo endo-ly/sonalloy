@@ -1,5 +1,5 @@
 use crate::compiler::CompiledPhaserProcessor;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::ValueSpan;
 use super::biquad::flush_denormal;
@@ -55,7 +55,7 @@ impl PhaserRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for index in 0..left.len() {
             let rate = rate_hz.value_at(index, left.len());
@@ -67,7 +67,7 @@ impl PhaserRuntime {
                 .into_iter()
                 .all(f32::is_finite)
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let left_lfo = (std::f32::consts::TAU * self.phase).sin();
             let right_lfo = (std::f32::consts::TAU * (self.phase + 0.5 * width)).sin();
@@ -80,7 +80,7 @@ impl PhaserRuntime {
             left[index] = input_left * (1.0 - mix) + wet_left * mix;
             right[index] = input_right * (1.0 - mix) + wet_right * mix;
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.phase = (self.phase + rate / self.sample_rate).fract();
         }
@@ -90,7 +90,7 @@ impl PhaserRuntime {
     fn base_frequency(&self, lfo: f32, depth: f32) -> Result<f32, ProcessError> {
         let frequency = self.center_hz * 2.0_f32.powf((self.sweep_octaves * 0.5) * depth * lfo);
         if !frequency.is_finite() {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         Ok(frequency.clamp(20.0, self.sample_rate * 0.45))
     }
@@ -122,7 +122,7 @@ impl PhaserRuntime {
         if value.is_finite() {
             Ok(value)
         } else {
-            Err(non_finite())
+            Err(ProcessError::non_finite())
         }
     }
 
@@ -138,18 +138,6 @@ impl PhaserRuntime {
 fn stage_spread(position: f32) -> f32 {
     // Evaluated at construction time; `position` is bounded by the stage count.
     2.0_f32.powf(0.15 * position)
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
-    }
 }
 
 #[cfg(test)]

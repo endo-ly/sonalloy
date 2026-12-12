@@ -6,9 +6,7 @@ use crate::process::{NoteId, ProcessError, ProcessSpec};
 use super::super::adsr::AdsrRuntime;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::partial_bank::{PartialBankRuntime, alias_fade};
-use super::{
-    base_frequencies, deterministic_phase, ensure_finite, invalid_state, validate_generator_span,
-};
+use super::{base_frequencies, deterministic_phase, ensure_finite, validate_generator_span};
 
 const INHARMONICITY_MAX: f32 = 0.0005;
 
@@ -31,7 +29,7 @@ impl AdditiveRuntime {
     ) -> Result<Self, ProcessError> {
         let partial_count = compiled.partials.len();
         if !(1..=MAX_PARTIALS).contains(&partial_count) {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let mut initial_phases = [0.0_f32; MAX_PARTIALS];
         let mut ratios = [1.0_f32; MAX_PARTIALS];
@@ -109,10 +107,10 @@ impl AdditiveRuntime {
             inharmonicity,
         } = targets
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if mono.len() < frames || !sample_rate.is_finite() || sample_rate <= 0.0 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         validate_generator_span(morph, ADDITIVE_MORPH)?;
         validate_generator_span(spectrum_tilt, ADDITIVE_SPECTRUM_TILT)?;
@@ -175,14 +173,14 @@ impl AdditiveRuntime {
             let alias_gain = alias_fade(frequency, sample_rate);
             let gain = amplitude * tilt_gain * alias_gain;
             if !gain.is_finite() {
-                return Err(super::non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.target_gains[index] = gain;
             self.target_ratios[index] = effective_ratio;
             energy += gain * gain;
         }
         if !energy.is_finite() {
-            return Err(super::non_finite());
+            return Err(ProcessError::non_finite());
         }
         let normalization = 1.0 / energy.sqrt().max(1.0);
         for gain in &mut self.target_gains[..self.partial_count] {

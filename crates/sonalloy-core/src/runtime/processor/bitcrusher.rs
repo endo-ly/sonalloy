@@ -1,5 +1,5 @@
 use crate::compiler::CompiledBitcrusherProcessor;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
 use super::super::random::{splitmix64_finalizer, unit_f32};
@@ -105,7 +105,7 @@ impl BitcrusherRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         for (index, (left_sample, right_sample)) in
@@ -153,7 +153,7 @@ impl BitcrusherRuntime {
 
     fn advance_phase(&mut self, ratio: f32, input: f32) -> Result<Option<f32>, ProcessError> {
         if !ratio.is_finite() || !input.is_finite() || ratio <= 0.0 {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         self.phase += ratio;
         if self.phase >= 1.0 {
@@ -173,7 +173,7 @@ fn quantize(
     rng_state: &mut u64,
 ) -> Result<f32, ProcessError> {
     if !input.is_finite() || !bit_depth.is_finite() {
-        return Err(non_finite());
+        return Err(ProcessError::non_finite());
     }
     let half_levels = 2.0_f32.powf(bit_depth - 1.0).max(1.0);
     let step = 1.0 / half_levels;
@@ -194,7 +194,7 @@ fn quantize(
     if output.is_finite() {
         Ok(output)
     } else {
-        Err(non_finite())
+        Err(ProcessError::non_finite())
     }
 }
 
@@ -205,25 +205,13 @@ fn dither_sample(rng_state: &mut u64) -> f32 {
 
 fn mix_sample(dry: f32, wet: f32, mix: f32) -> Result<f32, ProcessError> {
     if !mix.is_finite() {
-        return Err(non_finite());
+        return Err(ProcessError::non_finite());
     }
     let output = dry + (wet - dry) * mix;
     if output.is_finite() {
         Ok(output)
     } else {
-        Err(non_finite())
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
+        Err(ProcessError::non_finite())
     }
 }
 

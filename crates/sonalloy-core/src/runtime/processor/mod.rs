@@ -24,7 +24,7 @@ mod transient_shaper;
 mod vocoder;
 
 use crate::compiler::{CompiledProcessor, CompiledProcessorKind, GeneratorOutputMode};
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{ProcessError, ProcessSpec};
 use crate::runtime::external_audio::ExternalAudioBlock;
 
 use super::modulation::ValueSpan;
@@ -253,9 +253,7 @@ impl LayerProcessorChain {
                 | CompiledProcessorKind::EnvelopeTransfer(_)
                 | CompiledProcessorKind::SpectralMorph(_)
                 | CompiledProcessorKind::TransientShaper(_) => {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 }
             }
         }
@@ -270,9 +268,7 @@ impl LayerProcessorChain {
         buffer: &mut [f32],
     ) -> Result<(), ProcessError> {
         if self.processors.len() != targets.len() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         for (processor, target) in self.processors.iter_mut().zip(targets) {
             match (processor, *target) {
@@ -336,9 +332,7 @@ impl LayerProcessorChain {
                     },
                 ) => runtime.process_mono(bit_depth, sample_rate_ratio, mix, buffer)?,
                 _ => {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 }
             }
         }
@@ -352,9 +346,7 @@ impl LayerProcessorChain {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if self.processors.len() != targets.len() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         for (processor, target) in self.processors.iter_mut().zip(targets) {
             match (processor, *target) {
@@ -433,9 +425,7 @@ impl LayerProcessorChain {
                     },
                 ) => runtime.process_stereo(bit_depth, sample_rate_ratio, mix, left, right)?,
                 _ => {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 }
             }
         }
@@ -893,9 +883,7 @@ impl StereoProcessorChain {
                     runtime.push(StereoProcessorRuntime::Limiter(LimiterRuntime::new(value)));
                 }
                 CompiledProcessorKind::Bitcrusher(_) => {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 }
             }
         }
@@ -914,9 +902,7 @@ impl StereoProcessorChain {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if self.processors.len() != targets.len() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         for (processor, target) in self.processors.iter_mut().zip(targets) {
             match (processor, *target) {
@@ -1107,9 +1093,7 @@ impl StereoProcessorChain {
                     },
                 ) => runtime.process(ceiling_db, input_gain_db, left, right)?,
                 _ => {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 }
             }
         }

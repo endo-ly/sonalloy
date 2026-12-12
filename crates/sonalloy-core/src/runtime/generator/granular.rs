@@ -12,7 +12,7 @@ use super::super::dsp::one_pole;
 use super::super::mix::{constant_power_pan, stereo_combined_pan};
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::super::random::{bipolar_f32, splitmix64_finalizer};
-use super::{ensure_finite, invalid_state, playback_ratio, validate_generator_span};
+use super::{ensure_finite, playback_ratio, validate_generator_span};
 
 const POSITION_STREAM: u64 = 0x706f_7369_7469_6f6e;
 const PAN_STREAM: u64 = 0x7061_6e00_0000_0001;
@@ -84,7 +84,7 @@ impl GranularRuntime {
             || !sample_rate.is_finite()
             || sample_rate <= 0.0
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let steal_fade_frames = (GRANULAR_STEAL_FADE_SECONDS * sample_rate)
@@ -115,7 +115,7 @@ impl GranularRuntime {
 
     pub(super) fn start(&mut self, note_id: u64) -> Result<(), ProcessError> {
         if self.source.is_none() || self.end_frame - self.start_frame < 2 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.note_id = note_id;
         self.grain_serial = 0;
@@ -148,7 +148,7 @@ impl GranularRuntime {
             pan_spread,
         } = targets
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if frames == 0 {
             return Ok(());
@@ -159,7 +159,7 @@ impl GranularRuntime {
             || !sample_rate.is_finite()
             || sample_rate <= 0.0
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         validate_generator_span(position, GRANULAR_POSITION)?;
         validate_generator_span(grain_size, GRAIN_SIZE)?;
@@ -168,10 +168,10 @@ impl GranularRuntime {
         validate_generator_span(randomness, GRAIN_RANDOMNESS)?;
         validate_generator_span(pan_spread, GRAIN_PAN_SPREAD)?;
         if self.source.is_none() || self.end_frame - self.start_frame < 2 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         if !tuning_start.is_finite() || !tuning_end.is_finite() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         left[..frames].fill(0.0);
         right[..frames].fill(0.0);
@@ -253,7 +253,7 @@ impl GranularRuntime {
         self.grain_serial = self.grain_serial.wrapping_add(1);
         let source_length = self.end_frame.saturating_sub(self.start_frame);
         if source_length < 2 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let position = position.value_at(frame, frames);
         let grain_size = grain_size.value_at(frame, frames);
@@ -302,8 +302,11 @@ impl GranularRuntime {
             .grains
             .iter()
             .position(|grain| !grain.active)
-            .ok_or_else(invalid_state)?;
-        let grain = self.grains.get_mut(slot).ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
+        let grain = self
+            .grains
+            .get_mut(slot)
+            .ok_or_else(ProcessError::invalid_state)?;
         grain.active = true;
         grain.source_position = source_position + source_increment * subsample_offset;
         grain.source_increment = source_increment;
@@ -329,7 +332,7 @@ impl GranularRuntime {
                 .iter_mut()
                 .filter(|grain| grain.active && !grain.is_fading())
                 .max_by(|left, right| left.age_frames.total_cmp(&right.age_frames))
-                .ok_or_else(invalid_state)?;
+                .ok_or_else(ProcessError::invalid_state)?;
             victim.steal_fade_total = self.steal_fade_frames;
             victim.steal_fade_remaining = self.steal_fade_frames;
         }
@@ -341,7 +344,7 @@ impl GranularRuntime {
             .iter_mut()
             .filter(|grain| grain.active && grain.is_fading())
             .min_by_key(|grain| grain.steal_fade_remaining)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         *victim = GrainState::inactive();
         Ok(())
     }
@@ -355,7 +358,7 @@ impl GranularRuntime {
             grains,
             ..
         } = self;
-        let source = source.as_ref().ok_or_else(invalid_state)?;
+        let source = source.as_ref().ok_or_else(ProcessError::invalid_state)?;
         let stereo = matches!(
             source.audio().channels,
             PreparedAudioChannels::Stereo { .. }
@@ -409,7 +412,7 @@ impl GranularRuntime {
         if left.is_finite() && right.is_finite() {
             Ok((left, right))
         } else {
-            Err(invalid_state())
+            Err(ProcessError::invalid_state())
         }
     }
 

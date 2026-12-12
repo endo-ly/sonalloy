@@ -2,7 +2,7 @@ use crate::compiler::{
     CompiledCompressorDetectionMode, CompiledCompressorProcessor, CompiledDynamicsDetector,
     CompiledTptHpf,
 };
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 use crate::runtime::dsp::{
     ProgramDependentRelease, RmsDetector, SvfFilter, attack_release, db_to_linear, level_to_db,
 };
@@ -62,7 +62,7 @@ impl CompressorRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         for index in 0..frames {
@@ -79,7 +79,7 @@ impl CompressorRuntime {
                 || !makeup.is_finite()
                 || !mix.is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let (detector_left, detector_right) =
                 if let Some(external_input) = self.external_input.as_mut() {
@@ -122,7 +122,7 @@ impl CompressorRuntime {
                 || !left[index].is_finite()
                 || !right[index].is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -179,18 +179,6 @@ fn gain_reduction(level_db: f32, threshold_db: f32, ratio: f32, knee_db: f32) ->
         0.0
     } else {
         slope * (over + knee_db * 0.5).powi(2) / (2.0 * knee_db)
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

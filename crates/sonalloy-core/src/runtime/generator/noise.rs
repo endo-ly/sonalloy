@@ -1,7 +1,7 @@
 use crate::compiler::CompiledNoise;
 use crate::definition::NoiseColor;
 use crate::parameter::generator::NOISE_CORRELATION;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::super::modulation::ValueSpan;
 use super::super::random::{bipolar_f32, splitmix64_finalizer};
@@ -91,9 +91,7 @@ impl NoiseRuntime {
         {
             Ok(())
         } else {
-            Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::NonFinite,
-            })
+            Err(ProcessError::non_finite())
         }
     }
 

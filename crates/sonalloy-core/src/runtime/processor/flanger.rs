@@ -1,5 +1,5 @@
 use crate::compiler::CompiledFlangerProcessor;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::super::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
@@ -65,7 +65,7 @@ impl FlangerRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let dry_delay_frames = self.dry_delay_frames;
         #[allow(clippy::cast_precision_loss)]
@@ -103,7 +103,7 @@ impl FlangerRuntime {
             left[index] = dry_left * (1.0 - mix) + delayed_left * mix;
             right[index] = dry_right * (1.0 - mix) + delayed_right * mix;
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.phase = (self.phase + rate / self.sample_rate).fract();
         }
@@ -129,7 +129,7 @@ impl FlangerRuntime {
             .into_iter()
             .all(f32::is_finite)
         {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         Ok((rate, depth, feedback, width, mix))
     }
@@ -172,18 +172,6 @@ impl FlangerRuntime {
         self.feedback_low_pass_right.reset();
         self.feedback_high_pass_left.reset();
         self.feedback_high_pass_right.reset();
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

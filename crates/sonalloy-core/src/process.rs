@@ -579,6 +579,36 @@ pub enum ProcessError {
 }
 
 impl ProcessError {
+    /// Failure of a processor or runtime state that violated its lifecycle contract.
+    pub(crate) fn invalid_state() -> Self {
+        Self::ProcessorFailure {
+            kind: ProcessorFailureKind::InvalidState,
+        }
+    }
+
+    /// Failure of a finite input that violated a processor parameter contract.
+    pub(crate) fn invalid_input() -> Self {
+        Self::ProcessorFailure {
+            kind: ProcessorFailureKind::InvalidInput,
+        }
+    }
+
+    /// Failure of a processor that received or produced a non-finite sample.
+    pub(crate) fn non_finite() -> Self {
+        Self::ProcessorFailure {
+            kind: ProcessorFailureKind::NonFinite,
+        }
+    }
+
+    /// Return `value` unchanged when it is finite.
+    pub(crate) fn finite(value: f32) -> Result<f32, Self> {
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(Self::non_finite())
+        }
+    }
+
     pub(crate) fn from_dsp_error(error: sonalloy_dsp_sys::DspError) -> Self {
         let kind = match error {
             sonalloy_dsp_sys::DspError::AllocationFailed => DspFailureKind::ResourceUnavailable,

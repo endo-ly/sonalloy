@@ -1,5 +1,5 @@
 use crate::compiler::{CompiledVocoderProcessor, VOCODER_BANDS};
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{ProcessError, ProcessSpec};
 use crate::runtime::dsp::db_to_linear;
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
@@ -122,7 +122,7 @@ impl VocoderRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for index in 0..left.len() {
             let modulator_gain = db_to_linear(modulator_gain_db.value_at(index, left.len()));
@@ -134,7 +134,7 @@ impl VocoderRuntime {
                 || !left[index].is_finite()
                 || !right[index].is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let (external_left, external_right) = self.external_input.next(external, index);
             let modulator_left = external_left * modulator_gain;
@@ -213,7 +213,7 @@ impl VocoderRuntime {
             left[index] = left[index] * (1.0 - mix_value) + wet_left * mix_value;
             right[index] = right[index] * (1.0 - mix_value) + wet_right * mix_value;
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -294,18 +294,6 @@ fn next_noise(state: &mut u32) -> f32 {
     #[allow(clippy::cast_precision_loss)]
     {
         *state as f32 / u32::MAX as f32 * 2.0 - 1.0
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

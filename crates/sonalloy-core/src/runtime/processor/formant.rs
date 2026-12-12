@@ -1,6 +1,6 @@
 use crate::compiler::CompiledFormantProfile;
 use crate::definition::FormantTopologyDefinition;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 use crate::runtime::formant::{geometric_lerp, profile_pair};
 
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
@@ -32,7 +32,7 @@ impl FormantProcessorRuntime {
         topology: FormantTopologyDefinition,
     ) -> Result<Self, ProcessError> {
         if profiles.is_empty() || profiles.len() > 8 || !sample_rate.is_finite() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         Ok(Self {
             sample_rate,
@@ -79,7 +79,7 @@ impl FormantProcessorRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         let constant = self.constant_settings(vowel_position, formant_shift, throat)?;
@@ -134,7 +134,7 @@ impl FormantProcessorRuntime {
         throat: f32,
     ) -> Result<Settings, ProcessError> {
         if !position.is_finite() || !shift_cents.is_finite() || !throat.is_finite() {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         let (first, second, mix) = profile_pair(&self.profiles, position)?;
         let shift = 2.0_f32.powf(shift_cents / 1200.0);
@@ -172,7 +172,7 @@ impl FormantProcessorRuntime {
             let frequency = frequency.clamp(20.0, self.sample_rate * 0.45);
             let amplitude = 10.0_f32.powf(gain_db / 20.0);
             if !amplitude.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let q = (frequency / bandwidth.max(1.0)).max(0.1);
             settings.coefficients[index] = match self.topology {
@@ -213,7 +213,7 @@ fn process_channel(
     states: &mut [SvfFilter; FORMANT_BANDS],
 ) -> Result<f32, ProcessError> {
     if !input.is_finite() {
-        return Err(non_finite());
+        return Err(ProcessError::non_finite());
     }
     let output = match topology {
         FormantTopologyDefinition::Parallel => states
@@ -235,31 +235,19 @@ fn process_channel(
     if output.is_finite() {
         Ok(output)
     } else {
-        Err(non_finite())
+        Err(ProcessError::non_finite())
     }
 }
 
 fn mix_sample(dry: f32, wet: f32, mix: f32) -> Result<f32, ProcessError> {
     if !mix.is_finite() {
-        return Err(non_finite());
+        return Err(ProcessError::non_finite());
     }
     let output = dry + (wet - dry) * mix;
     if output.is_finite() {
         Ok(output)
     } else {
-        Err(non_finite())
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
+        Err(ProcessError::non_finite())
     }
 }
 

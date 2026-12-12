@@ -1,5 +1,5 @@
 use crate::compiler::CompiledLimiterProcessor;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 use crate::runtime::dsp::{
     ProgramDependentRelease, StereoIntegerDelay, TruePeakChannel, attack_release, db_to_linear,
     level_to_db,
@@ -55,7 +55,7 @@ impl LimiterRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         for index in 0..frames {
@@ -69,7 +69,7 @@ impl LimiterRuntime {
                 || !pre_left.is_finite()
                 || !pre_right.is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let peak = if self.true_peak {
                 self.true_peak_left
@@ -102,7 +102,7 @@ impl LimiterRuntime {
             left[index] = (delayed_left * gain).clamp(-ceiling_linear, ceiling_linear);
             right[index] = (delayed_right * gain).clamp(-ceiling_linear, ceiling_linear);
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -184,18 +184,6 @@ impl FixedMaxDeque {
         self.head = 0;
         self.len = 0;
         self.sample_index = 0;
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

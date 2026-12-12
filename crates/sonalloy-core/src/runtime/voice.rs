@@ -713,7 +713,7 @@ impl VoiceRuntime {
         portamento_frames: Option<usize>,
     ) -> Result<(), ProcessError> {
         if self.state != VoiceState::Active || self.note_id.is_none() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let current_pitch = f32::from(self.note_number) * 100.0 + self.pitch_glide.current();
         let target_offset = current_pitch - f32::from(request.note_number) * 100.0;
@@ -748,7 +748,7 @@ impl VoiceRuntime {
         portamento_frames: Option<usize>,
     ) -> Result<(), ProcessError> {
         if layer_selection.len() != self.layers.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let current_pitch = if self.note_id.is_some() {
             f32::from(self.note_number) * 100.0 + self.pitch_glide.current()
@@ -756,7 +756,10 @@ impl VoiceRuntime {
             f32::from(request.note_number) * 100.0
         };
         for (index, (layer, selection)) in self.layers.iter_mut().zip(layer_selection).enumerate() {
-            let compiled_layer = compiled.layers.get(index).ok_or_else(invalid_state)?;
+            let compiled_layer = compiled
+                .layers
+                .get(index)
+                .ok_or_else(ProcessError::invalid_state)?;
             match selection {
                 PreparedLayerSelection::Active { sample_zone } => {
                     if layer.active {
@@ -843,7 +846,7 @@ impl VoiceRuntime {
         if !matches!(self.state, VoiceState::Active) {
             return Ok(());
         }
-        let note_id = self.note_id.ok_or_else(invalid_state)?;
+        let note_id = self.note_id.ok_or_else(ProcessError::invalid_state)?;
         let note = NoteRequest::new(
             note_id,
             self.note_number,
@@ -851,7 +854,10 @@ impl VoiceRuntime {
             self.started_at_frame,
         );
         for (index, layer) in self.layers.iter_mut().enumerate() {
-            let compiled_layer = compiled.layers.get(index).ok_or_else(invalid_state)?;
+            let compiled_layer = compiled
+                .layers
+                .get(index)
+                .ok_or_else(ProcessError::invalid_state)?;
             if layer.active {
                 let ignore_note_off = matches!(
                     &compiled_layer.generator,
@@ -913,7 +919,7 @@ impl VoiceRuntime {
                 .zip(&compiled.layers)
                 .any(|(targets, layer)| targets.len() != layer.processors.len())
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         layer_mono[..frames].fill(0.0);
         layer_left[..frames].fill(0.0);
@@ -1035,7 +1041,7 @@ impl VoiceRuntime {
         sustain_held: bool,
     ) -> Result<(), ProcessError> {
         if layer_selection.len() != self.layers.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.note_id = Some(note.note_id);
         self.note_number = note.note_number;
@@ -1044,7 +1050,10 @@ impl VoiceRuntime {
         self.key_down = key_down;
         self.sustain_held = sustain_held;
         for (index, (layer, selection)) in self.layers.iter_mut().zip(layer_selection).enumerate() {
-            let compiled_layer = compiled.layers.get(index).ok_or_else(invalid_state)?;
+            let compiled_layer = compiled
+                .layers
+                .get(index)
+                .ok_or_else(ProcessError::invalid_state)?;
             match selection {
                 PreparedLayerSelection::Armed { sample_zone } => layer.arm(*sample_zone),
                 PreparedLayerSelection::Active { sample_zone } => {
@@ -1585,7 +1594,7 @@ impl VoiceRuntime {
             .parameters
             .get(index)
             .copied()
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         Ok(super::modulation::OperatorTargetSpan {
             ratio: self.evaluate_target(compiled, parameters.ratio, shared)?,
             detune: self.evaluate_target(compiled, parameters.detune, shared)?,
@@ -1763,7 +1772,7 @@ impl VoiceRuntime {
             | CompiledProcessorKind::FrequencyShifter(_)
             | CompiledProcessorKind::Delay(_)
             | CompiledProcessorKind::Reverb(_)
-            | CompiledProcessorKind::Convolution(_) => Err(invalid_state()),
+            | CompiledProcessorKind::Convolution(_) => Err(ProcessError::invalid_state()),
         }
     }
 
@@ -1778,25 +1787,29 @@ impl VoiceRuntime {
                 handle: handle.index(),
             },
         )?;
-        let base = shared.parameter(handle).ok_or_else(invalid_state)?;
+        let base = shared
+            .parameter(handle)
+            .ok_or_else(ProcessError::invalid_state)?;
         let mut start_domain_sum = 0.0;
         let mut end_domain_sum = 0.0;
         let routes = compiled
             .routes_for_checked(handle)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         for route in routes {
             let source = match route.source {
                 CompiledSourceRef::Voice(handle) => self
                     .source_spans
                     .get(handle.index())
                     .copied()
-                    .ok_or_else(invalid_state)?,
-                CompiledSourceRef::Instrument(handle) => {
-                    shared.instrument_source(handle).ok_or_else(invalid_state)?
-                }
+                    .ok_or_else(ProcessError::invalid_state)?,
+                CompiledSourceRef::Instrument(handle) => shared
+                    .instrument_source(handle)
+                    .ok_or_else(ProcessError::invalid_state)?,
             };
             let control = match route.depth_control {
-                Some(handle) => shared.instrument_source(handle).ok_or_else(invalid_state)?,
+                Some(handle) => shared
+                    .instrument_source(handle)
+                    .ok_or_else(ProcessError::invalid_state)?,
                 None => ValueSpan::linear(1.0, 1.0),
             };
             start_domain_sum +=
@@ -1806,7 +1819,7 @@ impl VoiceRuntime {
         }
         let effective_maximum = compiled
             .effective_parameter_maximum(handle)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         evaluate_parameter_span(
             descriptor,
             base,
@@ -1869,12 +1882,6 @@ fn voice_processor_tail_frames(processors: &[CompiledProcessor]) -> usize {
 
 fn update_estimated_level(current: f32, alpha: f32, sample_peak: f32) -> f32 {
     (current - sample_peak).mul_add(alpha, sample_peak)
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: crate::process::ProcessorFailureKind::InvalidState,
-    }
 }
 
 /// Map both endpoints of a linear-domain span, used for pan and vector weight

@@ -1,5 +1,5 @@
 use crate::compiler::{CompiledEnvelopeDetectionMode, CompiledEnvelopeTransferProcessor};
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 use crate::runtime::dsp::{RmsDetector, attack_release, db_to_linear};
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
@@ -38,7 +38,7 @@ impl EnvelopeTransferRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         for index in 0..frames {
@@ -71,7 +71,7 @@ impl EnvelopeTransferRuntime {
                 || !left[index].is_finite()
                 || !right[index].is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -81,18 +81,6 @@ impl EnvelopeTransferRuntime {
         self.envelope = 0.0;
         self.rms.reset();
         self.external_input.reset();
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

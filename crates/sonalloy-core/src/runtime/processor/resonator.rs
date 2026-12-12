@@ -1,5 +1,5 @@
 use crate::compiler::{CompiledResonatorProcessor, GeneratorOutputMode};
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::super::dsp::DcBlocker;
 use super::super::fractional_delay::{
@@ -72,9 +72,7 @@ impl ResonatorRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         process_channel(
             &mut self.left,
@@ -86,9 +84,7 @@ impl ResonatorRuntime {
             mix,
             left,
         )?;
-        let right_channel = self.right.as_mut().ok_or(ProcessError::ProcessorFailure {
-            kind: ProcessorFailureKind::InvalidState,
-        })?;
+        let right_channel = self.right.as_mut().ok_or(ProcessError::invalid_state())?;
         process_channel(
             right_channel,
             self.sample_rate,
@@ -154,9 +150,7 @@ fn process_channel(
             || frequency <= 0.0
             || decay <= 0.0
         {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::NonFinite,
-            });
+            return Err(ProcessError::non_finite());
         }
 
         let delay_frames = compensated_delay(
@@ -179,9 +173,7 @@ fn process_channel(
         channel.delay.write(next)?;
         let output = input + (dc_free - input) * mix;
         if !output.is_finite() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::NonFinite,
-            });
+            return Err(ProcessError::non_finite());
         }
         buffer[index] = output;
     }

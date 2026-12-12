@@ -1,6 +1,6 @@
 use crate::compiler::GeneratorOutputMode;
 use crate::definition::FilterModeDefinition;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
 use super::ValueSpan;
@@ -43,7 +43,7 @@ impl SvfProcessorRuntime {
             let current = coefficients.next()?;
             *sample = self.left.process_with_coeffs(*sample, &current);
             if !sample.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -58,10 +58,10 @@ impl SvfProcessorRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let Some(right_filter) = self.right.as_mut() else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         let frames = left.len();
         let mut coefficients =
@@ -71,7 +71,7 @@ impl SvfProcessorRuntime {
             left[index] = self.left.process_with_coeffs(left[index], &current);
             right[index] = right_filter.process_with_coeffs(right[index], &current);
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -156,12 +156,10 @@ fn coefficients(
     resonance: f32,
 ) -> Result<SvfCoefficients, ProcessError> {
     if !cutoff_hz.is_finite() || !resonance.is_finite() {
-        return Err(non_finite());
+        return Err(ProcessError::non_finite());
     }
     if cutoff_hz <= 0.0 || !(0.0..=1.0).contains(&resonance) {
-        return Err(ProcessError::ProcessorFailure {
-            kind: ProcessorFailureKind::InvalidInput,
-        });
+        return Err(ProcessError::invalid_input());
     }
     let q = q_for_resonance(resonance);
     Ok(SvfCoefficients::compute(
@@ -175,18 +173,6 @@ fn coefficients(
 
 fn q_for_resonance(resonance: f32) -> f32 {
     1.0 / (std::f32::consts::SQRT_2 * (1.0 - resonance).powf(1.5)).max(MIN_Q_DENOMINATOR)
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
-    }
 }
 
 #[cfg(test)]

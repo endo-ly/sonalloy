@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use crate::definition::MAX_PARTIALS;
-use crate::process::{ProcessError, ProcessorFailureKind};
-
-use super::{invalid_state, non_finite};
+use crate::process::ProcessError;
 
 const ALIAS_FADE_START_RATIO: f64 = 0.40;
 const ALIAS_FADE_END_RATIO: f64 = 0.45;
@@ -54,7 +52,7 @@ impl PartialBankRuntime {
                 .iter()
                 .any(|phase| !phase.is_finite() || !(0.0..=1.0).contains(phase))
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         Ok(Self {
             phases: std::array::from_fn(|index| f64::from(initial_phases[index])),
@@ -103,7 +101,7 @@ impl PartialBankRuntime {
             let gain = target_gains[index];
             let ratio = target_ratios[index];
             if !gain.is_finite() || !ratio.is_finite() || ratio <= 0.0 {
-                return Err(invalid_input());
+                return Err(ProcessError::invalid_input());
             }
             if self.initialized {
                 #[allow(clippy::cast_precision_loss)]
@@ -137,13 +135,13 @@ impl PartialBankRuntime {
         for index in 0..self.active_count {
             let envelope = envelope_gain(index);
             if !envelope.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             #[allow(clippy::cast_possible_truncation)]
             let phase = self.phases[index] as f32;
             let value = lookup_sine(&self.sine_table, phase) * self.gains[index] * envelope;
             if !value.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             output += value;
             let frequency = f64::from(base_frequency) * f64::from(self.ratio_factors[index]);
@@ -159,7 +157,7 @@ impl PartialBankRuntime {
             self.phases[index] = phase;
         }
         if !output.is_finite() {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         Ok(output)
     }
@@ -212,12 +210,6 @@ fn spectral_control_interval(sample_rate: f64) -> usize {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let frames = (sample_rate * 0.001).round() as usize;
     frames.max(1)
-}
-
-fn invalid_input() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidInput,
-    }
 }
 
 #[cfg(test)]

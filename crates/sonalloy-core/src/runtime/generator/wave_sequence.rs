@@ -66,7 +66,7 @@ impl WaveSequenceRuntime {
             || !compiled.crossfade.is_finite()
             || !(0.0..=0.5).contains(&compiled.crossfade)
         {
-            return Err(super::invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         Ok(Self {
             steps: Arc::clone(&compiled.steps),
@@ -120,7 +120,7 @@ impl WaveSequenceRuntime {
             || !tuning_start.is_finite()
             || !tuning_end.is_finite()
         {
-            return Err(super::invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         left[..frames].fill(0.0);
         right[..frames].fill(0.0);
@@ -265,7 +265,7 @@ impl WaveSequenceRuntime {
         let step = self
             .steps
             .get(cursor.index)
-            .ok_or_else(super::invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let source_position = match step.playback_direction {
             CompiledSampleDirection::Forward => step.start_frame as f64,
             CompiledSampleDirection::Reverse => step.end_frame.saturating_sub(1) as f64,
@@ -288,11 +288,11 @@ impl WaveSequenceRuntime {
         let current_step = self
             .steps
             .get(self.current.cursor.index)
-            .ok_or_else(super::invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let next_step = self
             .steps
             .get(next_cursor.index)
-            .ok_or_else(super::invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let current_seconds = duration_seconds(current_step.duration, tempo_bpm)?;
         let next_seconds = duration_seconds(next_step.duration, tempo_bpm)?;
         let overlap_seconds = f64::from(self.crossfade) * current_seconds.min(next_seconds);
@@ -301,7 +301,7 @@ impl WaveSequenceRuntime {
             CompiledWaveSequenceDuration::Beats(_) => overlap_seconds * tempo_bpm / 60.0,
         };
         if !overlap_progress.is_finite() || overlap_progress <= 0.0 {
-            return Err(super::invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let duration = duration_value(current_step.duration);
         if self.current.progress + f64::EPSILON < duration - overlap_progress {
@@ -319,12 +319,14 @@ impl WaveSequenceRuntime {
             let current_step = self
                 .steps
                 .get(self.current.cursor.index)
-                .ok_or_else(super::invalid_state)?;
+                .ok_or_else(ProcessError::invalid_state)?;
             if self.current.progress + f64::EPSILON < duration_value(current_step.duration) {
                 return Ok(());
             }
             if self.next.active {
-                self.next_cursor.take().ok_or_else(super::invalid_state)?;
+                self.next_cursor
+                    .take()
+                    .ok_or_else(ProcessError::invalid_state)?;
                 self.current = self.next;
                 self.next = PlaybackSlot::inactive();
                 self.crossfade_start = 0.0;
@@ -366,7 +368,7 @@ impl WaveSequenceRuntime {
     ) -> Result<(f32, f32), ProcessError> {
         let step = steps
             .get(slot.cursor.index)
-            .ok_or_else(super::invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         if slot.progress >= duration_value(step.duration) {
             return Ok((0.0, 0.0));
         }
@@ -374,7 +376,7 @@ impl WaveSequenceRuntime {
             return Ok((0.0, 0.0));
         };
         if step.start_frame >= step.end_frame || step.end_frame > source.audio().frames {
-            return Err(super::invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let ratio = playback_ratio(
             note_number,
@@ -461,7 +463,7 @@ fn duration_seconds(
     if seconds.is_finite() && seconds > 0.0 {
         Ok(seconds)
     } else {
-        Err(super::invalid_state())
+        Err(ProcessError::invalid_state())
     }
 }
 

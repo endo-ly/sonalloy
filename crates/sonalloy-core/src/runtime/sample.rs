@@ -11,7 +11,7 @@ use crate::process::{ProcessError, ProcessSpec};
 use sonalloy_dsp_sys::DspStretch;
 
 use super::dsp::cosine_fade_gain;
-use super::generator::{invalid_state, non_finite};
+
 use super::smoothing::rounded_frame_count;
 
 const END_FADE_SECONDS: f64 = 0.005;
@@ -95,7 +95,9 @@ impl StretchBackend {
         backends: &mut [Option<DspStretch>; 3],
         preset: usize,
     ) -> Result<&mut DspStretch, ProcessError> {
-        backends[preset].as_mut().ok_or_else(invalid_state)
+        backends[preset]
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)
     }
 
     fn reset(&mut self) -> Result<(), ProcessError> {
@@ -288,7 +290,7 @@ impl SampleRuntime {
             self.stretch_input_latency_frames = latency.input_frames;
             self.stretch_latency_frames = latency.output_frames;
         } else if self.time.uses_stretch() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.stretch_input_fraction = 0.0;
         self.stretch_interval_phase = None;
@@ -372,12 +374,12 @@ impl SampleRuntime {
             return Ok(true);
         };
         if self.stretch.is_none() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let duration_ratio = match self.time {
             CompiledSampleTime::FixedStretch { duration_ratio, .. } => duration_ratio,
             CompiledSampleTime::TempoSync { source_bpm, .. } => source_bpm / tempo_bpm,
-            CompiledSampleTime::Resample => return Err(invalid_state()),
+            CompiledSampleTime::Resample => return Err(ProcessError::invalid_state()),
         };
         if !duration_ratio.is_finite() || !(0.5..=2.0).contains(&duration_ratio) {
             return Err(ProcessError::StretchRatioOutOfRange {
@@ -385,7 +387,7 @@ impl SampleRuntime {
             });
         }
         if !tuning_start.is_finite() || !tuning_end.is_finite() {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         if frames == 0 {
             return Ok(self.finished);
@@ -411,7 +413,10 @@ impl SampleRuntime {
                 let copy_frames = available.min(frames - output_offset);
                 let flush_end = self.stretch_flush_position + copy_frames;
                 {
-                    let stretch = self.stretch.as_ref().ok_or_else(invalid_state)?;
+                    let stretch = self
+                        .stretch
+                        .as_ref()
+                        .ok_or_else(ProcessError::invalid_state)?;
                     left[output_offset..output_offset + copy_frames].copy_from_slice(
                         &stretch.flush_left[self.stretch_flush_position..flush_end],
                     );
@@ -454,7 +459,10 @@ impl SampleRuntime {
 
             process_frames = process_frames.min(self.next_interval_boundary());
             if self.stretch_interval_phase.is_none() || self.stretch_interval_phase == Some(0) {
-                let options = self.time.stretch_options().ok_or_else(invalid_state)?;
+                let options = self
+                    .time
+                    .stretch_options()
+                    .ok_or_else(ProcessError::invalid_state)?;
                 let tuning = interpolate_tuning(tuning_start, tuning_end, output_offset, frames);
                 let semitones =
                     pitch_semitones(note_number, tuning, self.root_note, self.pitch_tracking);
@@ -496,13 +504,16 @@ impl SampleRuntime {
         tuning_start: f32,
         duration_ratio: f64,
     ) -> Result<(), ProcessError> {
-        let options = self.time.stretch_options().ok_or_else(invalid_state)?;
+        let options = self
+            .time
+            .stretch_options()
+            .ok_or_else(ProcessError::invalid_state)?;
         let playback_rate = 1.0 / duration_ratio;
         #[allow(clippy::cast_possible_truncation)]
         let playback_rate_f32 = playback_rate as f32;
         let seek_length = self.stretch_mut()?.output_seek_length(playback_rate_f32)?;
         if seek_length == 0 || seek_length > self.stretch_input_capacity()? {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let semitones = pitch_semitones(
             note_number,
@@ -526,14 +537,16 @@ impl SampleRuntime {
     }
 
     fn stretch_mut(&mut self) -> Result<&mut StretchBackend, ProcessError> {
-        self.stretch.as_mut().ok_or_else(invalid_state)
+        self.stretch
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)
     }
 
     fn stretch_input_capacity(&self) -> Result<usize, ProcessError> {
         self.stretch
             .as_ref()
             .map(|stretch| stretch.input_left.len())
-            .ok_or_else(invalid_state)
+            .ok_or_else(ProcessError::invalid_state)
     }
 
     fn fill_stretch_input(
@@ -543,14 +556,14 @@ impl SampleRuntime {
         pad_silence: bool,
     ) -> Result<(), ProcessError> {
         if input_frames > self.stretch_input_capacity()? {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for frame in 0..input_frames {
             if self.loop_region.is_none() && self.stretch_source_remaining == 0 {
                 if self.stretch_end_input_remaining > 0 {
                     self.stretch_end_input_remaining -= 1;
                 } else if !pad_silence {
-                    return Err(invalid_state());
+                    return Err(ProcessError::invalid_state());
                 }
                 let stretch = self.stretch_mut()?;
                 stretch.input_left[frame] = 0.0;

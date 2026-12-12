@@ -328,17 +328,17 @@ impl RuntimeGeneration {
         }
         let frames = end - start;
         if output.len() < 2 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let (left_channels, right_channels) = output.split_at_mut(1);
         let left = left_channels
             .first_mut()
             .and_then(|channel| channel.get_mut(start..end))
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let right = right_channels
             .first_mut()
             .and_then(|channel| channel.get_mut(start..end))
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let mut render_voices = |voices: &mut [VoiceRuntime]| -> Result<(), ProcessError> {
             for voice in voices {
                 if voice.state() == VoiceState::Idle {
@@ -823,7 +823,7 @@ impl RuntimeGeneration {
                         .parameter_spans
                         .get(parameter.index())
                         .copied()
-                        .ok_or_else(invalid_state)?;
+                        .ok_or_else(ProcessError::invalid_state)?;
                     ValueSpan::linear(value.start, value.end)
                 }
                 CompiledInstrumentSourceKind::BeatPhase => phase_span(start_beats, end_beats),
@@ -846,7 +846,7 @@ impl RuntimeGeneration {
         shared: SharedParameterSpan<'_>,
     ) -> Result<(), ProcessError> {
         if targets.len() != compiled.global_processors.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for (target, processor) in targets.iter_mut().zip(&compiled.global_processors) {
             *target = Self::evaluate_global_processor_target(compiled, processor, shared)?;
@@ -1075,7 +1075,7 @@ impl RuntimeGeneration {
                     shared,
                 )?,
             }),
-            CompiledProcessorKind::Bitcrusher(_) => Err(invalid_state()),
+            CompiledProcessorKind::Bitcrusher(_) => Err(ProcessError::invalid_state()),
         }
     }
 
@@ -1089,21 +1089,27 @@ impl RuntimeGeneration {
                 handle: handle.index(),
             },
         )?;
-        let base = shared.parameter(handle).ok_or_else(invalid_state)?;
+        let base = shared
+            .parameter(handle)
+            .ok_or_else(ProcessError::invalid_state)?;
         let mut start_domain_sum = 0.0;
         let mut end_domain_sum = 0.0;
         let routes = compiled
             .routes_for_checked(handle)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         for route in routes {
             let source = match route.source {
-                crate::compiler::CompiledSourceRef::Instrument(handle) => {
-                    shared.instrument_source(handle).ok_or_else(invalid_state)?
+                crate::compiler::CompiledSourceRef::Instrument(handle) => shared
+                    .instrument_source(handle)
+                    .ok_or_else(ProcessError::invalid_state)?,
+                crate::compiler::CompiledSourceRef::Voice(_) => {
+                    return Err(ProcessError::invalid_state());
                 }
-                crate::compiler::CompiledSourceRef::Voice(_) => return Err(invalid_state()),
             };
             let control = match route.depth_control {
-                Some(handle) => shared.instrument_source(handle).ok_or_else(invalid_state)?,
+                Some(handle) => shared
+                    .instrument_source(handle)
+                    .ok_or_else(ProcessError::invalid_state)?,
                 None => ValueSpan::linear(1.0, 1.0),
             };
             start_domain_sum +=
@@ -1113,7 +1119,7 @@ impl RuntimeGeneration {
         }
         let effective_maximum = compiled
             .effective_parameter_maximum(handle)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         evaluate_parameter_span(
             descriptor,
             base,
@@ -1371,7 +1377,7 @@ impl RuntimeGeneration {
             );
             let global_result = {
                 if block.output.len() < 2 {
-                    Err(invalid_state())
+                    Err(ProcessError::invalid_state())
                 } else {
                     let (left_channels, right_channels) = block.output.split_at_mut(1);
                     let left = left_channels
@@ -1395,7 +1401,7 @@ impl RuntimeGeneration {
                                 )
                             }),
                         (Some(_), Some(_)) => Ok(()),
-                        _ => Err(invalid_state()),
+                        _ => Err(ProcessError::invalid_state()),
                     }
                 }
             };
@@ -1506,12 +1512,6 @@ impl InstrumentProcessor for RuntimeGeneration {
             return Err(ProcessError::NotPrepared);
         }
         Ok(())
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: crate::process::ProcessorFailureKind::InvalidState,
     }
 }
 
