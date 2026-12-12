@@ -1677,7 +1677,7 @@ fn inspect_sample_zones(
                 {
                     unique_sources.push(Arc::clone(source));
                 }
-                &source.source_metadata
+                &source.audio().source_metadata
             });
             let playback_type = if zone.playback.loop_region.is_some() {
                 "loop"
@@ -1742,7 +1742,7 @@ fn inspect_sample_zones(
                 stretch,
                 source_sample_rate: metadata.map(|value| value.source_sample_rate),
                 source_channels: metadata.map(|value| value.source_channels),
-                prepared_frames: zone.source.as_ref().map(|source| source.frames),
+                prepared_frames: zone.source.as_ref().map(|source| source.audio().frames),
             }
         })
         .collect();
@@ -1984,7 +1984,7 @@ fn inspect_granular_generator(
     let metadata = granular
         .source
         .as_ref()
-        .map(|source| &source.source_metadata);
+        .map(|source| &source.audio().source_metadata);
     (
         InspectGenerator::Granular {
             output_mode: output_mode_name(generator.output_mode()),
@@ -1992,7 +1992,7 @@ fn inspect_granular_generator(
             asset_sha256_specified: granular.asset_sha256_specified,
             prepared: granular.source.is_some(),
             source_channels: metadata.map(|value| value.source_channels),
-            prepared_frames: granular.source.as_ref().map(|source| source.frames),
+            prepared_frames: granular.source.as_ref().map(|source| source.audio().frames),
             region_start_frame: granular.start_frame,
             region_end_frame: granular.end_frame,
             root_note: granular.root_note,
@@ -2027,7 +2027,10 @@ fn inspect_wave_sequence_generator(
         .steps
         .iter()
         .map(|step| {
-            let metadata = step.source.as_ref().map(|source| &source.source_metadata);
+            let metadata = step
+                .source
+                .as_ref()
+                .map(|source| &source.audio().source_metadata);
             let (duration_type, duration) = match step.duration {
                 sonalloy_core::compiler::CompiledWaveSequenceDuration::Seconds(value) => {
                     ("seconds", value)
@@ -2058,7 +2061,7 @@ fn inspect_wave_sequence_generator(
                 gain_linear: step.gain,
                 pitch_cents: step.pitch_cents,
                 source_channels: metadata.map(|value| value.source_channels),
-                prepared_frames: step.source.as_ref().map(|source| source.frames),
+                prepared_frames: step.source.as_ref().map(|source| source.audio().frames),
             }
         })
         .collect::<Vec<_>>();

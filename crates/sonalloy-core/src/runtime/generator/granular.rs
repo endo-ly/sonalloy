@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::asset::{PreparedAudioChannels, PreparedAudioSource};
+use crate::asset::{MipReadRegion, PreparedAudioChannels, PreparedAudioSource};
 use crate::compiler::{CompiledGranular, GRANULAR_GRAIN_POOL_LIMIT};
 use crate::definition::GranularWindow;
 use crate::parameter::generator::{
@@ -185,7 +185,7 @@ impl GranularRuntime {
             self.scheduler_phase += step;
             while self.scheduler_phase >= 1.0 {
                 self.scheduler_phase -= 1.0;
-                let subsample_offset = (self.scheduler_phase / step).clamp(0.0, 1.0);
+                let subsample_offset = self.scheduler_phase / step;
                 self.spawn_grain(
                     frame,
                     frames,
@@ -356,7 +356,10 @@ impl GranularRuntime {
             ..
         } = self;
         let source = source.as_ref().ok_or_else(invalid_state)?;
-        let stereo = matches!(source.channels, PreparedAudioChannels::Stereo { .. });
+        let stereo = matches!(
+            source.audio().channels,
+            PreparedAudioChannels::Stereo { .. }
+        );
         let mut left = 0.0;
         let mut right = 0.0;
         for grain in grains.iter_mut() {
@@ -376,8 +379,7 @@ impl GranularRuntime {
             let (left_source, right_source) = source.read_frame(
                 grain.source_position,
                 grain.source_increment,
-                start_frame,
-                end_frame,
+                MipReadRegion::new(start_frame, end_frame, false),
             );
             let (grain_left, grain_right) = if stereo {
                 let (left_gain, right_gain) = stereo_combined_pan(grain.pan).apply(1.0, 1.0);
@@ -499,8 +501,9 @@ fn frame_ratio(frame: usize, frames: usize) -> f32 {
         0.0
     } else {
         #[allow(clippy::cast_precision_loss)]
-        let ratio = frame as f32 / frames as f32;
-        ratio
+        {
+            frame as f32 / frames as f32
+        }
     }
 }
 
@@ -509,8 +512,9 @@ fn rounded_frame_count(seconds: f64) -> usize {
         1
     } else {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let frames = seconds.round() as usize;
-        frames
+        {
+            seconds.round() as usize
+        }
     }
 }
 

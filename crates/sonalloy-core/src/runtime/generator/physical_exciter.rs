@@ -40,7 +40,7 @@ pub(crate) struct PhysicalExciterRuntime {
     random_state: u64,
     dc_blocker: DcBlocker,
     pick_comb: MonoIntegerDelay,
-    pick_delay: usize,
+    pick_delay: Option<usize>,
 }
 
 impl PhysicalExciterRuntime {
@@ -67,14 +67,14 @@ impl PhysicalExciterRuntime {
             random_state: 0,
             dc_blocker: DcBlocker::new(sample_rate, EXCITER_DC_BLOCK_HZ),
             pick_comb: MonoIntegerDelay::new(max_pick_delay_frames(f64::from(sample_rate_f32))),
-            pick_delay: 0,
+            pick_delay: None,
         })
     }
 
     /// Start one note with velocity-dependent excitation and a pick-position comb delay.
     ///
     /// `velocity` is normalized to the inclusive zero-to-one range by the voice.
-    pub(super) fn start(&mut self, note_id: u64, velocity: f32, pick_delay_frames: usize) {
+    pub(super) fn start(&mut self, note_id: u64, velocity: f32, pick_delay_frames: Option<usize>) {
         let duration_seconds = match self.definition {
             CompiledPhysicalExciter::Impulse => 0.0,
             CompiledPhysicalExciter::NoiseBurst {
@@ -137,10 +137,9 @@ impl PhysicalExciterRuntime {
             };
             self.frame = self.frame.saturating_add(1);
             let blocked = self.dc_blocker.process(excitation);
-            let combined = if self.pick_delay == 0 {
-                blocked
-            } else {
-                blocked - self.pick_comb.process(blocked, self.pick_delay)
+            let combined = match self.pick_delay {
+                Some(delay) => blocked - self.pick_comb.process(blocked, delay),
+                None => blocked,
             };
             *sample = combined * PHYSICAL_EXCITER_GAIN;
             if !sample.is_finite() {
@@ -192,7 +191,7 @@ impl PhysicalExciterRuntime {
         self.random_state = 0;
         self.dc_blocker.reset();
         self.pick_comb.reset();
-        self.pick_delay = 0;
+        self.pick_delay = None;
     }
 }
 
@@ -212,7 +211,8 @@ fn hammer_pulse(position: f32, peak: f32) -> f32 {
 /// Pick-position comb delay in frames for one string length and open frequency.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(super) fn pick_delay_frames(pick_position: f32, sample_rate: f32, frequency: f32) -> usize {
-    (f64::from(pick_position) * f64::from(sample_rate) / f64::from(frequency)).round() as usize
+    ((f64::from(pick_position) * f64::from(sample_rate) / f64::from(frequency)).round() as usize)
+        .max(1)
 }
 
 /// Largest pick delay the comb buffer must hold.
@@ -255,9 +255,9 @@ mod tests {
             asymmetry: 0.3,
         };
         let mut soft = PhysicalExciterRuntime::new(definition, 7, 48_000.0).expect("exciter");
-        soft.start(3, 0.2, 0);
+        soft.start(3, 0.2, None);
         let mut loud = PhysicalExciterRuntime::new(definition, 7, 48_000.0).expect("exciter");
-        loud.start(3, 1.0, 0);
+        loud.start(3, 1.0, None);
         assert!(loud.excitation_frames < soft.excitation_frames);
         assert!(loud.lowpass_coefficient < soft.lowpass_coefficient);
     }
@@ -273,7 +273,7 @@ mod tests {
         let mut exciter =
             PhysicalExciterRuntime::new(CompiledPhysicalExciter::Impulse, 7, 48_000.0)
                 .expect("exciter");
-        exciter.start(3, 1.0, 1);
+        exciter.start(3, 1.0, Some(1));
         let mut output = [0.0; 8];
         exciter.render(8, &mut output).expect("render");
         assert!((output[0] - PHYSICAL_EXCITER_GAIN).abs() < 1.0e-3);
@@ -290,7 +290,7 @@ mod tests {
             seed: 11,
         };
         let mut exciter = PhysicalExciterRuntime::new(definition, 7, 48_000.0).expect("exciter");
-        exciter.start(3, 1.0, 0);
+        exciter.start(3, 1.0, None);
         let mut output = vec![0.0; 8_192];
         exciter.render(8_192, &mut output).expect("render");
         assert!(output[6_000..].iter().all(|sample| sample.abs() < 1.0e-5));
@@ -304,11 +304,11 @@ mod tests {
             seed: 11,
         };
         let mut first = PhysicalExciterRuntime::new(definition, 7, 48_000.0).expect("exciter");
-        first.start(3, 1.0, 0);
+        first.start(3, 1.0, None);
         let mut first_output = [0.0; 512];
         first.render(512, &mut first_output).expect("render");
         let mut second = PhysicalExciterRuntime::new(definition, 7, 48_000.0).expect("exciter");
-        second.start(3, 1.0, 0);
+        second.start(3, 1.0, None);
         let mut second_output = [0.0; 512];
         second.render(512, &mut second_output).expect("render");
         assert_eq!(

@@ -469,7 +469,12 @@ impl CompiledSample {
             .zones
             .iter()
             .filter_map(|zone| zone.source.as_deref())
-            .any(|source| matches!(source.channels, PreparedAudioChannels::Stereo { .. }))
+            .any(|source| {
+                matches!(
+                    source.audio().channels,
+                    PreparedAudioChannels::Stereo { .. }
+                )
+            })
         {
             GeneratorOutputMode::Stereo
         } else {
@@ -594,7 +599,10 @@ impl CompiledWaveSequence {
     pub fn output_mode(&self) -> GeneratorOutputMode {
         if self.steps.iter().any(|step| {
             step.source.as_deref().is_some_and(|source| {
-                matches!(source.channels, PreparedAudioChannels::Stereo { .. })
+                matches!(
+                    source.audio().channels,
+                    PreparedAudioChannels::Stereo { .. }
+                )
             })
         }) {
             GeneratorOutputMode::Stereo
@@ -2213,7 +2221,7 @@ fn compile_sample_normalization(
                 };
                 let zone_path = format!("{sample_path}.zones[{index}]");
                 let Some(normalize_gain_db) = normalization_gain_db(
-                    source,
+                    source.audio(),
                     zone.playback,
                     normalization.measure,
                     normalization.target_db,
@@ -2262,7 +2270,7 @@ fn compile_sample_normalization(
                 return;
             };
             let Some(normalize_gain_db) = normalization_gain_db(
-                source,
+                source.audio(),
                 reference.playback,
                 normalization.measure,
                 normalization.target_db,

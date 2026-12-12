@@ -63,7 +63,6 @@ struct sonalloy_dsp_modal_resonator {
     ModalSvfState states[kModalMaxModes][2];
     ModalMode modes[kModalMaxModes];
     uint32_t control_phase = 0;
-    bool modes_valid = false;
     bool prepared = false;
 #ifdef SONALLOY_DSP_TEST_HOOKS
     bool throw_on_process = false;
@@ -139,7 +138,6 @@ void clear_modal_states(sonalloy_dsp_modal_resonator* handle) {
         }
     }
     handle->control_phase = 0;
-    handle->modes_valid = false;
 }
 
 void clear_modal_outputs(float* output_left, float* output_right, uint32_t frames) {
@@ -1203,23 +1201,6 @@ extern "C" int32_t sonalloy_dsp_modal_resonator_process_ramp(
         if (frames == 0u) {
             return SONALLOY_DSP_OK;
         }
-        const bool constant = start_frequency_hz == end_frequency_hz &&
-            start_structure == end_structure && start_brightness == end_brightness &&
-            start_decay == end_decay && start_position == end_position &&
-            start_stereo_width == end_stereo_width;
-        if (constant) {
-            build_modal_modes(handle->modes, handle->mode_count, handle->sample_rate,
-                              static_cast<double>(end_frequency_hz),
-                              static_cast<double>(end_structure),
-                              static_cast<double>(end_brightness),
-                              static_cast<double>(end_decay),
-                              static_cast<double>(end_position),
-                              static_cast<double>(end_stereo_width));
-            handle->modes_valid = true;
-            handle->control_phase = (handle->control_phase + frames) % kModalControlFrames;
-            render_modal_chunk(handle, input, output_left, output_right, 0u, frames, 0u);
-            return SONALLOY_DSP_OK;
-        }
         const auto update_modes = [&](uint32_t offset) {
             const double linear_progress = static_cast<double>(offset) /
                                            static_cast<double>(frames);
@@ -1240,9 +1221,8 @@ extern "C" int32_t sonalloy_dsp_modal_resonator_process_ramp(
                 lerp(start_decay, end_decay, linear_progress),
                 lerp(start_position, end_position, linear_progress),
                 lerp(start_stereo_width, end_stereo_width, linear_progress));
-            handle->modes_valid = true;
         };
-        if (!handle->modes_valid || handle->control_phase == 0) {
+        if (handle->control_phase == 0) {
             update_modes(0u);
         }
         uint32_t offset = 0;

@@ -687,9 +687,10 @@ impl SpectralRuntime {
         }
         let frequency = if total_weight > f64::EPSILON {
             #[allow(clippy::cast_possible_truncation)]
-            let blended = ((weight_a * f64::from(frequency_a) + weight_b * f64::from(frequency_b))
-                / total_weight) as f32;
-            blended
+            {
+                ((weight_a * f64::from(frequency_a) + weight_b * f64::from(frequency_b))
+                    / total_weight) as f32
+            }
         } else {
             nominal_frequency
         };

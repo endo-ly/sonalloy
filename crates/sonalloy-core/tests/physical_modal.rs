@@ -459,7 +459,7 @@ fn parameter_changes_are_stable_across_required_block_sizes() {
     };
 
     let reference = render_dynamic(257);
-    for block_size in [32, 64, 1_024] {
+    for block_size in [16, 17, 64] {
         let candidate = render_dynamic(block_size);
         for (reference_channel, candidate_channel) in
             reference.channels.iter().zip(&candidate.channels)

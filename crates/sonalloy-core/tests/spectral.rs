@@ -546,8 +546,9 @@ fn spectral_preserves_stereo_source_channels() {
             #[allow(clippy::cast_precision_loss)]
             let phase = std::f32::consts::TAU * 440.0 * index as f32 / 48_000.0;
             #[allow(clippy::cast_possible_truncation)]
-            let sample = (phase.sin() * 20_000.0) as i16;
-            sample
+            {
+                (phase.sin() * 20_000.0) as i16
+            }
         })
         .collect();
     let right: Vec<i16> = (0..4_096)
@@ -555,8 +556,9 @@ fn spectral_preserves_stereo_source_channels() {
             #[allow(clippy::cast_precision_loss)]
             let phase = std::f32::consts::TAU * 440.0 * index as f32 / 48_000.0;
             #[allow(clippy::cast_possible_truncation)]
-            let sample = (phase.cos() * 20_000.0) as i16;
-            sample
+            {
+                (phase.cos() * 20_000.0) as i16
+            }
         })
         .collect();
     write_stereo_pcm16_wav(&path, &left, &right);
@@ -628,8 +630,9 @@ fn spectral_position_and_freeze_hold_the_selected_source_frame() {
             #[allow(clippy::cast_precision_loss)]
             let time = index as f32 / 48_000.0;
             #[allow(clippy::cast_possible_truncation)]
-            let sample = (f32::sin(std::f32::consts::TAU * frequency * time) * 24_000.0) as i16;
-            sample
+            {
+                (f32::sin(std::f32::consts::TAU * frequency * time) * 24_000.0) as i16
+            }
         })
         .collect::<Vec<_>>();
     write_pcm16_wav(&path, &samples);

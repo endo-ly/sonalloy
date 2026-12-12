@@ -199,7 +199,6 @@ fn compensated_delay(
     let phase_delay = (coefficient * omega.sin()).atan2(1.0 - coefficient * omega.cos()) / omega;
     let dc_delay = -channel.dc_blocker.phase_lead_rad(omega) / omega;
     let target = sample_rate / frequency - phase_delay - dc_delay;
-    #[allow(clippy::cast_possible_truncation)]
     let mut delay = target;
     for _ in 0..3 {
         #[allow(clippy::cast_possible_truncation)]

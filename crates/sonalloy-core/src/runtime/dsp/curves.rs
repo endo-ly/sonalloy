@@ -34,6 +34,7 @@ pub(crate) fn cosine_fade_gain(remaining: f64, fade_frames: usize) -> f32 {
         return 1.0;
     }
     #[allow(clippy::cast_possible_truncation)]
-    let gain = f64::midpoint(1.0, -(std::f64::consts::PI * remaining / fade).cos()) as f32;
-    gain
+    {
+        f64::midpoint(1.0, -(std::f64::consts::PI * remaining / fade).cos()) as f32
+    }
 }

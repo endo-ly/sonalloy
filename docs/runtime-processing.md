@@ -326,7 +326,7 @@ Delay BufferとScratch BufferはPrepare時に確保し、Process中に拡張し�
 
 ### Modal
 
-Stereo Generatorです。Note開始時に共通ExciterとNative SVF BankのStateをResetし、Exciterの出力をRender Spanにつき1回Native側へ渡します。Native側はSpanのStart / Endから各SampleのFrequency・Structure・Brightness・Decay・Position・Stereo Widthを補間し、固定Mode数のStereo Cytomic SVF Band-pass Bankで共鳴を計算します。
+Stereo Generatorです。Note開始時に共通ExciterとNative SVF BankのStateをResetし、Exciterの出力をRender Spanにつき1回Native側へ渡します。Native側はSpanのStart / Endを16 frameの制御グリッドで補間し、グリッド間は係数を保持して、固定Mode数のStereo Cytomic SVF Band-pass Bankで共鳴を計算します。
 
 `structure`は非調和Mode間隔、`brightness`は高次Modeの残留、`decay`は共鳴のDamping、`position`は打撃位置のMode重み、`stereo_width`は偶数次・奇数次ModeのL/R定位を制御します。`mode_count`はCompile時に決まり、Render中に変わらず、Resetでは同じMode数・Sample Rateで初期化し直します。Native Errorや非有限出力時はBufferを無音化してErrorにします。
 
@@ -436,7 +436,7 @@ Compile時に各StepのAsset・Region・Duration・方向・Pitch・Gainを確�
 | Duration | Seconds（Sample Rate基準）またはBeats（Tempo基準）。再生はOne-shotとLoopを選べる |
 | Crossfade | 隣接Stepを定電力で混合 |
 | One-shot終端 | 3 msのCosine Fadeで終端Clickを防ぐ |
-| Loop境界 | 終端5 msでLoop先頭と等電力Crossfadeする |
+| Loop境界 | 終端5 msでLoop先頭と等振幅Crossfadeする |
 | 帯域制限 | Playback Ratioに応じたOctave Mipmapを4点補間で読む |
 | 利用できないStep | 削除せず、Durationを保持した無音Stepとして進行（後続Stepの時間を変えない） |
 | 終了 | 最後のOne-shot Stepを終えてLoop無しならGeneratorを終了。Note Off後は通常のLayer Lifecycleに従う |

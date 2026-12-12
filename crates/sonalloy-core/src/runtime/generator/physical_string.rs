@@ -264,7 +264,8 @@ impl PhysicalStringRuntime {
         if !self.excitation_started {
             let pick_delay =
                 pick_delay_frames(self.pick_position, self.sample_rate_f32, base_start);
-            self.exciter.start(self.note_id, self.velocity, pick_delay);
+            self.exciter
+                .start(self.note_id, self.velocity, Some(pick_delay));
             self.excitation_started = true;
         }
         self.exciter
@@ -495,7 +496,7 @@ fn evaluate_coefficients(
 
 #[cfg(test)]
 mod tests {
-    use super::PhysicalStringRuntime;
+    use super::{COUPLING_SCALE, PhysicalStringRuntime};
     use crate::compiler::{
         CompiledPhysicalExciter, CompiledPhysicalString, CompiledPhysicalStringParameters,
     };
@@ -597,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn coupling_exchanges_energy_between_the_polarizations() {
+    fn coupling_moves_energy_at_the_givens_rotation_scale() {
         let spec = ProcessSpec::new(48_000.0, 8_192, 0, 2).expect("spec");
         let render = |coupling: f32| {
             let mut runtime = PhysicalStringRuntime::new(&compiled(), spec).expect("runtime");
@@ -612,9 +613,11 @@ mod tests {
             .map(|(uncoupled, coupled)| (coupled - uncoupled) * (coupled - uncoupled))
             .sum();
         let energy: f32 = uncoupled.iter().map(|sample| sample * sample).sum();
+        let ratio = difference / energy;
+        let expected_scale = COUPLING_SCALE * COUPLING_SCALE;
         assert!(
-            difference > energy * 1.0e-6,
-            "coupling difference {difference} against energy {energy}"
+            ratio > expected_scale * 0.2,
+            "Givens rotation theta={COUPLING_SCALE} should move roughly theta^2={expected_scale} of the energy, got {ratio}"
         );
     }
 

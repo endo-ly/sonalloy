@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::asset::PreparedAudioSource;
+use crate::asset::{MipReadRegion, PreparedAudioSource};
 use crate::compiler::{
     CompiledSampleDirection, CompiledWaveSequence, CompiledWaveSequenceDuration,
     CompiledWaveSequenceStep, CompiledWaveSequenceStepPlayback,
@@ -373,7 +373,7 @@ impl WaveSequenceRuntime {
         let Some(source) = step.source.as_ref() else {
             return Ok((0.0, 0.0));
         };
-        if step.start_frame >= step.end_frame || step.end_frame > source.frames {
+        if step.start_frame >= step.end_frame || step.end_frame > source.audio().frames {
             return Err(super::invalid_state());
         }
         let ratio = playback_ratio(
@@ -406,7 +406,11 @@ impl WaveSequenceRuntime {
             }
             let fade_frames =
                 region_fade_frames(sample_rate, WAVE_SEQUENCE_END_FADE_SECONDS, length);
-            let samples = source.read_frame(position, ratio, step.start_frame, step.end_frame);
+            let samples = source.read_frame(
+                position,
+                ratio,
+                MipReadRegion::new(step.start_frame, step.end_frame, false),
+            );
             #[allow(clippy::cast_precision_loss)]
             let remaining = match step.playback_direction {
                 CompiledSampleDirection::Forward => step.end_frame as f64 - position,
@@ -501,7 +505,11 @@ fn loop_crossfade(
     fade_frames: usize,
     ratio: f64,
 ) -> (f32, f32) {
-    let tail = source.read_frame(position, ratio, start_frame, end_frame);
+    let tail = source.read_frame(
+        position,
+        ratio,
+        MipReadRegion::new(start_frame, end_frame, false),
+    );
     if fade_frames < 2 || end_frame.saturating_sub(start_frame) < 4 {
         return tail;
     }
@@ -511,7 +519,11 @@ fn loop_crossfade(
     }
     let head_position = start_frame as f64 + (position - fade_start);
     let progress = (position - fade_start) / fade_frames as f64;
-    let head = source.read_frame(head_position, ratio, start_frame, end_frame);
+    let head = source.read_frame(
+        head_position,
+        ratio,
+        MipReadRegion::new(start_frame, end_frame, false),
+    );
     #[allow(clippy::cast_possible_truncation)]
     let head_gain = progress as f32;
     let tail_gain = 1.0 - head_gain;

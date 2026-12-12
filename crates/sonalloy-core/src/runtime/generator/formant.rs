@@ -18,7 +18,6 @@ use super::{
 
 const FORMANT_COUNT: usize = 5;
 const SCHROEDER_REFERENCE_PARTIALS: f64 = 64.0;
-const FORMANT_MIN_ENERGY: f32 = 1.0e-6;
 const ASPIRATION_CENTER_HZ: f32 = 2_200.0;
 const ASPIRATION_Q: f32 = 1.2;
 const ASPIRATION_LEVEL: f32 = 0.18;
@@ -212,7 +211,7 @@ impl FormantRuntime {
                 return Err(ProcessError::InvalidFrequency);
             }
         }
-        let mut energy = 0.0_f32;
+        let mut raw_energy = 0.0_f32;
         for index in 0..self.partial_count {
             let ratio = self.target_ratios[index];
             let frequency = f64::from(base_frequency) * f64::from(ratio);
@@ -221,25 +220,27 @@ impl FormantRuntime {
             }
             #[allow(clippy::cast_possible_truncation)]
             let frequency_hz = frequency as f32;
-            let gain =
-                cascade_envelope(&bands, frequency_hz) * db_to_linear(spectral_tilt * ratio.log2());
-            let gain = gain * alias_fade(frequency, sample_rate);
+            let raw = cascade_envelope(&bands, frequency_hz);
+            if !raw.is_finite() {
+                return Err(super::non_finite());
+            }
+            self.target_gains[index] = raw;
+            raw_energy += raw * raw;
+        }
+        if !raw_energy.is_finite() {
+            return Err(super::non_finite());
+        }
+        let normalization = 1.0 / raw_energy.sqrt().max(1.0e-6);
+        for index in 0..self.partial_count {
+            let ratio = self.target_ratios[index];
+            let frequency = f64::from(base_frequency) * f64::from(ratio);
+            let tilt = db_to_linear(spectral_tilt * ratio.log2());
+            let fade = alias_fade(frequency, sample_rate);
+            let gain = self.target_gains[index] * normalization * tilt * fade;
             if !gain.is_finite() {
                 return Err(super::non_finite());
             }
             self.target_gains[index] = gain;
-            energy += gain * gain;
-        }
-        if !energy.is_finite() {
-            return Err(super::non_finite());
-        }
-        let normalization = if energy >= FORMANT_MIN_ENERGY {
-            1.0 / energy.sqrt()
-        } else {
-            0.0
-        };
-        for gain in &mut self.target_gains[..self.partial_count] {
-            *gain *= normalization;
         }
         self.bank
             .update_targets(&self.target_gains, &self.target_ratios)
@@ -276,8 +277,16 @@ fn schroeder_phases() -> [f32; MAX_PARTIALS] {
 
 #[cfg(test)]
 mod tests {
-    use super::{FORMANT_COUNT, cascade_envelope, geometric_lerp, profile_pair, schroeder_phases};
-    use crate::compiler::{CompiledFormantBand, CompiledFormantProfile};
+    use super::{
+        FORMANT_COUNT, FormantRuntime, alias_fade, cascade_envelope, geometric_lerp, profile_pair,
+        schroeder_phases,
+    };
+    use crate::compiler::{
+        CompiledFormant, CompiledFormantBand, CompiledFormantParameters, CompiledFormantProfile,
+    };
+    use crate::definition::PhaseMode;
+    use crate::parameter::ParameterHandle;
+    use crate::process::ProcessSpec;
     use crate::runtime::dsp::db_to_linear;
 
     #[test]
@@ -310,6 +319,54 @@ mod tests {
         assert_eq!(first.id, "i");
         assert_eq!(second.id, "u");
         assert!((mix - 1.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn alias_fade_attenuates_high_partials_after_normalization() {
+        const TABLE_LENGTH: usize = 4_096;
+        let sine_table = std::sync::Arc::from(
+            (0..=TABLE_LENGTH)
+                .map(|index| (std::f32::consts::TAU * index as f32 / TABLE_LENGTH as f32).sin())
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
+        let band = CompiledFormantBand {
+            frequency_hz: 700.0,
+            bandwidth_hz: 130.0,
+            gain_db: 0.0,
+        };
+        let compiled = CompiledFormant {
+            partial_count: 8,
+            phase_mode: PhaseMode::Reset,
+            profiles: vec![CompiledFormantProfile {
+                id: "test".to_owned(),
+                formants: [band; FORMANT_COUNT],
+            }]
+            .into_boxed_slice(),
+            parameters: CompiledFormantParameters {
+                vowel_position: ParameterHandle::new(0),
+                formant_shift: ParameterHandle::new(1),
+                throat: ParameterHandle::new(2),
+                spectral_tilt: ParameterHandle::new(3),
+                aspiration: ParameterHandle::new(4),
+            },
+            sine_table,
+            layer_hash: 1,
+        };
+        let spec = ProcessSpec::new(48_000.0, 64, 0, 2).expect("spec");
+        let mut runtime = FormantRuntime::new(&compiled, spec).expect("runtime");
+        runtime
+            .update_spectral_controls(20_000.0, 0.0, 0.0, 0.5, 0.0, 48_000.0)
+            .expect("controls update");
+        let fade = alias_fade(20_000.0, 48_000.0);
+        assert!(fade > 0.0 && fade < 1.0);
+        assert!(
+            runtime.target_gains[0] < 0.5,
+            "normalization restored the alias-faded partial: {}",
+            runtime.target_gains[0]
+        );
+        assert_eq!(runtime.target_gains[1], 0.0);
     }
 
     #[test]

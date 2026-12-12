@@ -19,8 +19,9 @@ pub(super) fn alias_fade(frequency: f64, sample_rate: f64) -> f32 {
     let transition =
         (normalized - ALIAS_FADE_START_RATIO) / (ALIAS_FADE_END_RATIO - ALIAS_FADE_START_RATIO);
     #[allow(clippy::cast_possible_truncation)]
-    let gain = f64::midpoint(1.0, (std::f64::consts::PI * transition).cos()) as f32;
-    gain
+    {
+        f64::midpoint(1.0, (std::f64::consts::PI * transition).cos()) as f32
+    }
 }
 
 pub(super) struct PartialBankRuntime {

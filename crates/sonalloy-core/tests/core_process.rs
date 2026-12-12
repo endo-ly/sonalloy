@@ -2106,7 +2106,7 @@ fn sample_normalization_uses_each_zone_or_one_layer_reference() {
     };
     for zone in &zone_sample.zones {
         let prepared = zone.source.as_ref().expect("sample zone is prepared");
-        let peak = match &prepared.channels {
+        let peak = match &prepared.audio().channels {
             sonalloy_core::PreparedAudioChannels::Mono { samples } => samples
                 [zone.playback.start_frame..zone.playback.end_frame]
                 .iter()

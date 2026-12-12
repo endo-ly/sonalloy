@@ -52,7 +52,7 @@ impl ModalRuntime {
     /// Start one note. `velocity` is normalized to the inclusive zero-to-one range by the voice.
     pub(super) fn start(&mut self, note_id: NoteId, velocity: f32) -> Result<(), ProcessError> {
         self.reset()?;
-        self.exciter.start(note_id, velocity, 0);
+        self.exciter.start(note_id, velocity, None);
         Ok(())
     }
 

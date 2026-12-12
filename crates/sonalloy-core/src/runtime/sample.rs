@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::asset::PreparedAudioSource;
+use crate::asset::{MipReadRegion, PreparedAudioSource};
 use crate::compiler::{
     CompiledSample, CompiledSampleDirection, CompiledSampleLoop, CompiledSampleTime,
     CompiledSampleZone, CompiledStretchLatency, CompiledStretchPresetLatency, cents_to_ratio,
@@ -301,12 +301,13 @@ impl SampleRuntime {
             stretch.select(active_preset);
             stretch.reset()?;
         }
-        self.end_fade_frames = rounded_frame_count(source.sample_rate * END_FADE_SECONDS).max(1);
+        self.end_fade_frames =
+            rounded_frame_count(source.audio().sample_rate * END_FADE_SECONDS).max(1);
         self.position = match self.direction {
             CompiledSampleDirection::Forward => self.start_frame as f64,
             CompiledSampleDirection::Reverse => self.end_frame.saturating_sub(1) as f64,
         };
-        self.finished = self.start_frame >= self.end_frame || source.frames == 0;
+        self.finished = self.start_frame >= self.end_frame || source.audio().frames == 0;
         Ok(())
     }
 
@@ -556,8 +557,8 @@ impl SampleRuntime {
                 stretch.input_right[frame] = 0.0;
                 continue;
             }
-            let (start_frame, end_frame) = self.read_bounds();
-            let current = read_frame(source, self.position, start_frame, end_frame, 1.0);
+            let (start_frame, end_frame, wrap) = self.read_bounds(self.position);
+            let current = read_frame(source, self.position, start_frame, end_frame, wrap, 1.0);
             let current = self.crossfaded_frame(source, current, 1.0);
             let stretch = self.stretch_mut()?;
             stretch.input_left[frame] = current.0;
@@ -628,12 +629,13 @@ impl SampleRuntime {
             self.finished = true;
             return (0.0, 0.0);
         }
-        let (start_frame, end_frame) = self.read_bounds();
+        let (start_frame, end_frame, wrap) = self.read_bounds(self.position);
         let current = read_frame(
             source,
             self.position,
             start_frame,
             end_frame,
+            wrap,
             playback_ratio,
         );
         let current = self.crossfaded_frame(source, current, playback_ratio);
@@ -696,12 +698,12 @@ impl SampleRuntime {
                 )
             }
         };
-        let (start_frame, end_frame) = self.read_bounds();
         let other = read_frame(
             source,
             other_position,
-            start_frame,
-            end_frame,
+            loop_region.start_frame,
+            loop_region.end_frame,
+            true,
             playback_ratio,
         );
         (
@@ -710,11 +712,15 @@ impl SampleRuntime {
         )
     }
 
-    fn read_bounds(&self) -> (usize, usize) {
-        self.loop_region
-            .map_or((self.start_frame, self.end_frame), |loop_region| {
-                (loop_region.start_frame, loop_region.end_frame)
-            })
+    #[allow(clippy::cast_precision_loss)]
+    fn read_bounds(&self, position: f64) -> (usize, usize, bool) {
+        if let Some(loop_region) = self.loop_region {
+            if position >= loop_region.start_frame as f64 && position < loop_region.end_frame as f64
+            {
+                return (loop_region.start_frame, loop_region.end_frame, true);
+            }
+        }
+        (self.start_frame, self.end_frame, false)
     }
 
     fn end_fade_gain(&self, next_position: f64) -> f32 {
@@ -846,10 +852,19 @@ fn read_frame(
     position: f64,
     start_frame: usize,
     end_frame: usize,
+    wrap: bool,
     playback_ratio: f64,
 ) -> (f32, f32) {
-    let position = clamp_position(position, start_frame, end_frame);
-    source.read_frame(position, playback_ratio, start_frame, end_frame)
+    let position = if wrap {
+        position
+    } else {
+        clamp_position(position, start_frame, end_frame)
+    };
+    source.read_frame(
+        position,
+        playback_ratio,
+        MipReadRegion::new(start_frame, end_frame, wrap),
+    )
 }
 
 /// Keep a fractional read inside the playable region before band-limited interpolation.
@@ -1096,7 +1111,7 @@ mod tests {
         let first = next_sample(&mut runtime, 2.5);
         let second = next_sample(&mut runtime, 2.5);
         let third = next_sample(&mut runtime, 20.0);
-        assert!(first.is_finite());
+        assert!((first - 0.0).abs() < 1.0e-6);
         assert!(second.is_finite());
         assert!(third.is_finite());
         assert!((runtime.position - 4.0).abs() < 1.0e-6);
@@ -1104,6 +1119,15 @@ mod tests {
         assert!(second < 3.0);
         assert!((third - 2.0).abs() < 1.0e-6);
         assert!(!runtime.is_finished());
+
+        runtime.position = 4.999;
+        let seam_tail = next_sample(&mut runtime, 1.0);
+        runtime.position = 2.0;
+        let seam_head = next_sample(&mut runtime, 1.0);
+        assert!(
+            (seam_tail - seam_head).abs() < 0.01,
+            "loop seam jumps from {seam_tail} to {seam_head}"
+        );
     }
 
     #[test]

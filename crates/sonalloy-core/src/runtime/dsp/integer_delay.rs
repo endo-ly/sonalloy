@@ -11,18 +11,15 @@ impl MonoIntegerDelay {
     /// Allocate a delay whose length can be set per call up to `capacity` frames.
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
-            samples: vec![0.0; capacity.max(1)],
+            samples: vec![0.0; capacity],
             position: 0,
         }
     }
 
     /// Return the value written `delay` frames ago and store `input`.
     ///
-    /// A zero-length tap reports silence because the comb has no delayed copy.
+    /// `delay` must be in `1..capacity`.
     pub(crate) fn process(&mut self, input: f32, delay: usize) -> f32 {
-        if delay == 0 {
-            return 0.0;
-        }
         let length = self.samples.len();
         let read = (self.position + length - delay) % length;
         let delayed = self.samples[read];
