@@ -531,6 +531,8 @@ pub(crate) struct VoiceRuntime {
     targets: VoiceTargetScratch,
     fade_out_total: usize,
     fade_out_remaining: usize,
+    voice_processor_tail_frames: usize,
+    voice_processor_tail_remaining: usize,
     pitch_glide: Smoother,
     pitch_glide_span: ValueSpan,
     analog_drift: AnalogDriftRuntime,
@@ -576,6 +578,8 @@ impl VoiceRuntime {
             targets: VoiceTargetScratch::new(&compiled.layers, &compiled.voice_processors),
             fade_out_total: 0,
             fade_out_remaining: 0,
+            voice_processor_tail_frames: voice_processor_tail_frames(&compiled.voice_processors),
+            voice_processor_tail_remaining: 0,
             pitch_glide: Smoother::new(0.0),
             pitch_glide_span: ValueSpan::linear(0.0, 0.0),
             analog_drift: AnalogDriftRuntime::new(compiled.analog_drift, voice_slot),
@@ -924,6 +928,9 @@ impl VoiceRuntime {
             }
             let mut chunk =
                 self.next_voice_boundary(compiled, frames - offset, sample_rate, tempo_bpm);
+            if !self.has_active_layer() && self.voice_processor_tail_remaining > 0 {
+                chunk = chunk.min(self.voice_processor_tail_remaining);
+            }
             if self.state == VoiceState::FadingOut {
                 chunk = chunk.min(self.fade_out_remaining);
             }
@@ -981,7 +988,7 @@ impl VoiceRuntime {
                 );
             }
             offset += chunk;
-            if !self.has_active_layer()
+            if (!self.has_active_layer() && self.voice_processor_tail_remaining == 0)
                 || (self.state == VoiceState::FadingOut && self.fade_out_remaining == 0)
             {
                 self.reset_to_idle(compiled);
@@ -1068,6 +1075,7 @@ impl VoiceRuntime {
     ) -> Result<(), ProcessError> {
         voice_left[..frames].fill(0.0);
         voice_right[..frames].fill(0.0);
+        let has_active_layer = self.has_active_layer();
         let targets = &self.targets;
         for (index, layer) in self.layers.iter_mut().enumerate() {
             if !layer.active && !layer.delay.has_pending() {
@@ -1153,6 +1161,12 @@ impl VoiceRuntime {
             &mut voice_left[..frames],
             &mut voice_right[..frames],
         )?;
+        if has_active_layer {
+            self.voice_processor_tail_remaining = self.voice_processor_tail_frames;
+        } else {
+            self.voice_processor_tail_remaining =
+                self.voice_processor_tail_remaining.saturating_sub(frames);
+        }
         Ok(())
     }
 
@@ -1174,6 +1188,7 @@ impl VoiceRuntime {
         self.estimated_level = 0.0;
         self.fade_out_total = 0;
         self.fade_out_remaining = 0;
+        self.voice_processor_tail_remaining = 0;
         self.pitch_glide.reset(0.0);
         self.pitch_glide_span = ValueSpan::linear(0.0, 0.0);
         self.pitch_drift = ValueSpan::linear(0.0, 0.0);
@@ -1189,6 +1204,7 @@ impl VoiceRuntime {
         self.processors.reset();
         self.fade_out_total = 0;
         self.fade_out_remaining = 0;
+        self.voice_processor_tail_remaining = 0;
         self.reset_source_state(compiled);
         self.pitch_glide.reset(0.0);
         self.pitch_glide_span = ValueSpan::linear(0.0, 0.0);
@@ -1823,6 +1839,14 @@ impl VoiceRuntime {
     }
 }
 
+/// Frames still buffered inside the voice processor chain when every layer has finished.
+fn voice_processor_tail_frames(processors: &[CompiledProcessor]) -> usize {
+    processors
+        .iter()
+        .map(|processor| processor.processor.intrinsic_latency_frames())
+        .sum()
+}
+
 fn update_estimated_level(current: f32, alpha: f32, sample_peak: f32) -> f32 {
     (current - sample_peak).mul_add(alpha, sample_peak)
 }
@@ -1881,9 +1905,57 @@ fn apply_filter_drift(
 mod tests {
     use super::{
         CosineFade, ESTIMATED_LEVEL_TAU_SECONDS, LayerDelayCompensation, ValueSpan,
-        linear_gain_span, update_estimated_level,
+        linear_gain_span, update_estimated_level, voice_processor_tail_frames,
     };
+    use crate::compiler::{
+        CompiledFlangerProcessor, CompiledGateParameters, CompiledGateProcessor,
+        CompiledModulationDelayParameters, CompiledProcessor, CompiledProcessorKind,
+    };
+    use crate::parameter::ParameterHandle;
     use crate::runtime::modulation::curve_value;
+
+    #[test]
+    fn voice_tail_sums_every_intrinsic_processor_latency() {
+        let flanger = CompiledProcessor {
+            id: "flange".to_owned(),
+            processor: CompiledProcessorKind::Flanger(CompiledFlangerProcessor {
+                delay_frames: 96.0,
+                max_delay_frames: 480,
+                sample_rate: 48_000.0,
+                through_zero: true,
+                dry_delay_frames: 96,
+                latency_frames: 96,
+                parameters: CompiledModulationDelayParameters {
+                    rate_hz: ParameterHandle::new(0),
+                    depth: ParameterHandle::new(1),
+                    feedback: ParameterHandle::new(2),
+                    width: ParameterHandle::new(3),
+                    mix: ParameterHandle::new(4),
+                },
+            }),
+        };
+        let gate = CompiledProcessor {
+            id: "gate".to_owned(),
+            processor: CompiledProcessorKind::Gate(CompiledGateProcessor {
+                hysteresis_db: 2.0,
+                detector_attack_coeff: 0.0,
+                detector_release_coeff: 0.0,
+                attack_coeff: 0.0,
+                hold_frames: 0,
+                release_coeff: 0.0,
+                detector: crate::compiler::CompiledDynamicsDetector::SelfSignal,
+                latency_frames: 48,
+                external_input_alignment_frames: 0,
+                parameters: CompiledGateParameters {
+                    threshold_db: ParameterHandle::new(0),
+                    range_db: ParameterHandle::new(1),
+                },
+            }),
+        };
+
+        assert_eq!(voice_processor_tail_frames(&[flanger, gate]), 144);
+        assert_eq!(voice_processor_tail_frames(&[]), 0);
+    }
 
     #[test]
     fn cosine_fade_matches_the_raised_cosine_curve() {

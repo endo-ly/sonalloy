@@ -2073,6 +2073,11 @@ pub(crate) mod tests {
                     makeup_gain_db: 2.0,
                     mix: 1.0,
                     detector: crate::definition::DynamicsDetectorDefinition::SelfSignal,
+                    detection_mode: crate::definition::CompressorDetectionMode::Peak,
+                    rms_window_ms: 10.0,
+                    sidechain_hpf_hz: 0.0,
+                    stereo_link: 1.0,
+                    auto_release: true,
                 },
             ),
             crate::definition::ProcessorDefinition::Limiter(
@@ -2081,6 +2086,9 @@ pub(crate) mod tests {
                     ceiling_db: -1.0,
                     release_ms: 80.0,
                     input_gain_db: 0.0,
+                    lookahead_ms: 2.5,
+                    true_peak: true,
+                    hold_ms: 2.0,
                 },
             ),
         ];
@@ -2228,6 +2236,11 @@ pub(crate) mod tests {
                     makeup_gain_db: 0.0,
                     mix: 1.0,
                     detector: crate::definition::DynamicsDetectorDefinition::ExternalAudio,
+                    detection_mode: crate::definition::CompressorDetectionMode::Peak,
+                    rms_window_ms: 10.0,
+                    sidechain_hpf_hz: 0.0,
+                    stereo_link: 1.0,
+                    auto_release: true,
                 },
             ),
             crate::definition::ProcessorDefinition::Delay(
@@ -2253,6 +2266,9 @@ pub(crate) mod tests {
                     ceiling_db: -1.0,
                     release_ms: 80.0,
                     input_gain_db: -3.0,
+                    lookahead_ms: 2.5,
+                    true_peak: true,
+                    hold_ms: 2.0,
                 },
             ),
         ];

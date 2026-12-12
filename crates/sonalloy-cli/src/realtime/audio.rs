@@ -1024,6 +1024,9 @@ mod tests {
                 input_gain_db: 0.0,
                 floor_db: -72.0,
                 mix: 1.0,
+                detection_mode: sonalloy_core::EnvelopeDetectionMode::Peak,
+                rms_window_ms: 10.0,
+                curve: 1.0,
             },
         )];
         let spec = ProcessSpec::new(48_000.0, 256, 2, 2).expect("valid process spec");

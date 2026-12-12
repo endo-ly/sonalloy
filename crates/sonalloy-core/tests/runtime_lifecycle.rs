@@ -1048,6 +1048,11 @@ fn publish_rejects_latency_and_external_input_changes_for_reactivation() {
             makeup_gain_db: 2.0,
             mix: 1.0,
             detector: DynamicsDetectorDefinition::ExternalAudio,
+            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            rms_window_ms: 10.0,
+            sidechain_hpf_hz: 0.0,
+            stereo_link: 1.0,
+            auto_release: true,
         },
     )];
     let external_spec = ProcessSpec::new(48_000.0, 64, 2, 2).expect("external process spec");

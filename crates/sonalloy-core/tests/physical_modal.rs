@@ -619,6 +619,11 @@ fn physical_modal_generators_survive_the_existing_processor_chain() {
             makeup_gain_db: 1.0,
             mix: 0.7,
             detector: sonalloy_core::DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            rms_window_ms: 10.0,
+            sidechain_hpf_hz: 0.0,
+            stereo_link: 1.0,
+            auto_release: true,
         }),
     ];
     definition.global_processors = vec![
@@ -647,6 +652,9 @@ fn physical_modal_generators_survive_the_existing_processor_chain() {
             ceiling_db: -1.0,
             release_ms: 80.0,
             input_gain_db: 0.0,
+            lookahead_ms: 2.5,
+            true_peak: true,
+            hold_ms: 2.0,
         }),
     ];
     let diagnostics = definition.validate();

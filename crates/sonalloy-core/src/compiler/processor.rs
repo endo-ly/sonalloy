@@ -10,11 +10,12 @@ use super::{
 };
 use crate::asset::{AssetError, PreparedConvolutionAsset};
 use crate::definition::{
-    BitcrusherProcessorDefinition, ChorusProcessorDefinition, CompressorProcessorDefinition,
-    ConvolutionProcessorDefinition, DelayFeedbackMode, DelayProcessorDefinition,
-    DelayTimeDefinition, DelayTimeUnit, DriveProcessorDefinition, DriveTopologyDefinition,
-    DynamicsDetectorDefinition, EnvelopeTransferProcessorDefinition, EqProcessorDefinition,
-    EqSlopeDefinition, FilterModeDefinition, FilterProcessorDefinition, FlangerProcessorDefinition,
+    BitcrusherProcessorDefinition, ChorusProcessorDefinition, CompressorDetectionMode,
+    CompressorProcessorDefinition, ConvolutionProcessorDefinition, DelayFeedbackMode,
+    DelayProcessorDefinition, DelayTimeDefinition, DelayTimeUnit, DriveProcessorDefinition,
+    DriveTopologyDefinition, DynamicsDetectorDefinition, EnvelopeDetectionMode,
+    EnvelopeTransferProcessorDefinition, EqProcessorDefinition, EqSlopeDefinition,
+    FilterModeDefinition, FilterProcessorDefinition, FlangerProcessorDefinition,
     FormantProcessorDefinition, FormantTopologyDefinition, FrequencyShifterProcessorDefinition,
     FrequencyShifterStereoMode, GateProcessorDefinition, LadderFilterProcessorDefinition,
     LimiterProcessorDefinition, OversamplingModeDefinition, PhaserProcessorDefinition,
@@ -27,6 +28,7 @@ use crate::parameter::{
     ParameterCatalog, ParameterHandle, global_processor_parameter_id, layer_processor_parameter_id,
     voice_processor_parameter_id,
 };
+use crate::runtime::dsp::{SvfCoefficients, SvfMode, TRUE_PEAK_GROUP_DELAY_FRAMES};
 use crate::runtime::processor::biquad::one_pole_coeff;
 
 const MAX_DELAY_RUNTIME_SECONDS: f32 = 16.0;
@@ -296,6 +298,8 @@ pub struct CompiledGateProcessor {
     pub release_coeff: f32,
     /// Detector source.
     pub detector: CompiledDynamicsDetector,
+    /// Carrier delay in frames that lets the detector open before the peak arrives.
+    pub latency_frames: usize,
     /// External input delay required to match the carrier timeline.
     pub external_input_alignment_frames: usize,
     /// Dynamic parameter bindings.
@@ -355,6 +359,12 @@ pub struct CompiledEnvelopeTransferProcessor {
     pub attack_coeff: f32,
     /// Detector release coefficient.
     pub release_coeff: f32,
+    /// Detection law of the external input detector.
+    pub detection_mode: CompiledEnvelopeDetectionMode,
+    /// RMS averaging coefficient.
+    pub rms_coeff: f32,
+    /// Envelope curve exponent.
+    pub curve: f32,
     /// Dynamic parameter bindings.
     pub parameters: CompiledEnvelopeTransferParameters,
     /// External input delay required to match the carrier timeline.
@@ -401,6 +411,8 @@ pub struct CompiledTransientShaperProcessor {
     pub slow_attack_coeff: f32,
     /// Slow detector release coefficient.
     pub slow_release_coeff: f32,
+    /// Output gain smoothing coefficient.
+    pub gain_smooth_coeff: f32,
     /// Dynamic parameter bindings.
     pub parameters: CompiledTransientShaperParameters,
 }
@@ -502,8 +514,24 @@ pub struct CompiledCompressorProcessor {
     pub attack_coeff: f32,
     /// Release coefficient.
     pub release_coeff: f32,
+    /// Fast release coefficient of the program-dependent release.
+    pub release_fast_coeff: f32,
+    /// Slow release coefficient of the program-dependent release.
+    pub release_slow_coeff: f32,
+    /// Program-level averaging coefficient.
+    pub program_coeff: f32,
+    /// Whether the release follows the program level.
+    pub auto_release: bool,
     /// Soft-knee width.
     pub knee_db: f32,
+    /// Detection law of the sidechain detector.
+    pub detection_mode: CompiledCompressorDetectionMode,
+    /// RMS averaging coefficient.
+    pub rms_coeff: f32,
+    /// Sidechain high-pass filter, or `None` for a flat sidechain.
+    pub sidechain_hpf: Option<CompiledTptHpf>,
+    /// Detector link ratio between the channels.
+    pub stereo_link: f32,
     /// Detector source.
     pub detector: CompiledDynamicsDetector,
     /// External input delay required to match the carrier timeline.
@@ -524,10 +552,66 @@ pub struct CompiledLimiterParameters {
 /// Compiled limiter processor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompiledLimiterProcessor {
-    /// Release coefficient.
-    pub release_coeff: f32,
+    /// Lookahead length in frames.
+    pub lookahead_frames: usize,
+    /// Whether the detector interpolates inter-sample peaks.
+    pub true_peak: bool,
+    /// Total algorithmic latency in frames.
+    pub latency_frames: usize,
+    /// Peak hold duration in frames.
+    pub hold_frames: usize,
+    /// Fast release coefficient of the program-dependent release.
+    pub release_fast_coeff: f32,
+    /// Slow release coefficient of the program-dependent release.
+    pub release_slow_coeff: f32,
+    /// Program-level averaging coefficient.
+    pub program_coeff: f32,
     /// Dynamic parameter bindings.
     pub parameters: CompiledLimiterParameters,
+}
+
+/// Detection law used by a compiled compressor sidechain detector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompiledCompressorDetectionMode {
+    /// Instantaneous stereo peak detection.
+    Peak,
+    /// Exponentially smoothed RMS detection.
+    Rms,
+    /// Equal blend of instantaneous peak and RMS detection.
+    PeakRms,
+}
+
+/// Detection law used by a compiled envelope-transfer detector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompiledEnvelopeDetectionMode {
+    /// Instantaneous stereo peak detection.
+    Peak,
+    /// Exponentially smoothed RMS detection.
+    Rms,
+}
+
+/// Second-order Butterworth high-pass used by a sidechain path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompiledTptHpf {
+    coefficients: SvfCoefficients,
+}
+
+impl CompiledTptHpf {
+    pub(crate) fn butterworth(cutoff_hz: f32, sample_rate: f64) -> Self {
+        Self {
+            coefficients: SvfCoefficients::compute(
+                sample_rate,
+                SvfMode::HighPass,
+                cutoff_hz,
+                std::f32::consts::FRAC_1_SQRT_2,
+                0.0,
+            ),
+        }
+    }
+
+    pub(crate) fn coefficients(&self) -> &SvfCoefficients {
+        &self.coefficients
+    }
 }
 
 /// A compiled delay time.
@@ -744,6 +828,8 @@ impl CompiledProcessorKind {
             Self::Flanger(value) => value.latency_frames,
             Self::Convolution(value) => value.latency_frames,
             Self::SpectralMorph(_) => SPECTRAL_MORPH_LATENCY_FRAMES,
+            Self::Limiter(value) => value.latency_frames,
+            Self::Gate(value) => value.latency_frames,
             Self::Filter(_)
             | Self::LadderFilter(_)
             | Self::Drive(_)
@@ -755,12 +841,10 @@ impl CompiledProcessorKind {
             | Self::Phaser(_)
             | Self::Delay(_)
             | Self::Reverb(_)
-            | Self::Gate(_)
             | Self::Vocoder(_)
             | Self::EnvelopeTransfer(_)
             | Self::TransientShaper(_)
-            | Self::Compressor(_)
-            | Self::Limiter(_) => 0,
+            | Self::Compressor(_) => 0,
         }
     }
 }
@@ -946,9 +1030,15 @@ fn compile_processor(
         ProcessorDefinition::TransientShaper(value) => {
             compile_transient_shaper_processor(value, placement, layer_id, catalog, sample_rate)
         }
-        ProcessorDefinition::Compressor(value) => {
-            compile_compressor_processor(value, placement, layer_id, catalog, sample_rate)
-        }
+        ProcessorDefinition::Compressor(value) => compile_compressor_processor(
+            value,
+            placement,
+            layer_id,
+            path,
+            catalog,
+            sample_rate,
+            diagnostics,
+        ),
         ProcessorDefinition::Limiter(value) => {
             compile_limiter_processor(value, placement, layer_id, catalog, sample_rate)
         }
@@ -1368,19 +1458,45 @@ fn compile_frequency_shifter_processor(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_compressor_processor(
     value: &CompressorProcessorDefinition,
     placement: ProcessorPlacement,
     layer_id: Option<&str>,
+    path: &str,
     catalog: &ParameterCatalog,
     sample_rate: f64,
+    diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledProcessorKind {
     let attack_seconds = value.attack_ms / 1_000.0;
     let release_seconds = value.release_ms / 1_000.0;
+    if value.sidechain_hpf_hz > 0.0 {
+        validate_processor_frequency(
+            value.sidechain_hpf_hz,
+            sample_rate,
+            &format!("{path}.sidechain_hpf_hz"),
+            diagnostics,
+        );
+    }
     CompiledProcessorKind::Compressor(CompiledCompressorProcessor {
         attack_coeff: time_constant_coefficient(attack_seconds, sample_rate),
         release_coeff: time_constant_coefficient(release_seconds, sample_rate),
+        release_fast_coeff: time_constant_coefficient(
+            (release_seconds * 0.25).max(0.005),
+            sample_rate,
+        ),
+        release_slow_coeff: time_constant_coefficient(
+            (release_seconds * 2.0).min(4.0),
+            sample_rate,
+        ),
+        program_coeff: time_constant_coefficient(0.200, sample_rate),
+        auto_release: value.auto_release,
         knee_db: value.knee_db,
+        detection_mode: compile_compressor_detection_mode(value.detection_mode),
+        rms_coeff: time_constant_coefficient(value.rms_window_ms / 1_000.0, sample_rate),
+        sidechain_hpf: (value.sidechain_hpf_hz > 0.0)
+            .then(|| CompiledTptHpf::butterworth(value.sidechain_hpf_hz, sample_rate)),
+        stereo_link: value.stereo_link,
         detector: compile_detector(value.detector),
         external_input_alignment_frames: 0,
         parameters: CompiledCompressorParameters {
@@ -1411,8 +1527,25 @@ fn compile_limiter_processor(
     catalog: &ParameterCatalog,
     sample_rate: f64,
 ) -> CompiledProcessorKind {
+    let lookahead_frames = duration_to_frames(value.lookahead_ms / 1_000.0, sample_rate).max(1);
+    let true_peak = value.true_peak;
+    let release_seconds = value.release_ms / 1_000.0;
     CompiledProcessorKind::Limiter(CompiledLimiterProcessor {
-        release_coeff: time_constant_coefficient(value.release_ms / 1_000.0, sample_rate),
+        lookahead_frames,
+        true_peak,
+        latency_frames: lookahead_frames
+            + if true_peak {
+                TRUE_PEAK_GROUP_DELAY_FRAMES
+            } else {
+                0
+            },
+        hold_frames: duration_to_frames(value.hold_ms / 1_000.0, sample_rate),
+        release_fast_coeff: time_constant_coefficient(
+            (release_seconds * 0.25).clamp(0.005, 0.030),
+            sample_rate,
+        ),
+        release_slow_coeff: time_constant_coefficient(release_seconds, sample_rate),
+        program_coeff: time_constant_coefficient(0.250, sample_rate),
         parameters: CompiledLimiterParameters {
             ceiling_db: processor_parameter_handle(
                 catalog,
@@ -1607,6 +1740,7 @@ fn compile_gate_processor(
         hold_frames: duration_to_frames(value.hold_ms / 1_000.0, sample_rate),
         release_coeff: time_constant_coefficient(value.release_ms / 1_000.0, sample_rate),
         detector: compile_detector(value.detector),
+        latency_frames: duration_to_frames(value.lookahead_ms / 1_000.0, sample_rate),
         external_input_alignment_frames: 0,
         parameters: CompiledGateParameters {
             threshold_db: processor_parameter_handle(
@@ -1627,6 +1761,23 @@ fn compile_detector(detector: DynamicsDetectorDefinition) -> CompiledDynamicsDet
     match detector {
         DynamicsDetectorDefinition::SelfSignal => CompiledDynamicsDetector::SelfSignal,
         DynamicsDetectorDefinition::ExternalAudio => CompiledDynamicsDetector::ExternalAudio,
+    }
+}
+
+fn compile_compressor_detection_mode(
+    mode: CompressorDetectionMode,
+) -> CompiledCompressorDetectionMode {
+    match mode {
+        CompressorDetectionMode::Peak => CompiledCompressorDetectionMode::Peak,
+        CompressorDetectionMode::Rms => CompiledCompressorDetectionMode::Rms,
+        CompressorDetectionMode::PeakRms => CompiledCompressorDetectionMode::PeakRms,
+    }
+}
+
+fn compile_envelope_detection_mode(mode: EnvelopeDetectionMode) -> CompiledEnvelopeDetectionMode {
+    match mode {
+        EnvelopeDetectionMode::Peak => CompiledEnvelopeDetectionMode::Peak,
+        EnvelopeDetectionMode::Rms => CompiledEnvelopeDetectionMode::Rms,
     }
 }
 
@@ -1672,6 +1823,9 @@ fn compile_envelope_transfer_processor(
     CompiledProcessorKind::EnvelopeTransfer(CompiledEnvelopeTransferProcessor {
         attack_coeff: time_constant_coefficient(value.attack_ms / 1_000.0, sample_rate),
         release_coeff: time_constant_coefficient(value.release_ms / 1_000.0, sample_rate),
+        detection_mode: compile_envelope_detection_mode(value.detection_mode),
+        rms_coeff: time_constant_coefficient(value.rms_window_ms / 1_000.0, sample_rate),
+        curve: value.curve,
         parameters: CompiledEnvelopeTransferParameters {
             input_gain_db: processor_parameter_handle(
                 catalog,
@@ -1722,6 +1876,7 @@ fn compile_transient_shaper_processor(
         fast_release_coeff: time_constant_coefficient(0.020, sample_rate),
         slow_attack_coeff: time_constant_coefficient(0.020, sample_rate),
         slow_release_coeff: time_constant_coefficient(0.200, sample_rate),
+        gain_smooth_coeff: time_constant_coefficient(0.0015, sample_rate),
         parameters: CompiledTransientShaperParameters {
             attack: processor_parameter_handle(catalog, placement, layer_id, &value.id, "attack"),
             sustain: processor_parameter_handle(catalog, placement, layer_id, &value.id, "sustain"),
@@ -2148,6 +2303,7 @@ mod tests {
                 release_ms: 90.0,
                 range_db: -72.0,
                 detector: crate::definition::DynamicsDetectorDefinition::SelfSignal,
+                lookahead_ms: 2.0,
             }),
             ProcessorDefinition::TransientShaper(TransientShaperProcessorDefinition {
                 id: "shape".to_owned(),
@@ -2185,18 +2341,18 @@ mod tests {
 
         assert_eq!(result.diagnostics, Vec::new());
         assert_eq!(compiled.layer_alignment_latency_frames, 0);
-        assert_eq!(
-            compiled.reported_latency_frames,
-            FREQUENCY_SHIFTER_LATENCY_FRAMES
-        );
         assert!(matches!(
             compiled.layers[0].processors[0].processor,
             CompiledProcessorKind::LadderFilter(_)
         ));
-        assert!(matches!(
-            compiled.voice_processors[0].processor,
-            CompiledProcessorKind::Gate(_)
-        ));
+        let CompiledProcessorKind::Gate(gate) = &compiled.voice_processors[0].processor else {
+            panic!("voice processor must be a gate");
+        };
+        assert_eq!(gate.latency_frames, 96);
+        assert_eq!(
+            compiled.reported_latency_frames,
+            FREQUENCY_SHIFTER_LATENCY_FRAMES + gate.latency_frames
+        );
         assert!(matches!(
             compiled.voice_processors[1].processor,
             CompiledProcessorKind::TransientShaper(_)

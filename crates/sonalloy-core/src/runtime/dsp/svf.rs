@@ -20,7 +20,7 @@ pub(crate) enum SvfMode {
 }
 
 /// Coefficients shared by every channel that uses the same cutoff and resonance.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct SvfCoefficients {
     a1: f64,
     a2: f64,
