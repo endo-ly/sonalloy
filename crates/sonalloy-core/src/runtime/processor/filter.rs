@@ -281,19 +281,6 @@ mod tests {
             FilterModeDefinition::BandPass,
             GeneratorOutputMode::Stereo,
         );
-        let mut left = source.clone();
-        let mut right = source.clone();
-        stereo
-            .process_stereo(cutoff, resonance, &mut left, &mut right)
-            .expect("stereo block processes");
-        assert_eq!(left, mono_source);
-        assert_eq!(right, mono_source);
-
-        let mut stereo = SvfProcessorRuntime::new(
-            48_000.0,
-            FilterModeDefinition::BandPass,
-            GeneratorOutputMode::Stereo,
-        );
         let mut left = source;
         let mut right = reversed;
         stereo

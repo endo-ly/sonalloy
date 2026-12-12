@@ -35,7 +35,7 @@ pub(crate) use convolution::ConvolutionRuntime;
 pub(crate) use delay::StereoDelayRuntime;
 pub(crate) use drive::DriveRuntime;
 pub(crate) use envelope_transfer::EnvelopeTransferRuntime;
-pub(crate) use eq::EqRuntime;
+pub(crate) use eq::{EqRuntime, EqSpans};
 pub(crate) use filter::SvfProcessorRuntime;
 pub(crate) use flanger::FlangerRuntime;
 pub(crate) use formant::FormantProcessorRuntime;
@@ -217,7 +217,7 @@ impl LayerProcessorChain {
                         value,
                         sample_rate,
                         output_mode,
-                    )?)));
+                    ))));
                 }
                 CompiledProcessorKind::Resonator(value) => {
                     runtime.push(LayerProcessorRuntime::Resonator(ResonatorRuntime::new(
@@ -297,11 +297,13 @@ impl LayerProcessorChain {
                         high_q,
                     },
                 ) => runtime.process_mono(
-                    low_gain_db,
-                    mid_gain_db,
-                    high_gain_db,
-                    low_q,
-                    high_q,
+                    EqSpans {
+                        low_gain_db,
+                        mid_gain_db,
+                        high_gain_db,
+                        low_q,
+                        high_q,
+                    },
                     buffer,
                 )?,
                 (
@@ -375,11 +377,13 @@ impl LayerProcessorChain {
                         high_q,
                     },
                 ) => runtime.process_stereo(
-                    low_gain_db,
-                    mid_gain_db,
-                    high_gain_db,
-                    low_q,
-                    high_q,
+                    EqSpans {
+                        low_gain_db,
+                        mid_gain_db,
+                        high_gain_db,
+                        low_q,
+                        high_q,
+                    },
                     left,
                     right,
                 )?,
@@ -803,7 +807,7 @@ impl StereoProcessorChain {
                         value,
                         sample_rate,
                         GeneratorOutputMode::Stereo,
-                    )?)));
+                    ))));
                 }
                 CompiledProcessorKind::Resonator(value) => {
                     runtime.push(StereoProcessorRuntime::Resonator(ResonatorRuntime::new(
@@ -931,11 +935,13 @@ impl StereoProcessorChain {
                         high_q,
                     },
                 ) => runtime.process_stereo(
-                    low_gain_db,
-                    mid_gain_db,
-                    high_gain_db,
-                    low_q,
-                    high_q,
+                    EqSpans {
+                        low_gain_db,
+                        mid_gain_db,
+                        high_gain_db,
+                        low_q,
+                        high_q,
+                    },
                     left,
                     right,
                 )?,
@@ -1131,7 +1137,7 @@ impl StereoProcessorChain {
 mod tests {
     use super::test_support::span;
     use super::{
-        BitcrusherRuntime, CompressorRuntime, DriveRuntime, EqRuntime, ExternalAudioBlock,
+        BitcrusherRuntime, CompressorRuntime, DriveRuntime, EqRuntime, EqSpans, ExternalAudioBlock,
         GeneratorOutputMode, ResonatorRuntime,
     };
     use crate::compiler::{
@@ -1227,16 +1233,17 @@ mod tests {
                         high_q: ParameterHandle::new(4),
                     },
                 };
-                let mut runtime = EqRuntime::new(&compiled, 48_000.0, GeneratorOutputMode::Mono)
-                    .expect("EQ prepares");
+                let mut runtime = EqRuntime::new(&compiled, 48_000.0, GeneratorOutputMode::Mono);
                 for buffer in [left, right] {
                     runtime
                         .process_mono(
-                            span(0.0),
-                            span(0.0),
-                            span(0.0),
-                            span(0.707),
-                            span(0.707),
+                            EqSpans {
+                                low_gain_db: span(0.0),
+                                mid_gain_db: span(0.0),
+                                high_gain_db: span(0.0),
+                                low_q: span(0.707),
+                                high_q: span(0.707),
+                            },
                             buffer,
                         )
                         .expect("EQ processes");
