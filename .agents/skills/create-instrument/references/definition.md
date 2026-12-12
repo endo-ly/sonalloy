@@ -18,6 +18,7 @@
 | `modulation` | SourceとRouteの定義（省略可）。Routeは`depth.value`と`depth.unit`でTargetに直接効く量を指定 |
 | `macros` | 外部から変更できる0〜1のInstrument Parameter（省略可） |
 | `vectors` | LayerのConstant-power Mixを制御するAxis（省略可） |
+| `analog_drift` | VoiceごとのPitch / Filterの揺らぎ（省略可） |
 
 全体の例（Saw Oscillatorの最小構成）：
 
@@ -26,7 +27,7 @@
   "schema_version": 7,
   "metadata": { "name": "Basic Poly Synth", "author": null, "description": "..." },
   "external_audio": null,
-  "performance": { "mode": "polyphonic", "polyphony": 16, "voice_stealing": "quietest_releasing_then_oldest" },
+  "performance": { "mode": "polyphonic", "polyphony": 16, "voice_stealing": "quietest_releasing_then_oldest", "headroom": { "mode": "auto" } },
   "layers": [
     {
       "id": "body",
@@ -36,7 +37,7 @@
       "pan": 0.0,
       "tuning_cents": 0.0,
       "envelope": { "attack_seconds": 0.005, "decay_seconds": 0.18, "sustain_level": 0.65, "release_seconds": 0.3 },
-      "generator": { "oscillator": { "waveform": { "type": "saw" }, "phase_reset": true, "phase": 0.0 } },
+      "generator": { "oscillator": { "waveform": { "type": "saw" }, "phase_mode": "reset", "phase": 0.0 } },
       "processors": []
     }
   ],
@@ -86,15 +87,18 @@ CLIはこれらの項目を使ってBuilt-in Presetを一覧・検索します�
   "mode": "polyphonic",
   "polyphony": 16,
   "voice_stealing": "quietest_releasing_then_oldest",
+  "headroom": { "mode": "auto" },
   "choke_groups": [{ "keys": [42, 44, 46] }]
 }
 ```
+
+`headroom`は全Voiceの合計へ掛けるGainです。`{ "mode": "auto" }`は`polyphony`の逆平方根、`{ "mode": "none" }`は1.0、`{ "mode": "fixed_db", "db": -6.0 }`は指定dB（-24〜0）を使います。省略時は`auto`です。
 
 `choke_groups`は省略可能で、互いに音を止め合うKeyの集合を並べます。Groupに属するKeyのNote Onは、同じGroupのKeyで鳴っているNoteを5msでフェードして止めます。同じKeyの再発音も前の音を止めます。オープンハイハットをクローズドで止めるような、同じ楽器の奏法どうしの関係に使います。各Groupは1個以上のKey（0〜127）を持ち、1つのKeyは1つのGroupにだけ属せます。
 
 ### Monophonic
 
-常に1 Voiceを使い、押下中のNoteは最後に押したものを優先します。`legato: true`では前のNoteを押したまま次のNote Onを送るとEnvelopeとGeneratorを再Triggerせず、`legato: false`では再Triggerします。
+常に1 Voiceを使い、押下中のNoteは最後に押したものを優先します。`legato: true`では前のNoteを押したまま次のNote Onを送るとEnvelopeとGeneratorを再Triggerせず、`legato: false`ではEnvelopeを現在値から再上昇させ、FilterなどのProcessor Stateを保ったまま再Triggerします。Generatorの位相は`phase_mode`に従います。
 
 `portamento`は、前のNoteを押したまま次を鳴らすときと、優先中のNoteを離して別の押下中Noteへ戻るときに適用されます。`legato: false`でも適用されます。譜面ではNoteの発音区間を重ねます。前のNoteを離してから次を鳴らす場合は、ReleaseやSustainの余韻が残っていてもグライドしません。
 
@@ -121,7 +125,7 @@ Layerは「Generator + Layer Processor + ADSR + Gain + Pan」のセットで、T
 | `gain_db` | -60〜12 dB | Layer音量 |
 | `pan` | -1〜1 | 定位。定電力で配置する |
 | `tuning_cents` | 有限値 | 音程（Cent。100 = 半音）。有限で正のPitch比率を計算できる値 |
-| `envelope` | ADSR | 音量の輪郭。Attack / Decay / Sustain / Releaseの4区間 |
+| `envelope` | ADSR | 音量の輪郭。Attack / Decay / Sustain / Releaseと、区間Curve・減衰深度・Declick設定 |
 | `processors` | — | Generator後に直列適用するProcessor Chain。`processors.md`参照 |
 | `generator` | — | 音源。`generators.md`参照 |
 
@@ -144,6 +148,34 @@ Note OnのVelocityは、Layerの発音条件、Generator固有の制御、Modula
 3. Modulation Sourceの`velocity`は、Note Onの値を`0..1`へ正規化したVoice単位の値です。音量を調整する場合はGain ParameterへRouteします。RouteのID、Unit、計算規則は[Modulation仕様](modulation.md)に従います。全体構造の例では、`layer.body.gain`へのRouteがVelocityに応じて最大8 dBを加算します。
 
 Layerの`gain_db`はLayerの基準音量です。Layer構造の例は「全体構造」の`layers[0]`を参照してください。
+
+### ADSR
+
+`envelope`は次のFieldを持ちます。`modulation.sources[].envelope`も同じFieldを持ちます。
+
+| Field | Range | 内容 |
+|---|---|---|
+| `attack_seconds` / `decay_seconds` / `release_seconds` | 0〜30秒 | 各区間の長さ。0秒時はDeclick Floor（0.5ms）を適用 |
+| `sustain_level` | 0〜1 | Sustainの振幅 |
+| `attack_curve` | `logarithmic` / `linear` / `exponential` / `s_curve` | Attackの形。省略時は`logarithmic` |
+| `decay_curve` / `release_curve` | 同上 | DecayとReleaseの形。省略時は`exponential` |
+| `decay_depth_db` | 40〜96 dB | ExponentialとLogarithmicの減衰深度。省略時は60 |
+| `declick` | Boolean | 0秒のAttack / Releaseに0.5msのFloorを適用する。省略時はtrue |
+
+## Analog Drift
+
+`analog_drift`はVoiceごとにPitchとFilterの緩やかな揺らぎを加えます。省略時は無効です。
+
+```json
+"analog_drift": { "pitch_cents": 3.0, "filter_cents": 15.0, "rate_hz": 0.18, "seed": 4705770456652137554 }
+```
+
+| Field | Range | 内容 |
+|---|---|---|
+| `pitch_cents` | 0〜25 | Pitch揺らぎの振幅（Cent）。省略時は3.0 |
+| `filter_cents` | 0〜100 | Filter Cutoff揺らぎの振幅（Cent）。省略時は15.0 |
+| `rate_hz` | 0.02〜2.0 | 揺らぎの更新速度。省略時は0.18 |
+| `seed` | u64 | 決定論的なSeed。省略時は`4705770456652137554`（`0x414E414C4F474452`） |
 
 Open HatとClosed Hatのような排他発音では、別々のNote範囲を持つLayerに同じ`choke_group: "hats"`を指定します。実際に発音するLayerだけがChokeを起こし、同Groupの古いLayerはADSRのRelease設定によらず5msで停止します。Voice内の他GroupのLayerとGlobal Processorの残響は継続します。`performance.choke_groups`も宣言した場合は、Keyに応じたNote全体の停止も適用されます。
 
@@ -236,9 +268,10 @@ VectorはLayerをConstant-powerで混ぜる専用機能です。2-WayのParamete
 |---|---|
 | dB → Gain | `gain_db`を線形Gainへ |
 | cent → 音程比 | `tuning_cents`を再生速度の比へ |
-| ADSRの秒 → Frame数 | Sample Rateに依存するFrame数へ |
+| ADSRの秒 → Frame数 | Sample Rateに依存するFrame数へ。0秒のAttack / ReleaseはDeclick Floor（0.5 ms）以上にする |
 | Granular Regionの秒 → Frame数 | Prepared Audio内の固定Regionへ |
 | Filter Cutoff | Sample Rateの上限へ制限 |
+| Polyphony Headroom | `auto`は`polyphony`の逆平方根、`fixed_db`はdBから線形Gainへ |
 | Parameter一覧 | LayerとProcessorのDynamic Parameterへ、安定ID・範囲・Scale・Smoothingを割り当て |
 | Modulation | SourceをTableへ、RouteのDepthをTargetのNativeまたはLog2 Domainへ解決 |
 

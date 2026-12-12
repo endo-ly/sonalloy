@@ -45,7 +45,7 @@
         "operator_modulation": {
           "mode": "phase",
           "algorithm": "two_stacks",
-          "phase_reset": true,
+          "phase_mode": "reset",
           "unison": null,
           "operators": [
             {
@@ -148,7 +148,7 @@
           "waveform": {
             "type": "triangle"
           },
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0
         }
       },

@@ -2,7 +2,10 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{LayerDefinition, LayerId, validate_finite, validate_range};
+use super::{
+    AdsrCurve, LayerDefinition, LayerId, default_adsr_attack_curve, default_adsr_decay_depth_db,
+    default_adsr_declick, default_adsr_exponential_curve, validate_finite, validate_range,
+};
 use crate::diagnostics::{Diagnostic, DiagnosticCode};
 use crate::parameter::{BUILTIN_SOURCE_IDS, ModulationUnit, is_component_id, is_parameter_id};
 
@@ -70,6 +73,22 @@ pub struct LfoDefinition {
     pub rate: ModulationRateDefinition,
     /// Initial phase in the half-open zero-to-one range.
     pub phase: f32,
+    /// Phase behavior at Note On.
+    #[serde(default)]
+    pub phase_mode: LfoPhaseMode,
+}
+
+/// Phase behavior of an LFO at Note On.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LfoPhaseMode {
+    /// Restart at the configured initial phase.
+    #[default]
+    Reset,
+    /// Continue on the instrument-wide phase shared by every voice.
+    FreeRun,
+    /// Derive a fresh deterministic phase from the note and source identity.
+    RandomDeterministic,
 }
 
 /// Rate unit used by periodic and stepped modulation sources.
@@ -169,6 +188,9 @@ pub struct StepModulatorDefinition {
     pub values: Vec<f32>,
     /// Step rate.
     pub rate: ModulationRateDefinition,
+    /// Slew time applied to each step transition in seconds.
+    #[serde(default)]
+    pub slew_seconds: f32,
 }
 
 /// Deterministic sample-and-hold modulation source.
@@ -181,6 +203,9 @@ pub struct SampleHoldDefinition {
     pub seed: u64,
     /// Update rate.
     pub rate: ModulationRateDefinition,
+    /// Slew time applied to each held transition in seconds.
+    #[serde(default)]
+    pub slew_seconds: f32,
 }
 
 /// Deterministic smooth-random modulation source.
@@ -269,6 +294,21 @@ pub struct ModEnvelopeDefinition {
     pub sustain_level: f32,
     /// Release duration in seconds.
     pub release_seconds: f32,
+    /// Attack segment shape.
+    #[serde(default = "default_adsr_attack_curve")]
+    pub attack_curve: AdsrCurve,
+    /// Decay segment shape.
+    #[serde(default = "default_adsr_exponential_curve")]
+    pub decay_curve: AdsrCurve,
+    /// Release segment shape.
+    #[serde(default = "default_adsr_exponential_curve")]
+    pub release_curve: AdsrCurve,
+    /// Decay depth of logarithmic and exponential curves in decibels.
+    #[serde(default = "default_adsr_decay_depth_db")]
+    pub decay_depth_db: f32,
+    /// Whether zero-duration attack and release use the declick floor.
+    #[serde(default = "default_adsr_declick")]
+    pub declick: bool,
 }
 
 /// Note-scoped deterministic random source settings.
@@ -407,6 +447,7 @@ fn validate_modulation_sources(
                     &format!("modulation.sources[{index}].rate"),
                     value.rate,
                 );
+                validate_slew(diagnostics, index, value.slew_seconds);
             }
             ModulationSourceDefinition::SampleHold(value) => {
                 sample_hold_count += 1;
@@ -415,6 +456,7 @@ fn validate_modulation_sources(
                     &format!("modulation.sources[{index}].rate"),
                     value.rate,
                 );
+                validate_slew(diagnostics, index, value.slew_seconds);
             }
             ModulationSourceDefinition::SmoothRandom(value) => {
                 smooth_random_count += 1;
@@ -805,6 +847,23 @@ fn validate_modulation_envelope(
         0.0..=1.0,
         "modulation envelope sustain must be finite and between 0 and 1",
     );
+    validate_range(
+        diagnostics,
+        format!("modulation.sources[{index}].decay_depth_db"),
+        envelope.decay_depth_db,
+        40.0..=96.0,
+        "modulation envelope decay_depth_db must be finite and between 40 and 96 dB",
+    );
+}
+
+fn validate_slew(diagnostics: &mut Vec<Diagnostic>, index: usize, slew_seconds: f32) {
+    validate_range(
+        diagnostics,
+        format!("modulation.sources[{index}].slew_seconds"),
+        slew_seconds,
+        0.0..=5.0,
+        "slew_seconds must be finite and between 0 and 5 seconds",
+    );
 }
 
 #[cfg(test)]
@@ -853,6 +912,7 @@ mod tests {
                     value: 0.0,
                     unit: ModulationRateUnit::PerSecond,
                 },
+                slew_seconds: 0.0,
             })],
             routes: Vec::new(),
         });
@@ -897,6 +957,7 @@ mod tests {
                             unit: ModulationRateUnit::PerSecond,
                         },
                         phase: 0.0,
+                        phase_mode: crate::definition::LfoPhaseMode::Reset,
                     })
                 })
                 .collect(),

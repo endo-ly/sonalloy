@@ -48,9 +48,38 @@ impl DcBlocker {
     }
 }
 
+/// First-order DC blocker applied to a stereo pair.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StereoDcBlocker {
+    left: DcBlocker,
+    right: DcBlocker,
+}
+
+impl StereoDcBlocker {
+    /// Create a stereo blocker with the requested cutoff frequency in Hz.
+    pub(crate) fn new(sample_rate: f64, cutoff_hz: f64) -> Self {
+        Self {
+            left: DcBlocker::new(sample_rate, cutoff_hz),
+            right: DcBlocker::new(sample_rate, cutoff_hz),
+        }
+    }
+
+    /// Clear the stored history of both channels.
+    pub(crate) fn reset(&mut self) {
+        self.left.reset();
+        self.right.reset();
+    }
+
+    /// Filter one stereo sample.
+    #[inline]
+    pub(crate) fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
+        (self.left.process(left), self.right.process(right))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::DcBlocker;
+    use super::{DcBlocker, StereoDcBlocker};
 
     const SAMPLE_RATE: f64 = 48_000.0;
 
@@ -118,6 +147,35 @@ mod tests {
             imaginary -= f64::from(*sample) * phase.sin();
         }
         imaginary.atan2(real) + 0.5 * std::f64::consts::PI
+    }
+
+    #[test]
+    fn global_dc_blocker_removes_dc_and_passes_audio_band() {
+        let mut blocker = StereoDcBlocker::new(SAMPLE_RATE, 7.0);
+        let mut dc_left = vec![0.0; 48_000];
+        let mut dc_right = vec![0.0; 48_000];
+        for (left, right) in dc_left.iter_mut().zip(&mut dc_right) {
+            (*left, *right) = blocker.process(0.5, -0.25);
+        }
+        assert!(dc_left[24_000..].iter().all(|sample| sample.abs() < 1.0e-4));
+        assert!(
+            dc_right[24_000..]
+                .iter()
+                .all(|sample| sample.abs() < 1.0e-4)
+        );
+
+        let mut blocker = StereoDcBlocker::new(SAMPLE_RATE, 7.0);
+        let mut output = vec![0.0; 48_000];
+        for (index, sample) in output.iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let phase = std::f32::consts::TAU * 1_000.0 * index as f32 / 48_000.0;
+            let (left, _) = blocker.process(phase.sin(), phase.sin());
+            *sample = left;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let input_rms = std::f32::consts::FRAC_1_SQRT_2;
+        let gain_db = 20.0 * (rms(&output[4_800..]) / input_rms).log10();
+        assert!(gain_db.abs() < 0.02, "gain {gain_db} dB");
     }
 
     #[test]

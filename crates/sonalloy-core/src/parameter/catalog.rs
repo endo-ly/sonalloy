@@ -1508,7 +1508,7 @@ mod tests {
         source.layers[0].generator =
             GeneratorDefinition::Oscillator(crate::definition::OscillatorDefinition {
                 waveform: OscillatorWaveform::Pulse { pulse_width: 0.25 },
-                phase_reset: true,
+                phase_mode: crate::definition::PhaseMode::Reset,
                 phase: 0.0,
                 hard_sync: Some(crate::definition::HardSyncDefinition { ratio: 3.0 }),
                 waveshaping: Some(crate::definition::WaveshapingDefinition { amount: 0.25 }),
@@ -1518,6 +1518,7 @@ mod tests {
                 unison: Some(crate::definition::UnisonDefinition {
                     voices: 5,
                     detune_cents: 18.0,
+                    detune_curve: crate::definition::UnisonDetuneCurve::SuperSaw,
                     stereo_spread: 0.8,
                     phase_spread: 0.2,
                 }),
@@ -1591,6 +1592,11 @@ mod tests {
                 decay_seconds: 0.1,
                 sustain_level: 0.5,
                 release_seconds: 0.1,
+                attack_curve: crate::definition::AdsrCurve::Logarithmic,
+                decay_curve: crate::definition::AdsrCurve::Exponential,
+                release_curve: crate::definition::AdsrCurve::Exponential,
+                decay_depth_db: 60.0,
+                declick: true,
             },
         };
         let mut operators = vec![operator; 4];
@@ -1603,10 +1609,11 @@ mod tests {
                 mode: crate::definition::OperatorModulationMode::Phase,
                 algorithm: crate::definition::OperatorAlgorithm::Stack4,
                 operators,
-                phase_reset: true,
+                phase_mode: crate::definition::PhaseMode::Reset,
                 unison: Some(crate::definition::UnisonDefinition {
                     voices: 4,
                     detune_cents: 12.0,
+                    detune_curve: crate::definition::UnisonDetuneCurve::SuperSaw,
                     stereo_spread: 0.7,
                     phase_spread: 0.4,
                 }),

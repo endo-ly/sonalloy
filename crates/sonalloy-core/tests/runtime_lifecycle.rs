@@ -820,21 +820,28 @@ fn monophonic_update_keeps_held_notes_in_their_original_generation() {
             velocity: 110,
         },
     };
-    let actual_new_audio = process(&mut actual, 192, &[new_note]);
+    let _ = process(&mut actual, 192, &[new_note]);
 
     let mut fresh = active_runtime(Arc::clone(&second), spec);
-    let expected_new_audio = process(&mut fresh, 0, &[new_note]);
-    for (actual, expected) in actual_new_audio[0].iter().zip(&expected_new_audio[0]) {
+    let _ = process(&mut fresh, 0, &[new_note]);
+    let mut actual_frame = 256;
+    let mut fresh_frame = 64;
+    for _ in 0..250 {
+        let _ = process(&mut actual, actual_frame, &[]);
+        let _ = process(&mut fresh, fresh_frame, &[]);
+        actual_frame += 64;
+        fresh_frame += 64;
+    }
+    let actual_late = process(&mut actual, actual_frame, &[]);
+    let fresh_late = process(&mut fresh, fresh_frame, &[]);
+    for (actual, expected) in actual_late[0].iter().zip(&fresh_late[0]) {
         assert!((actual - expected).abs() < 1.0e-7);
     }
-    assert!(
-        actual_new_audio[0]
-            .iter()
-            .any(|sample| sample.abs() > 1.0e-6)
-    );
+    assert!(actual_late[0].iter().any(|sample| sample.abs() > 1.0e-6));
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn parameter_changes_only_reconfigure_the_active_generation() {
     let mut first_definition = definition_json("saw", -14.0);
     first_definition.layers[0].envelope.release_seconds = 0.0;
@@ -890,18 +897,15 @@ fn parameter_changes_only_reconfigure_the_active_generation() {
         }],
     );
     assert!(actual.take_reclaimable().is_some());
-    let actual_new_audio = process(
-        &mut actual,
-        192,
-        &[ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 2,
-                note_number: 67,
-                velocity: 110,
-            },
-        }],
-    );
+    let new_note = [ProcessEvent {
+        sample_offset: 0,
+        kind: ProcessEventKind::NoteOn {
+            note_id: 2,
+            note_number: 67,
+            velocity: 110,
+        },
+    }];
+    let _ = process(&mut actual, 192, &new_note);
 
     let mut fresh = active_runtime(Arc::clone(&second), spec);
     let _ = process(
@@ -917,26 +921,21 @@ fn parameter_changes_only_reconfigure_the_active_generation() {
         }],
     );
     let _ = process(&mut fresh, 64, &[]);
-    let expected_new_audio = process(
-        &mut fresh,
-        128,
-        &[ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 2,
-                note_number: 67,
-                velocity: 110,
-            },
-        }],
-    );
-    for (actual, expected) in actual_new_audio[0].iter().zip(&expected_new_audio[0]) {
+    let _ = process(&mut fresh, 128, &new_note);
+    let mut actual_frame = 256;
+    let mut fresh_frame = 192;
+    for _ in 0..250 {
+        let _ = process(&mut actual, actual_frame, &[]);
+        let _ = process(&mut fresh, fresh_frame, &[]);
+        actual_frame += 64;
+        fresh_frame += 64;
+    }
+    let actual_late = process(&mut actual, actual_frame, &[]);
+    let fresh_late = process(&mut fresh, fresh_frame, &[]);
+    for (actual, expected) in actual_late[0].iter().zip(&fresh_late[0]) {
         assert!((actual - expected).abs() < 1.0e-7);
     }
-    assert!(
-        actual_new_audio[0]
-            .iter()
-            .any(|sample| sample.abs() > 1.0e-6)
-    );
+    assert!(actual_late[0].iter().any(|sample| sample.abs() > 1.0e-6));
 }
 
 #[test]

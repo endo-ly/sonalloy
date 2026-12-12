@@ -67,12 +67,12 @@ Envelope Followerの値はInstrument ScopeのSourceとしてRouteへ供給され
 ### 発音（Note On）
 
 1. Trigger条件（Event・Key・Velocity）に合うLayerを持つNoteだけを受け付けます
-2. Keyが`performance.choke_groups`に属する場合は、同Groupの鳴っているNoteを5msでフェードし、同Groupの待機Noteを取り消します。他Groupの待機Noteは保持します
+2. Keyが`performance.choke_groups`に属する場合は、同Groupの鳴っているNoteを5msでフェードします
 3. Voiceを1つ選びます。Note Chokeで再利用できるVoiceを優先し、なければ空きVoice（Idle）、音量の最も小さいReleasing、最古のActiveの順に選びます
 4. `note_on`のLayerを開始し、`note_off`のLayerは対応するNote Offまで待機させます。待機Layerは音を出さずNote IDだけ保持します
-5. 発音中のVoiceを再利用するときは、古い音を5msでフェードしてから新しいNoteを開始します
+5. 発音中のVoiceを再利用するときは、古いVoiceを予備のDrain枠へ移して5msのRaised Cosineでフェードし、新しいNoteを同じFrameから開始します。発音開始の遅延はありません
 
-`choke_group`を持つLayerが発音すると、同じGroupの古いLayerだけを5msで消音します。ADSRのReleaseとは独立しており、Voice内の別GroupのLayerとGlobal Processorの残響は継続します。TriggerやSample Zoneに一致する発音LayerだけがChokeを起こし、Voice Stealingで開始を待つ古い同GroupのLayerも取り消します。消音済みLayerはNote OffやSustainで再開しません。
+`choke_group`を持つLayerが発音すると、同じGroupの古いLayerだけを5msのRaised Cosineで消音します。ADSRのReleaseとは独立しており、Voice内の別GroupのLayerとGlobal Processorの残響は継続します。TriggerやSample Zoneに一致する発音LayerだけがChokeを起こします。消音済みLayerはNote OffやSustainで再開しません。
 
 ### Voiceの中の信号経路
 
@@ -103,12 +103,14 @@ flowchart TD
 
 | 段階 | 振る舞い |
 |---|---|
-| **ADSR** | Note OnでAttackから始まり、Decayを経てSustainで待機する。Sustain中のKey Upでは待機し、実際のRelease位置（通常のNote OffまたはPedal Up）で現在値からReleaseへ進む。長さ0の区間は飛ばす |
-| **Gain** | Base値とRouteをdB Domainで加算してClampし、線形Gainへ変換する。ADSRとDynamic Gainを順に乗算する |
-| **Pan** | 定電力で左右へ振り分ける |
+| **ADSR** | Note OnでAttackから始まり、Decayを経てSustainで待機する。Sustain中のKey Upでは待機し、実際のRelease位置（通常のNote OffまたはPedal Up）で現在値からReleaseへ進む。Attack / Decay / ReleaseはLogarithmic・Linear・Exponential・S-Curveから選び、ExponentialとLogarithmicの減衰深度は`decay_depth_db`で決まる。0秒のAttackとReleaseには0.5msのDeclick Floorを適用し、`declick: false`のときだけ0フレームにする |
+| **Gain** | Base値とRouteをdB Domainで加算してClampし、線形Gainへ変換する。ADSRとDynamic Gainを順に乗算し、dBの変化は聴感上一定のGeometric補間で適用する |
+| **Pan** | Mono Generatorは定電力Pan、Stereo GeneratorはCombined Panで左右へ振り分ける。Combined Panは中央でMono Panと同じ0.00 dBになり、Hard Panでも両Channelの情報を失わない |
 | **Tuning** | Base値とRouteをCentで加算し、Oscillatorの周波数またはSampleの再生速度へ変換する |
 | **Processor** | 各配置で使える種類とFieldは[`references/processors.md`](../.agents/skills/create-instrument/references/processors.md)を参照。Dynamic ParameterはBlock内で滑らかに変化する。Modulation FXはGlobal Chainに1つのStateを共有し、Dynamicsは左右のPeakをリンクして判定する。Stereo GeneratorのLayer Stateは左右独立で、Mono GeneratorではMono側だけを確保する |
+| **Voice Headroom** | 全Voiceの合計へ`performance.headroom`のGainを乗算する。`auto`は`polyphony`の逆平方根、`none`は1.0、`fixed_db`は指定dBを使う |
 | **Global Tail** | Global Delay・Reverb・Chorus・Flanger・PhaserはActive Voiceがいなくても毎Block処理する。Noteの終了やVoice Stealingで停止・初期化されない |
+| **DC Blocker** | Global Processor Chainの後、最終出力へ7 Hzの1次High-passを適用する。Generation切替でも同じFilter Stateを連続して使う |
 
 ### Note Off、Sustain、Stealing、Choke
 
@@ -118,10 +120,9 @@ flowchart TD
 | Note Off（Sustain Down） | Key状態だけ解除し、VoiceはActiveのまま保持。Layer ADSR、Modulation Envelope、待機Layerの開始は行わない |
 | Pedal Up | Key Up済みで保持中のVoiceへ、Note Offと同じRelease処理を適用。Keyが押下中のVoiceはReleaseしない |
 | Note Off（待機Layerあり） | 待機していた`note_off` Layerを独立したADSRのAttackから開始。待機Layerがある間は、Note On Layerが先に終了してもVoiceを保持 |
-| Steal開始 | 古い音を5msで音量ゼロへFade。Steal中の待機Layerは発音しない |
-| Steal中のNote Off | 待機中の新しいNoteをキャンセルできる |
-| Steal完了 | 待機していたNoteを開始し、待機状態を破棄 |
-| Choke | 同じChoke GroupのNote Onで、鳴っている音を5msで音量ゼロへFadeしてIdleへ戻す。Steal中に待機しているNoteが同じGroupならキャンセルする |
+| Steal開始 | 古いVoiceをDrain枠へ移し、Raised Cosineで5msかけてフェードする。新しいNoteは同じFrameから発音する |
+| Steal完了 | Drain VoiceのFadeが終わったらDrain枠をIdleへ戻す |
+| Choke | 同じChoke GroupのNote Onで、鳴っているNoteを5msで音量ゼロへFadeする。Voiceを再利用する場合は古いVoiceをDrain枠へ移し、新しいNoteを同じFrameから開始する |
 | Voiceの解放 | Active Layerと待機Layerがすべて終わったらIdleへ戻る |
 
 ```mermaid
@@ -132,12 +133,12 @@ stateDiagram-v2
     Active --> Releasing: Note Off（Sustain Up）
     Active --> Releasing: Pedal Up（Key Up済み）
     Releasing --> Idle: Release完了
-    Active --> FadingOut: 別のNoteに奪われる
     Active --> FadingOut: 同じChoke GroupのNote On
     Releasing --> FadingOut: 同じChoke GroupのNote On
-    FadingOut --> Active: Fade完了で新しいNoteを開始
-    FadingOut --> Idle: Fade完了で待機Noteなし（Choke、またはキャンセル）
+    FadingOut --> Idle: Fade完了
 ```
+
+Voice StealingではVoice SlotそのものをDrain枠へ退避するため、Active、Releasing、FadingOutのどの状態からでも新しいNoteを0フレーム遅延で開始できます。Drain Voiceは最大16枠をPrepare時に確保し、`polyphony`が16未満なら同時発音数分だけ用意します。
 
 Sustain Down中のNote OffはReleaseを保留するだけなので、VoiceはActiveのまま残ります。保留中かどうかはKeyの押下状態とPedalの状態で管理し、保留中のVoiceも通常どおりVoice Stealingの対象です。
 
@@ -145,7 +146,7 @@ Sustain Down中のNote OffはReleaseを保留するだけなので、VoiceはAct
 
 PolyphonicではNoteごとにVoiceを割り当てます。MonophonicではVoiceを1つだけ使い、最後に押されたNoteを発音します。Current Noteを離したときに他のHeld Noteがあれば、最後に押されたHeld Noteへ戻ります。Sustainだけで保持されている音はHeld Noteではないため、新しいNoteとのLegato接続には使いません。
 
-Monophonicの`legato`が有効なConnected Transitionでは、同じVoiceのGenerator、Layer / Voice Processor、Envelope、Modulation Sourceを継続し、Note ID・Note Number・Velocityだけを更新します。`legato`が無効なら新しいNoteとして再発音します。Note-off Trigger Layerは実際にReleaseへ入るNote Offでだけ開始します。
+Monophonicの`legato`が有効なConnected Transitionでは、同じVoiceのGenerator、Layer / Voice Processor、Envelope、Modulation Sourceを継続し、Note ID・Note Number・Velocityだけを更新します。`legato`が無効な場合もVoice・Layer Processor・Delay CompensationのStateを保持し、ADSRを現在値から再上昇させます。Generatorの位相は`phase_mode`に従い、`reset`と`random_deterministic`だけがNoteごとに初期化します。Note-off Trigger Layerは実際にReleaseへ入るNote Offでだけ開始します。
 
 PortamentoはConnected TransitionとHeld Noteへの復帰にだけ適用され、Cents Domainで現在のPitchから新しいNoteへ滑らかに移動します。通常のLayer TuningやそのModulation Routeとは別に合成されるため、専用Parameterはありません。Sustainだけで残ったVoiceからの新しいNoteはFresh Startです。
 
@@ -155,16 +156,24 @@ PortamentoはConnected TransitionとHeld Noteへの復帰にだけ適用され�
 
 | 要素 | 振る舞い |
 |---|---|
-| **Base Parameter** | Descriptorで変換したControl値をSmootherへ入れ、各ParameterのSmoothing時間でTargetへ近づける |
+| **Base Parameter** | Descriptorで変換したControl値をParameter Smootherへ入れ、各ParameterのSmoothing時間を時定数とする1次IIRでTargetへ近づける。Exponential Smoothingは4 Frameの線形Segmentとして描画するため、Blockの分割方法によらず同じSample値になる |
 | **Route** | 同じTargetについてDefinition順に、Curve後のSourceへDepthを掛けて加算する。`depth_control: "mod_wheel"`があるRouteは、さらに共有Mod Wheelを倍率として使う。Linear TargetはNative Domain、Log2 TargetはOctave Domainで合計し、Targetの定義域に従って適用する |
-| **Parameter Span** | 最大32 Frame単位で全Voiceへ同じ値を渡す。VoiceごとのSourceはVoice単位でSpanを計算する |
+| **Parameter Span** | 最大32 Frame単位で全Voiceへ同じ値を渡す。高速なLFO、短いModulation Envelope、Envelope Follower、32 Frame以下のStep、動作中のParameter Smoothing、Analog Driftがあるときは4 Frame単位へ細分化する。Span境界とAnalog Driftの評価点は絶対Frame位置の4 Frame格子に整列する |
 | **Sourceの所属** | `velocity`・`key_tracking`・LFO・Modulation Envelope・Random・MSEG・Step・Sample & Hold・Smooth RandomはVoiceごと。Pitch Bend・Mod Wheel・Aftertouch・Macro・Beat Phase・Bar Phaseは全Voiceで共有するInstrument Source |
 | **Note Off伝播** | Layer ADSR・Operator ADSR・Modulation Envelopeへ伝える。LFOとRandomはVoiceの終了まで保持し、終了時に初期値へ戻す |
 | **Reset** | Base Parameter、Macro、Vector Axis、External Control、Held Note、Portamentoを定義の初期状態へ戻す |
 
+### Analog Drift
+
+`analog_drift`を指定すると、Voiceごとに決定論的なPitchとFilterの揺らぎを加えます。`seed`、`voice_slot`、`note_id`、Channelから作る乱数を`rate_hz`で補間し、`pitch_cents`をLayer Tuningへ、`filter_cents`をFilter系ProcessorのCutoffへ乗算します。Driftは絶対4 Frame格子で評価し、その4 Frame区間では一定値として適用するため、Blockの分割方法によらず同じSample値になります。
+
+### LFO位相モード
+
+LFOは`phase_mode`でNote開始時の位相を決めます。`reset`は定義した初期位相へ戻し、`random_deterministic`はNote IDとSource IDから決定的な位相を作り、`free_run`はInstrument全体で共有する位相をNoteをまたいで進めます。`free_run`の位相はVoiceではなくGenerationが保持するため、同時に鳴るVoiceは同じ位相を参照し、Blockの分割方法にも依存しません。
+
 連続するParameterはSpan内でStart / Endの値を受け取り、各Sampleへ補間します。Linear ScaleはNative Unitで線形補間し、Log2 ScaleはNative Unitで等比補間します。どちらも正規化座標での移動がSpan内で保たれるため、Parameter Change、Parameter Ramp、Modulation RouteのいずれでもNative Unitへの変換時刻に依存しない結果になります。Processorの種類・配置・順序、Filter Mode、EQ周波数、Delay容量などCompile時に決まる値は、Process中に変更できません。
 
-Parameter RampはEvent位置で開始値を直ちに適用し、指定された正のFrame数で終了値へ到達します。正規化座標で線形に進むため、Log2 ScaleのParameterではNative Unitで等比的に変化し、開始と終了のFrame位置と値はDurationによらず正確です。指定Durationが通常のSmoothingより優先され、後続のChangeまたはRampが同じParameterの進行を置き換えます。Mod WheelのDepth制御は既存のControl Smoothingを使い、Wheelをゼロへ下げてもVoiceのLFO位相は進み続けます。
+Parameter Rampはその時点の実効値から開始し、指定された正のFrame数で終了値へ到達します。開始値はEventに含めず、常に現在値へ連続して接続するため、進行中のRampやSmoothingを置き換えてもStep Jumpは生じません。正規化座標で線形に進むため、Log2 ScaleのParameterではNative Unitで等比的に変化し、開始と終了のFrame位置と値はDurationによらず正確です。Mod WheelのDepth制御は共有Control Smoothingを使い、Wheelをゼロへ下げてもVoiceのLFO位相は進み続けます。
 
 Pitch Offsetは外部Controlの0〜1区間を超える値も保持し、実周波数へ変換した段階でGeneratorのDSP境界を適用します。Panなど定義域を持つParameterはRoute加算後にその範囲へ収めます。Routeの加算順と値域の適用は、BlockやVoiceへの分割に依存しません。Control変換と加算の契約は`references/modulation.md`を参照してください。
 
@@ -176,9 +185,9 @@ RealtimeでもOfflineでも、Coreは次の契約に従います。ここがCore
 
 | フェーズ | 内容 |
 |---|---|
-| Prepare | 同時発音数分のVoiceを作り、Scratch Buffer・Physical String Delay・Native Modal Handle・Time Stretch Latency・Grain Pool・Wave Sequence Slot・Layer遅延補償Bufferを確保します。Sample RateがCompile時と異なる場合は失敗します（Block Sizeの変更だけは許可） |
+| Prepare | 同時発音数分のVoiceとDrain Voice枠を作り、Scratch Buffer・FreeRun LFO位相・DC Blocker・Physical String Delay・Native Modal Handle・Time Stretch Latency・Grain Pool・Wave Sequence Slot・Layer遅延補償Bufferを確保します。Sample RateがCompile時と異なる場合は失敗します（Block Sizeの変更だけは許可） |
 | Activate / Deactivate | Audio Streamの開始前にActivateし、停止後にDeactivateします。どちらも準備済みResourceを保持します |
-| Reset | 全Voice・位相・ADSR・Noise Stream・Physical StringのDelay / Filter / Dispersion・Modal Resonator・Sample Cursor・Grain Pool・Wave Sequence Slot・Processor・External Audio Delay / Follower・Base Parameter・External Control・絶対位置を、初期状態へ戻します |
+| Reset | 全Voice・Drain Voice・位相・ADSR・Noise Stream・Physical StringのDelay / Filter / Dispersion・Modal Resonator・Sample Cursor・Grain Pool・Wave Sequence Slot・Processor・External Audio Delay / Follower・Base Parameter・External Control・DC Blocker・FreeRun LFO位相・絶対位置を、初期状態へ戻します |
 | Prepare失敗 | 新しいResourceを公開せず、既存のPrepared Resourceがあればそのまま維持します |
 | Process / Reset中のNative DSP失敗 | 出力を無音化してErrorを返し、RuntimeをFaultedまたは未準備状態へ移行します。再利用にはPrepareが必要です |
 
@@ -207,7 +216,7 @@ Publish後は、新しいNoteがActive Generationで始まり、すでに発音�
 
 Retired Generationは、VoiceとHeld Noteがなくなるまで処理対象に残ります。旧Global Processorを含む不要なResourceは`take_reclaimable`でControl側へ移し、Audio CallbackでHeap Freeを発生させずに破棄します。Live Generationは最大8世代です。上限、ProcessSpec、入力Bus、または固定Latencyの条件を満たさないPublishは現行Runtimeを維持したまま失敗します。
 
-Global ProcessorはInstrument全体に1組だけ存在します。Voice Sum後の各共通Spanで、そのSpanのActive GenerationのGlobal Targetを評価してからGlobal Chainへ渡します。共通SpanはEvent境界、32 Frameの量子化境界、Parameter Smoother境界、Transport境界で決まり、Retired Generationが存在する間もこの順序を保ちます。
+Global ProcessorはInstrument全体に1組だけ存在します。Voice Sum後の各共通Spanで、そのSpanのActive GenerationのGlobal Targetを評価してからGlobal Chainへ渡します。共通SpanはEvent境界、量子化境界（通常32 Frame、高速変調時4 Frame）、Parameter Rampの終端、Transport境界で決まり、Retired Generationが存在する間もこの順序を保ちます。
 
 Global Processorの構成変更は5msのEqual-power Crossfadeで切り替えます。切替中の再PublishはTransition Busyとなるため、FrontendはPrepared Updateを保持して切替完了後に再試行します。Crossfade中はOld / New Global Chainをそれぞれ同じSpanへ適用し、Span内の進行位置で混ぜます。Reported LatencyまたはExternal Input Channel数が変わるUpdateはLive Publishせず、Streamの再ActivateとHost側のLatency / Bus更新が必要です。
 
@@ -281,7 +290,7 @@ Note番号とTuningから周波数を決め、基本波形（Sine / Saw / Square
 
 | 項目 | 振る舞い |
 |---|---|
-| 位相 | `phase_reset`が有効ならNoteごとにCompile時の初期位相へ戻す |
+| 位相 | `phase_mode`が`reset`ならNoteごとにCompile時の初期位相へ戻し、`free_run`なら現在の位相を継続し、`random_deterministic`ならNote IDとComponent Indexから決定的な初期位相を作る |
 | 基本波形 | Pulse Width・Hard Sync Ratio・Waveshaping Amountは滑らかに変化 |
 | Hard Sync | Master / Slaveで倍音を合成。Sineでは使えない |
 | Unison | 固定Component数でDetune・位相・Stereo配置。2 Voice以上でStereo出力 |

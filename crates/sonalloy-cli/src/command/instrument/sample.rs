@@ -165,7 +165,9 @@ fn sample_definition(
             polyphony: 16,
             voice_stealing: VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
+            headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
         },
+        analog_drift: None,
         layers: vec![LayerDefinition {
             id: "sample".to_owned(),
             enabled: true,
@@ -185,6 +187,11 @@ fn sample_definition(
                 decay_seconds: 0.0,
                 sustain_level: 1.0,
                 release_seconds: 0.05,
+                attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+                decay_curve: sonalloy_core::AdsrCurve::Exponential,
+                release_curve: sonalloy_core::AdsrCurve::Exponential,
+                decay_depth_db: 60.0,
+                declick: true,
             },
             generator: GeneratorDefinition::Sample(SampleDefinition {
                 interpolation: SampleInterpolation::Cubic,

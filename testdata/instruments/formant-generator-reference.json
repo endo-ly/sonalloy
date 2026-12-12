@@ -32,7 +32,7 @@
       },
       "generator": {
         "formant": {
-          "phase_reset": true,
+          "phase_mode": "reset",
           "partial_count": 48,
           "vowel_position": 0.0,
           "formant_shift_cents": 0.0,

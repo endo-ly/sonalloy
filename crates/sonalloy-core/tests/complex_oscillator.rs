@@ -22,6 +22,11 @@ fn definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.layers[0].processors.clear();
     definition.voice_processors.clear();
@@ -39,7 +44,7 @@ fn oscillator(
 ) -> OscillatorDefinition {
     OscillatorDefinition {
         waveform,
-        phase_reset: true,
+        phase_mode: sonalloy_core::PhaseMode::Reset,
         phase: 0.0,
         hard_sync: None,
         waveshaping: None,
@@ -98,7 +103,7 @@ fn definition_validation_rejects_unsupported_phase_domain_combinations() {
     let mut value = definition();
     value.layers[0].generator = GeneratorDefinition::Oscillator(OscillatorDefinition {
         waveform: OscillatorWaveform::Saw,
-        phase_reset: true,
+        phase_mode: sonalloy_core::PhaseMode::Reset,
         phase: 0.0,
         hard_sync: Some(sonalloy_core::HardSyncDefinition { ratio: 2.0 }),
         waveshaping: None,
@@ -229,6 +234,7 @@ fn compile_binds_complex_parameters_and_phase_domain_limits() {
         Some(UnisonDefinition {
             voices: 3,
             detune_cents: 9.0,
+            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.6,
             phase_spread: 0.25,
         }),
@@ -271,7 +277,7 @@ fn compile_binds_complex_parameters_and_phase_domain_limits() {
         assert_eq!(descriptor.max.to_bits(), 1.0_f32.to_bits());
         assert_eq!(descriptor.smoothing_seconds.to_bits(), 0.005_f32.to_bits());
     }
-    assert_eq!(compiled.unison.position_distribution.len(), 3);
+    assert_eq!(compiled.unison.detune_distribution.len(), 3);
 }
 
 #[test]
@@ -285,6 +291,7 @@ fn complex_runtime_is_finite_stereo_and_parameter_sweeps_render() {
         Some(UnisonDefinition {
             voices: 3,
             detune_cents: 9.0,
+            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.6,
             phase_spread: 0.25,
         }),
@@ -401,7 +408,6 @@ fn nonlinear_amount_changes_are_continuous_across_zero_and_host_blocks() {
                 kind: sonalloy_core::ProcessEventKind::ParameterRamp {
                     catalog_revision: compiled.parameter_catalog_revision(),
                     parameter,
-                    from_normalized: descriptor.normalize(0.0).expect("zero normalizes"),
                     to_normalized: descriptor.normalize(0.8).expect("maximum normalizes"),
                     duration_frames: 512,
                 },
@@ -456,6 +462,7 @@ fn hard_sync_high_register_is_clamped_to_finite_audio() {
         Some(UnisonDefinition {
             voices: 8,
             detune_cents: 18.0,
+            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.8,
             phase_spread: 0.0,
         }),
@@ -638,6 +645,7 @@ fn hard_sync_accepts_initial_phase_and_phase_spread() {
         Some(UnisonDefinition {
             voices: 2,
             detune_cents: 0.0,
+            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.0,
             phase_spread: 0.5,
         }),
@@ -675,6 +683,7 @@ fn per_voice_nonlinear_scope_changes_the_unison_render() {
         Some(UnisonDefinition {
             voices: 3,
             detune_cents: 24.0,
+            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.6,
             phase_spread: 0.2,
         }),

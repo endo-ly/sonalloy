@@ -118,6 +118,11 @@ fn basic_generator_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     value
 }
@@ -155,7 +160,6 @@ fn filter_parameter_ramp_audio_is_independent_of_host_blocks() {
                 kind: ProcessEventKind::ParameterRamp {
                     catalog_revision: compiled.parameter_catalog_revision(),
                     parameter,
-                    from_normalized: descriptor.normalize(1200.0).expect("from"),
                     to_normalized: descriptor.normalize(8000.0).expect("to"),
                     duration_frames: 96_003,
                 },
@@ -234,7 +238,6 @@ fn short_log_scaled_parameter_ramp_is_independent_of_host_blocks() {
                 kind: ProcessEventKind::ParameterRamp {
                     catalog_revision: compiled.parameter_catalog_revision(),
                     parameter,
-                    from_normalized: descriptor.normalize(400.0).expect("from"),
                     to_normalized: descriptor.normalize(6_400.0).expect("to"),
                     duration_frames: RAMP_FRAMES,
                 },
@@ -373,7 +376,7 @@ fn pulse_definition(with_modulation: bool) -> InstrumentDefinition {
     let mut value = basic_generator_definition();
     value.layers[0].generator = GeneratorDefinition::Oscillator(OscillatorDefinition {
         waveform: OscillatorWaveform::Pulse { pulse_width: 0.25 },
-        phase_reset: true,
+        phase_mode: sonalloy_core::PhaseMode::Reset,
         phase: 0.0,
         hard_sync: None,
         waveshaping: None,
@@ -393,6 +396,7 @@ fn pulse_definition(with_modulation: bool) -> InstrumentDefinition {
                     unit: sonalloy_core::ModulationRateUnit::PerSecond,
                 },
                 phase: 0.0,
+                phase_mode: sonalloy_core::LfoPhaseMode::Reset,
             })],
             routes: vec![ModulationRouteDefinition {
                 source: "pwm_lfo".to_owned(),
@@ -1428,6 +1432,11 @@ fn sample_only_definition(zones: Vec<SampleZoneDefinition>) -> InstrumentDefinit
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     if let Some(modulation) = &mut value.modulation {
         modulation.routes.clear();
@@ -1897,7 +1906,7 @@ fn sample_pitch_tracking_note_off_and_zone_gain_follow_the_selected_zone() {
     sample.note_off_behavior = sonalloy_core::SampleNoteOffBehavior::Ignore;
     let held = render(&one_shot, 60, None, 4096);
     let short_gate = render(&one_shot, 60, Some(64), 4096);
-    let release = render(&tracked, 60, Some(64), 4096);
+    let release = render(&tracked, 60, Some(64), 20_000);
     assert_eq!(held.channels, short_gate.channels);
     assert!(
         short_gate.channels[0][1_024..2_000]
@@ -1905,7 +1914,7 @@ fn sample_pitch_tracking_note_off_and_zone_gain_follow_the_selected_zone() {
             .any(|value| value.abs() > 1.0e-5)
     );
     assert!(
-        release.channels[0][1_024..]
+        release.channels[0][16_384..]
             .iter()
             .all(|value| value.abs() < 1.0e-8)
     );
@@ -1956,6 +1965,7 @@ fn render_monophonic_sample(
                 unit: sonalloy_core::ModulationRateUnit::PerSecond,
             },
             phase: 0.0,
+            phase_mode: sonalloy_core::LfoPhaseMode::Reset,
         })],
         routes: vec![ModulationRouteDefinition {
             source: "tuning_lfo".to_owned(),
@@ -2330,19 +2340,21 @@ fn round_robin_selection_is_definition_ordered_and_block_independent() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn pending_round_robin_selection_is_captured_before_voice_stealing() {
+fn round_robin_selection_is_captured_before_voice_stealing() {
+    let mut first_zone = sample_zone(
+        "hit_a",
+        "../../testdata/assets/metal-hit.wav",
+        60,
+        60,
+        1,
+        127,
+        Some("hits"),
+        0.44,
+        0.45,
+    );
+    first_zone.gain_db = -60.0;
     let mut definition = sample_only_definition(vec![
-        sample_zone(
-            "hit_a",
-            "../../testdata/assets/metal-hit.wav",
-            60,
-            60,
-            1,
-            127,
-            Some("hits"),
-            0.0,
-            0.08,
-        ),
+        first_zone,
         sample_zone(
             "hit_b",
             "../../testdata/assets/metal-hit.wav",
@@ -2359,6 +2371,7 @@ fn pending_round_robin_selection_is_captured_before_voice_stealing() {
         polyphony: 1,
         voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
+        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
     };
     let base_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/instruments");
     let compiled = compile_instrument(
@@ -2403,7 +2416,7 @@ fn pending_round_robin_selection_is_captured_before_voice_stealing() {
     )
     .expect("voice stealing render succeeds");
 
-    let direct = sample_only_definition(vec![sample_zone(
+    let mut direct = sample_only_definition(vec![sample_zone(
         "hit_b",
         "../../testdata/assets/metal-hit.wav",
         60,
@@ -2414,21 +2427,27 @@ fn pending_round_robin_selection_is_captured_before_voice_stealing() {
         0.08,
         0.16,
     )]);
+    direct.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
+        polyphony: 1,
+        voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
+        choke_groups: Vec::new(),
+        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
+    };
     let direct = compile_instrument(
         &direct,
         &CompileContext {
-            definition_base_dir: base_dir,
+            definition_base_dir: base_dir.clone(),
             process_spec: ProcessSpec::new(48_000.0, 32, 0, 2).expect("valid process spec"),
         },
     )
     .instrument
-    .expect("direct pending zone fixture compiles");
+    .expect("direct zone fixture compiles");
     let direct = render_instrument(
         direct,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 32,
-            duration_frames: 128,
+            duration_frames: 368,
             tail_frames: 0,
         },
         &[ScheduledEvent {
@@ -2441,14 +2460,24 @@ fn pending_round_robin_selection_is_captured_before_voice_stealing() {
         }],
     )
     .expect("direct zone render succeeds");
-
-    let pending_start = 96 + 240;
-    for (stolen_sample, direct_sample) in stolen.channels[0][pending_start..pending_start + 128]
+    let drain_frames = 240;
+    for (stolen_sample, direct_sample) in stolen.channels[0]
+        [96 + drain_frames..96 + drain_frames + 128]
         .iter()
-        .zip(&direct.channels[0])
+        .zip(&direct.channels[0][drain_frames..drain_frames + 128])
     {
         assert_relative_eq!(*stolen_sample, *direct_sample, epsilon = 1.0e-6);
     }
+    assert!(
+        stolen.channels[0][96 + drain_frames..96 + drain_frames + 128]
+            .iter()
+            .any(|sample| sample.abs() > 0.01)
+    );
+    assert!(
+        stolen.channels[0][96 + drain_frames..96 + drain_frames + 128]
+            .iter()
+            .any(|sample| sample.abs() > 0.01)
+    );
 }
 
 #[test]

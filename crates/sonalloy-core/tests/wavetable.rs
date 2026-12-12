@@ -127,12 +127,22 @@ fn definition(asset_path: String, unison: Option<UnisonDefinition>) -> Instrumen
     let mut definition: InstrumentDefinition =
         serde_json::from_str(&std::fs::read_to_string(path).expect("reference Definition exists"))
             .expect("reference Definition parses");
+    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+        &mut definition.performance
+    {
+        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+    }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
         attack_seconds: 0.0,
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.layers[0].generator = GeneratorDefinition::Wavetable(WavetableDefinition {
         asset: AssetReference {
@@ -142,7 +152,7 @@ fn definition(asset_path: String, unison: Option<UnisonDefinition>) -> Instrumen
         frame_length: 64,
         channel_mode: MonoChannelMode::Mid,
         position: 0.0,
-        phase_reset: true,
+        phase_mode: sonalloy_core::PhaseMode::Reset,
         phase: 0.0,
         unison,
     });
@@ -330,6 +340,7 @@ fn wavetable_position_and_unison_change_the_compiled_output_mode_and_signal() {
         Some(UnisonDefinition {
             voices: 5,
             detune_cents: 14.0,
+            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.8,
             phase_spread: 0.5,
         }),
@@ -380,6 +391,7 @@ fn wavetable_position_and_unison_change_the_compiled_output_mode_and_signal() {
         Some(UnisonDefinition {
             voices: 8,
             detune_cents: 18.0,
+            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.9,
             phase_spread: 0.25,
         }),
@@ -633,7 +645,7 @@ fn missing_required_wavetable_asset_rejects_the_instrument() {
     fallback.generator =
         sonalloy_core::GeneratorDefinition::Oscillator(sonalloy_core::OscillatorDefinition {
             waveform: sonalloy_core::OscillatorWaveform::Sine,
-            phase_reset: true,
+            phase_mode: sonalloy_core::PhaseMode::Reset,
             phase: 0.0,
             hard_sync: None,
             waveshaping: None,

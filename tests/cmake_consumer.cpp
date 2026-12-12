@@ -23,7 +23,7 @@ const char kDefinition[] =
     "\"envelope\":{\"attack_seconds\":0.0,\"decay_seconds\":0.0,"
     "\"sustain_level\":1.0,\"release_seconds\":0.01},"
     "\"generator\":{\"oscillator\":{\"waveform\":{\"type\":\"sine\"},"
-    "\"phase_reset\":true,\"phase\":0.0}}}],"
+    "\"phase_mode\":\"reset\",\"phase\":0.0}}}],"
     "\"voice_processors\":[],\"global_processors\":[]}";
 
 SonalloyStringView as_view(const char* text) {

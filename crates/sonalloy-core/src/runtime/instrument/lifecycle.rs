@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use super::super::dsp::StereoDcBlocker;
 use super::super::external_audio::ExternalAudioBlock;
 use super::{RuntimeGeneration, VoiceState};
 use crate::compiler::CompiledInstrument;
@@ -17,6 +18,7 @@ pub const MAX_LIVE_GENERATIONS: usize = 8;
 const MAX_RETIRED_GENERATIONS: usize = MAX_LIVE_GENERATIONS - 1;
 const MAX_RECLAIMABLE_RESOURCES: usize = MAX_LIVE_GENERATIONS * 2;
 const GLOBAL_RECONFIG_FADE_SECONDS: f64 = 0.005;
+const GLOBAL_DC_BLOCKER_CUTOFF_HZ: f64 = 7.0;
 
 fn invalid_state() -> ProcessError {
     ProcessError::ProcessorFailure {
@@ -272,6 +274,7 @@ pub struct InstrumentRuntime {
     new_global_right: Vec<f32>,
     global_transition: Option<GlobalTransition>,
     stale_parameter_events: u64,
+    dc_blocker: Option<StereoDcBlocker>,
 }
 
 impl InstrumentRuntime {
@@ -296,6 +299,7 @@ impl InstrumentRuntime {
             new_global_right: Vec::new(),
             global_transition: None,
             stale_parameter_events: 0,
+            dc_blocker: None,
         }
     }
 
@@ -362,6 +366,10 @@ impl InstrumentRuntime {
         self.retired.clear();
         self.reclaimable.clear();
         self.prepare_audio_scratch(spec.max_block_size);
+        self.dc_blocker = Some(StereoDcBlocker::new(
+            spec.sample_rate,
+            GLOBAL_DC_BLOCKER_CUTOFF_HZ,
+        ));
         self.spec = Some(spec);
         self.absolute_frame = 0;
         self.next_generation_id = 2;
@@ -586,6 +594,7 @@ impl InstrumentRuntime {
                 .as_mut()
                 .ok_or(ProcessError::NotPrepared)?
                 .process_inner(block)?;
+            self.apply_dc_blocker(block.output, 0, block.frames)?;
             self.absolute_frame = next_frame;
             return Ok(());
         }
@@ -699,6 +708,15 @@ impl InstrumentRuntime {
         ];
         let external = ExternalAudioBlock::new(&external_channels[..input.len().min(2)]);
         self.process_global_span(context.tempo_bpm, external, cursor, end)?;
+        for index in cursor..end {
+            let (left, right) = self
+                .dc_blocker
+                .as_mut()
+                .ok_or(ProcessError::NotPrepared)?
+                .process(self.mix_left[index], self.mix_right[index]);
+            self.mix_left[index] = left;
+            self.mix_right[index] = right;
+        }
         let (left_channels, right_channels) = block.output.split_at_mut(1);
         let left = left_channels
             .first_mut()
@@ -711,6 +729,31 @@ impl InstrumentRuntime {
         left.copy_from_slice(&self.mix_left[cursor..end]);
         right.copy_from_slice(&self.mix_right[cursor..end]);
         Ok(end)
+    }
+
+    fn apply_dc_blocker(
+        &mut self,
+        output: &mut [&mut [f32]],
+        start: usize,
+        end: usize,
+    ) -> Result<(), ProcessError> {
+        let blocker = self.dc_blocker.as_mut().ok_or(ProcessError::NotPrepared)?;
+        if output.len() < 2 {
+            return Err(invalid_state());
+        }
+        let (left_channels, right_channels) = output.split_at_mut(1);
+        let left = left_channels
+            .first_mut()
+            .and_then(|channel| channel.get_mut(start..end))
+            .ok_or_else(invalid_state)?;
+        let right = right_channels
+            .first_mut()
+            .and_then(|channel| channel.get_mut(start..end))
+            .ok_or_else(invalid_state)?;
+        for (left, right) in left.iter_mut().zip(right.iter_mut()) {
+            (*left, *right) = blocker.process(*left, *right);
+        }
+        Ok(())
     }
 
     fn process_generation_span(
@@ -844,6 +887,9 @@ impl InstrumentRuntime {
                 .push(ReclaimableRuntimeResource::generation(generation));
         }
         self.global_transition = None;
+        if let Some(blocker) = self.dc_blocker.as_mut() {
+            blocker.reset();
+        }
         self.absolute_frame = 0;
         self.mix_left.fill(0.0);
         self.mix_right.fill(0.0);

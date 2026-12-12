@@ -5,17 +5,17 @@ use crate::definition::{
     OPERATOR_AM_RING_AMOUNT_MAX, OPERATOR_AM_RING_AMOUNT_MIN, OPERATOR_FEEDBACK_MAX,
     OPERATOR_FEEDBACK_MIN, OPERATOR_LEVEL_MAX, OPERATOR_LEVEL_MIN,
     OPERATOR_PHASE_FREQUENCY_AMOUNT_MAX, OPERATOR_PHASE_FREQUENCY_AMOUNT_MIN, OPERATOR_RATIO_MAX,
-    OPERATOR_RATIO_MIN, OperatorModulationMode,
+    OPERATOR_RATIO_MIN, OperatorModulationMode, PhaseMode,
 };
 use crate::parameter::generator::{UNISON_DETUNE, UNISON_SPREAD};
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{NoteId, ProcessError, ProcessSpec, ProcessorFailureKind};
 
 use super::super::adsr::AdsrRuntime;
 use super::super::dsp::{MonoOversampler, OversamplingFactor};
 use super::super::mix::{constant_power_pan, mix_component_sample};
 use super::super::modulation::{LayerGeneratorTargetSpan, OperatorTargetSpan, ValueSpan};
 use super::{
-    base_frequencies, ensure_finite, initial_phase, invalid_state, non_finite,
+    base_frequencies, deterministic_phase, ensure_finite, initial_phase, invalid_state, non_finite,
     validate_generator_span,
 };
 
@@ -72,7 +72,7 @@ pub(crate) struct OperatorModulationRuntime {
     initial_phases: [f32; 4],
     mode: OperatorModulationMode,
     topology: CompiledOperatorTopology,
-    phase_reset: bool,
+    phase_mode: PhaseMode,
     unison: Arc<CompiledUnison>,
     max_frequency: f32,
 }
@@ -82,7 +82,7 @@ impl OperatorModulationRuntime {
         compiled: &CompiledOperatorModulation,
         _spec: ProcessSpec,
     ) -> Result<Self, ProcessError> {
-        let voices = compiled.unison.position_distribution.len();
+        let voices = compiled.unison.detune_distribution.len();
         if !(1..=4).contains(&voices)
             || compiled.unison.phase_distribution.len() != voices
             || !compiled.effective_max_frequency.is_finite()
@@ -112,15 +112,23 @@ impl OperatorModulationRuntime {
             initial_phases,
             mode: compiled.mode,
             topology: compiled.topology,
-            phase_reset: compiled.phase_reset,
+            phase_mode: compiled.phase_mode,
             unison: Arc::clone(&compiled.unison),
             max_frequency: compiled.effective_max_frequency,
         })
     }
 
-    pub(super) fn start(&mut self) {
-        if self.phase_reset {
-            self.reset_phases();
+    pub(super) fn start(&mut self, note_id: NoteId, layer_index: usize) {
+        match self.phase_mode {
+            PhaseMode::Reset => self.reset_phases(|_, _| None),
+            PhaseMode::FreeRun => {}
+            PhaseMode::RandomDeterministic => self.reset_phases(|component, operator| {
+                Some(deterministic_phase(
+                    note_id,
+                    layer_index,
+                    component * MAX_OPERATORS + operator,
+                ))
+            }),
         }
         for component in &mut self.components {
             component.previous_output_1 = [0.0; MAX_OPERATORS];
@@ -181,7 +189,7 @@ impl OperatorModulationRuntime {
         let mode = self.mode;
         let normalization = self.unison.normalization;
         let max_frequency = self.max_frequency;
-        let distribution = self.unison.position_distribution.as_ref();
+        let distribution = self.unison.detune_distribution.as_ref();
 
         if self.components.len() == 1 {
             for (frame, output) in mono.iter_mut().take(frames).enumerate() {
@@ -236,8 +244,12 @@ impl OperatorModulationRuntime {
                     sample_rate,
                     max_frequency,
                 )?;
-                let (left_gain, right_gain) =
-                    constant_power_pan(component_distribution * current_spread);
+                let pan = *self
+                    .unison
+                    .pan_distribution
+                    .get(component_index)
+                    .ok_or_else(invalid_state)?;
+                let (left_gain, right_gain) = constant_power_pan(pan * current_spread);
                 if !mix_component_sample(
                     frame,
                     frames,
@@ -257,7 +269,7 @@ impl OperatorModulationRuntime {
     }
 
     pub(super) fn reset(&mut self) {
-        self.reset_phases();
+        self.reset_phases(|_, _| None);
         for component in &mut self.components {
             component.previous_output_1 = [0.0; MAX_OPERATORS];
             component.previous_output_2 = [0.0; MAX_OPERATORS];
@@ -269,14 +281,17 @@ impl OperatorModulationRuntime {
         }
     }
 
-    fn reset_phases(&mut self) {
-        for (component, offset) in self
+    fn reset_phases(&mut self, random_base: impl Fn(usize, usize) -> Option<f32>) {
+        let initial_phases = self.initial_phases;
+        for (component_index, (component, offset)) in self
             .components
             .iter_mut()
             .zip(self.unison.phase_distribution.iter().copied())
+            .enumerate()
         {
             component.phases = std::array::from_fn(|index| {
-                f64::from(initial_phase(self.initial_phases[index], offset))
+                let base = random_base(component_index, index).unwrap_or(initial_phases[index]);
+                f64::from(initial_phase(base, offset))
             });
         }
     }

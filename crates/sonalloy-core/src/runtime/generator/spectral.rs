@@ -4,13 +4,14 @@ use realfft::num_complex::Complex;
 
 use crate::compiler::spectral::PreparedSpectralAsset;
 use crate::compiler::{CompiledSpectral, cents_to_ratio, midi_note_frequency};
+use crate::definition::PhaseMode;
 use crate::parameter::generator::{
     SPECTRAL_BLUR, SPECTRAL_FREEZE, SPECTRAL_MORPH, SPECTRAL_POSITION, SPECTRAL_SHIFT,
 };
-use crate::process::{ProcessError, ProcessSpec};
+use crate::process::{NoteId, ProcessError, ProcessSpec};
 
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
-use super::{ensure_finite, invalid_state, validate_generator_span};
+use super::{deterministic_phase, ensure_finite, invalid_state, validate_generator_span};
 
 const TAU: f32 = std::f32::consts::TAU;
 const PI: f32 = std::f32::consts::PI;
@@ -37,7 +38,7 @@ pub(crate) struct SpectralRuntime {
     asset_b_required: bool,
     synthesis_plan: Arc<crate::compiler::spectral::SpectralSynthesisPlan>,
     root_note: u8,
-    phase_reset: bool,
+    phase_mode: PhaseMode,
     phase_accumulators: Vec<f32>,
     phase_initialized: bool,
     blur_accumulators: Vec<f32>,
@@ -100,7 +101,7 @@ impl SpectralRuntime {
             asset_b_required: compiled.asset_b_path.is_some(),
             synthesis_plan: Arc::clone(&compiled.synthesis_plan),
             root_note: compiled.root_note,
-            phase_reset: compiled.phase_reset,
+            phase_mode: compiled.phase_mode,
             phase_accumulators: vec![0.0; phase_accumulator_count],
             phase_initialized: false,
             blur_accumulators: vec![0.0; phase_accumulator_count],
@@ -122,14 +123,27 @@ impl SpectralRuntime {
         })
     }
 
-    pub(super) fn start(&mut self) -> Result<(), ProcessError> {
+    pub(super) fn start(
+        &mut self,
+        note_id: NoteId,
+        layer_index: usize,
+    ) -> Result<(), ProcessError> {
         if self.source.is_none() || (self.asset_b_required && self.source_b.is_none()) {
             return Err(invalid_state());
         }
         self.reset_note_state();
-        if self.phase_reset {
-            self.phase_accumulators.fill(0.0);
-            self.phase_initialized = false;
+        match self.phase_mode {
+            PhaseMode::Reset => {
+                self.phase_accumulators.fill(0.0);
+                self.phase_initialized = false;
+            }
+            PhaseMode::FreeRun => {}
+            PhaseMode::RandomDeterministic => {
+                for (index, phase) in self.phase_accumulators.iter_mut().enumerate() {
+                    *phase = (deterministic_phase(note_id, layer_index, index) - 0.5) * TAU;
+                }
+                self.phase_initialized = true;
+            }
         }
         Ok(())
     }
@@ -664,16 +678,17 @@ mod tests {
     use crate::asset::{PreparedAudio, PreparedAudioChannels, SampleMetadata};
     use crate::compiler::spectral::prepare_spectral_asset;
     use crate::compiler::{CompiledSpectral, CompiledSpectralParameters};
+    use crate::definition::PhaseMode;
     use crate::parameter::ParameterHandle;
     use crate::process::ProcessSpec;
     use crate::runtime::modulation::ValueSpan;
 
-    fn test_runtime(phase_reset: bool) -> SpectralRuntime {
-        test_runtime_with(phase_reset, 1024, false, false)
+    fn test_runtime(reset_phase: bool) -> SpectralRuntime {
+        test_runtime_with(reset_phase, 1024, false, false)
     }
 
     fn test_runtime_with(
-        phase_reset: bool,
+        reset_phase: bool,
         fft_size: usize,
         stereo: bool,
         morph: bool,
@@ -748,7 +763,11 @@ mod tests {
                 root_note: 60,
                 fft_size,
                 hop_size: fft_size / 4,
-                phase_reset,
+                phase_mode: if reset_phase {
+                    PhaseMode::Reset
+                } else {
+                    PhaseMode::FreeRun
+                },
                 parameters: CompiledSpectralParameters {
                     position: ParameterHandle::new(0),
                     freeze: ParameterHandle::new(1),
@@ -797,7 +816,7 @@ mod tests {
     #[test]
     fn spectral_render_does_not_allocate_after_prepare() {
         let mut runtime = test_runtime(true);
-        runtime.start().expect("spectral runtime starts");
+        runtime.start(1, 0).expect("spectral runtime starts");
         let mut mono = vec![0.0; 64];
         let mut left = vec![0.0; 64];
         let mut right = vec![0.0; 64];
@@ -822,7 +841,7 @@ mod tests {
     #[test]
     fn note_on_resets_scan_without_resetting_phase_when_disabled() {
         let mut runtime = test_runtime(false);
-        runtime.start().expect("spectral runtime starts");
+        runtime.start(1, 0).expect("spectral runtime starts");
         let mut mono = vec![0.0; 64];
         let mut left = vec![0.0; 64];
         let mut right = vec![0.0; 64];
@@ -840,7 +859,7 @@ mod tests {
             )
             .expect("spectral render");
         let phase = runtime.phase_accumulators.clone();
-        runtime.start().expect("spectral runtime retriggers");
+        runtime.start(1, 0).expect("spectral runtime retriggers");
         assert_eq!(runtime.output_position, 0);
         assert!(runtime.scan_progress.abs() <= f64::EPSILON);
         assert_eq!(runtime.phase_accumulators, phase);
@@ -849,7 +868,7 @@ mod tests {
     #[test]
     fn position_and_freeze_change_the_source_frame_cursor() {
         let mut runtime = test_runtime(true);
-        runtime.start().expect("spectral runtime starts");
+        runtime.start(1, 0).expect("spectral runtime starts");
         let mut mono = vec![0.0; 64];
         let mut left = vec![0.0; 64];
         let mut right = vec![0.0; 64];
@@ -885,7 +904,7 @@ mod tests {
     #[test]
     fn freeze_keeps_source_frame_but_advances_phase() {
         let mut runtime = test_runtime(true);
-        runtime.start().expect("spectral runtime starts");
+        runtime.start(1, 0).expect("spectral runtime starts");
         let mut mono = vec![0.0; 512];
         let mut left = vec![0.0; 512];
         let mut right = vec![0.0; 512];
@@ -931,7 +950,7 @@ mod tests {
             .index(0, target_position.lower, 9)
             .expect("target bin exists");
         let target_magnitude = source.magnitudes[target_index];
-        runtime.start().expect("spectral runtime starts");
+        runtime.start(1, 0).expect("spectral runtime starts");
         let mut mono = vec![0.0; 256];
         let mut left = vec![0.0; 256];
         let mut right = vec![0.0; 256];
@@ -970,7 +989,7 @@ mod tests {
     #[test]
     fn blur_tail_keeps_runtime_active_until_the_smoothed_state_decays() {
         let mut runtime = test_runtime(true);
-        runtime.start().expect("spectral runtime starts");
+        runtime.start(1, 0).expect("spectral runtime starts");
         let mut mono = vec![0.0; 128];
         let mut left = vec![0.0; 128];
         let mut right = vec![0.0; 128];

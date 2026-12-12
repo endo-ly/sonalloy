@@ -3,11 +3,12 @@ use std::sync::Arc;
 use sonalloy_dsp_sys::{DspOscillator, DspOscillatorWaveform, DspVariableOscillator};
 
 use crate::compiler::{CompiledOscillator, CompiledOscillatorBackend, CompiledUnison};
-use crate::definition::{NonlinearScopeDefinition, OscillatorWaveform};
+use crate::definition::{NonlinearScopeDefinition, OscillatorWaveform, PhaseMode};
 use crate::parameter::generator::{
     OSCILLATOR_FEEDBACK, PHASE_DISTORTION, PULSE_WIDTH, SYNC_RATIO, UNISON_DETUNE, UNISON_SPREAD,
     WAVEFOLD, WAVESHAPE,
 };
+use crate::process::NoteId;
 use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
 
 use super::super::dsp::{
@@ -18,7 +19,7 @@ use super::super::mix::mix_component;
 use super::super::modulation::LayerGeneratorTargetSpan;
 use super::super::modulation::ValueSpan;
 use super::{
-    base_frequencies, ensure_finite, initial_phase, invalid_state, non_finite,
+    base_frequencies, deterministic_phase, ensure_finite, initial_phase, invalid_state, non_finite,
     validate_generator_span,
 };
 
@@ -63,7 +64,7 @@ pub(crate) struct OscillatorRuntime {
     components: Vec<OscillatorComponentRuntime>,
     backend: CompiledOscillatorBackend,
     waveform: OscillatorWaveform,
-    phase_reset: bool,
+    phase_mode: PhaseMode,
     phase: f32,
     unison: Arc<CompiledUnison>,
     parameters: crate::compiler::CompiledOscillatorParameters,
@@ -78,7 +79,7 @@ impl OscillatorRuntime {
         compiled: &CompiledOscillator,
         spec: ProcessSpec,
     ) -> Result<Self, ProcessError> {
-        let voices = compiled.unison.position_distribution.len();
+        let voices = compiled.unison.detune_distribution.len();
         if voices == 0 || compiled.unison.phase_distribution.len() != voices {
             return Err(invalid_state());
         }
@@ -141,7 +142,7 @@ impl OscillatorRuntime {
             components,
             backend: compiled.backend,
             waveform: compiled.waveform,
-            phase_reset: compiled.phase_reset,
+            phase_mode: compiled.phase_mode,
             phase: compiled.phase,
             unison: Arc::clone(&compiled.unison),
             parameters: compiled.parameters,
@@ -152,15 +153,16 @@ impl OscillatorRuntime {
         })
     }
 
-    pub(super) fn start(&mut self) -> Result<(), ProcessError> {
-        if self.phase_reset {
-            self.reset()?;
-        } else if self.parameters.phase_distortion.is_some()
-            || self.parameters.oscillator_feedback.is_some()
-            || self.waveshaper.is_some()
-            || self.wavefolder.is_some()
-        {
-            self.reset_stage_state();
+    pub(super) fn start(
+        &mut self,
+        note_id: NoteId,
+        layer_index: usize,
+    ) -> Result<(), ProcessError> {
+        match self.phase_mode {
+            PhaseMode::Reset => self.reset()?,
+            PhaseMode::FreeRun => self.reset_stage_state(),
+            PhaseMode::RandomDeterministic => self
+                .restart_phases(|sub_index| deterministic_phase(note_id, layer_index, sub_index))?,
         }
         Ok(())
     }
@@ -248,10 +250,10 @@ impl OscillatorRuntime {
         };
         validate_generator_span(&pulse_width, PULSE_WIDTH)?;
 
-        if self.unison.position_distribution.len() == 1 {
+        if self.unison.detune_distribution.len() == 1 {
             let position = self
                 .unison
-                .position_distribution
+                .detune_distribution
                 .first()
                 .copied()
                 .ok_or_else(invalid_state)?;
@@ -298,11 +300,11 @@ impl OscillatorRuntime {
 
         left[..frames].fill(0.0);
         right[..frames].fill(0.0);
-        for index in 0..self.unison.position_distribution.len() {
+        for index in 0..self.unison.detune_distribution.len() {
             let (start_master, end_master) = component_frequency(
                 base_start,
                 base_end,
-                self.unison.position_distribution[index],
+                self.unison.detune_distribution[index],
                 detune,
                 sample_rate,
                 self.backend,
@@ -341,7 +343,7 @@ impl OscillatorRuntime {
                 mono,
                 &mut left[..frames],
                 &mut right[..frames],
-                self.unison.position_distribution[index],
+                self.unison.pan_distribution[index],
                 spread,
                 self.unison.normalization,
             ) {
@@ -663,25 +665,24 @@ impl OscillatorRuntime {
     }
 
     pub(super) fn reset(&mut self) -> Result<(), ProcessError> {
+        let base = self.phase;
+        self.restart_phases(|_| base)
+    }
+
+    fn restart_phases(&mut self, base_phase: impl Fn(usize) -> f32) -> Result<(), ProcessError> {
         for (index, component) in self.components.iter_mut().enumerate() {
+            let phase = initial_phase(base_phase(index), self.unison.phase_distribution[index]);
             match component {
                 OscillatorComponentRuntime::Basic(oscillator) => oscillator
-                    .reset_phase(initial_phase(
-                        self.phase,
-                        self.unison.phase_distribution[index],
-                    ))
+                    .reset_phase(phase)
                     .map_err(ProcessError::from_dsp_error)?,
                 OscillatorComponentRuntime::HardSync(oscillator) => {
                     oscillator
-                        .reset_phase(initial_phase(
-                            self.phase,
-                            self.unison.phase_distribution[index],
-                        ))
+                        .reset_phase(phase)
                         .map_err(ProcessError::from_dsp_error)?;
                 }
                 OscillatorComponentRuntime::PhaseDomain(component) => {
-                    component.phase =
-                        initial_phase(self.phase, self.unison.phase_distribution[index]);
+                    component.phase = phase;
                     component.previous_output = 0.0;
                 }
             }

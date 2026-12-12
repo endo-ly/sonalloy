@@ -17,12 +17,22 @@ fn base_definition() -> InstrumentDefinition {
     let mut definition: InstrumentDefinition =
         serde_json::from_str(&std::fs::read_to_string(path).expect("reference Definition exists"))
             .expect("reference Definition parses");
+    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+        &mut definition.performance
+    {
+        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+    }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
         attack_seconds: 0.0,
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.05,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.modulation = None;
     definition
@@ -55,6 +65,11 @@ fn operator_definition(
         decay_seconds: 0.15,
         sustain_level: 1.0,
         release_seconds: 0.02,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     let operators = levels
         .into_iter()
@@ -83,7 +98,7 @@ fn operator_definition(
             mode,
             algorithm,
             operators,
-            phase_reset: true,
+            phase_mode: sonalloy_core::PhaseMode::Reset,
             unison,
             oversampling: OversamplingModeDefinition::X2,
         });
@@ -375,6 +390,7 @@ fn modulation_route_reaches_operator_index_parameter() {
                 unit: sonalloy_core::ModulationRateUnit::PerSecond,
             },
             phase: 0.0,
+            phase_mode: sonalloy_core::LfoPhaseMode::Reset,
         })],
         routes: vec![ModulationRouteDefinition {
             source: "index_lfo".to_owned(),
@@ -442,12 +458,18 @@ fn operator_envelope_note_off_and_voice_stealing_reset_state() {
             decay_seconds: 0.01,
             sustain_level: 0.0,
             release_seconds: 0.01,
+            attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+            decay_curve: sonalloy_core::AdsrCurve::Exponential,
+            release_curve: sonalloy_core::AdsrCurve::Exponential,
+            decay_depth_db: 60.0,
+            declick: true,
         };
     }
     definition.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
         polyphony: 1,
         voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
+        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
     };
     let events = [
         note_on(),
@@ -527,6 +549,7 @@ fn unison_produces_stereo_output_and_feedback_stays_finite() {
         Some(UnisonDefinition {
             voices: 4,
             detune_cents: 18.0,
+            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.9,
             phase_spread: 0.5,
         }),

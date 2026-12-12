@@ -8,7 +8,7 @@ use crate::parameter::generator::{
 use crate::process::ProcessError;
 
 use super::super::interpolation::cubic_interpolate;
-use super::super::mix::{constant_power_pan, stereo_balance};
+use super::super::mix::{constant_power_pan, stereo_combined_pan};
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::super::random::{bipolar_f32, splitmix64_finalizer};
 use super::{ensure_finite, invalid_state, playback_ratio, validate_generator_span};
@@ -295,7 +295,7 @@ impl GranularRuntime {
                     source_left * grain.right_gain,
                 ),
                 PreparedAudioChannels::Stereo { .. } => {
-                    let (left_gain, right_gain) = stereo_balance(grain.pan);
+                    let (left_gain, right_gain) = stereo_combined_pan(grain.pan).apply(1.0, 1.0);
                     (source_left * left_gain, source_right * right_gain)
                 }
             };

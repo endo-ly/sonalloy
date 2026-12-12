@@ -47,7 +47,7 @@
           "waveform": {
             "type": "saw"
           },
-          "phase_reset": false,
+          "phase_mode": "free_run",
           "phase": 0,
           "unison": {
             "voices": 6,
@@ -83,7 +83,7 @@
           "waveform": {
             "type": "triangle"
           },
-          "phase_reset": false,
+          "phase_mode": "free_run",
           "phase": 0,
           "unison": {
             "voices": 4,

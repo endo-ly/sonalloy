@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::{CompiledAdsr, compile_adsr, db_to_linear, source_id_hash};
 use crate::definition::{
-    AdsrDefinition, InstrumentDefinition, LfoDefinition, LfoWaveform, ModulationCurve,
-    ModulationDurationUnit, ModulationRateUnit, ModulationSourceDefinition, MsegDefinition,
+    AdsrDefinition, InstrumentDefinition, LfoDefinition, LfoPhaseMode, LfoWaveform,
+    ModulationCurve, ModulationDurationUnit, ModulationRateUnit, ModulationSourceDefinition,
+    MsegDefinition,
 };
 use crate::diagnostics::{Diagnostic, DiagnosticCode};
 use crate::parameter::{BUILTIN_SOURCE_IDS, ParameterCatalog, ParameterHandle, ParameterOwner};
@@ -75,6 +76,10 @@ pub struct CompiledLfo {
     pub rate_unit: ModulationRateUnit,
     /// Initial phase.
     pub phase: f32,
+    /// Phase behavior at Note On.
+    pub phase_mode: LfoPhaseMode,
+    /// FNV-1a hash of the stable source identifier.
+    pub source_hash: u64,
 }
 
 /// Compiled modulation envelope settings.
@@ -126,6 +131,8 @@ pub struct CompiledStep {
     pub rate: f32,
     /// Rate unit.
     pub rate_unit: ModulationRateUnit,
+    /// Slew time applied to each step transition in seconds.
+    pub slew_seconds: f32,
 }
 
 /// Compiled sample-and-hold source.
@@ -139,6 +146,8 @@ pub struct CompiledSampleHold {
     pub rate: f32,
     /// Rate unit.
     pub rate_unit: ModulationRateUnit,
+    /// Slew time applied to each held transition in seconds.
+    pub slew_seconds: f32,
 }
 
 /// Compiled smooth-random source.
@@ -295,6 +304,11 @@ pub(super) fn compile_modulation(
                                 decay_seconds: value.decay_seconds,
                                 sustain_level: value.sustain_level,
                                 release_seconds: value.release_seconds,
+                                attack_curve: value.attack_curve,
+                                decay_curve: value.decay_curve,
+                                release_curve: value.release_curve,
+                                decay_depth_db: value.decay_depth_db,
+                                declick: value.declick,
                             },
                             sample_rate,
                             &envelope_path,
@@ -316,6 +330,7 @@ pub(super) fn compile_modulation(
                         values: value.values.clone().into_boxed_slice(),
                         rate: value.rate.value,
                         rate_unit: value.rate.unit,
+                        slew_seconds: value.slew_seconds,
                     })
                 }
                 ModulationSourceDefinition::SampleHold(value) => {
@@ -324,6 +339,7 @@ pub(super) fn compile_modulation(
                         source_hash: source_id_hash(&value.id),
                         rate: value.rate.value,
                         rate_unit: value.rate.unit,
+                        slew_seconds: value.slew_seconds,
                     })
                 }
                 ModulationSourceDefinition::SmoothRandom(value) => {
@@ -569,6 +585,8 @@ fn compile_lfo(value: &LfoDefinition) -> CompiledLfo {
         rate: value.rate.value,
         rate_unit: value.rate.unit,
         phase: value.phase,
+        phase_mode: value.phase_mode,
+        source_hash: source_id_hash(&value.id),
     }
 }
 

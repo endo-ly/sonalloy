@@ -47,7 +47,7 @@
           "blur_seconds": 0.08,
           "shift_hz": 110.0,
           "morph": 0.35,
-          "phase_reset": true
+          "phase_mode": "reset"
         }
       },
       "processors": [

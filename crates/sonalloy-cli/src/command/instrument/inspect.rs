@@ -91,12 +91,20 @@ struct InspectTrigger {
     velocity_max: u8,
 }
 
+fn phase_mode_name(mode: sonalloy_core::PhaseMode) -> &'static str {
+    match mode {
+        sonalloy_core::PhaseMode::Reset => "reset",
+        sonalloy_core::PhaseMode::FreeRun => "free_run",
+        sonalloy_core::PhaseMode::RandomDeterministic => "random_deterministic",
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum InspectGenerator {
     Oscillator {
         waveform: &'static str,
-        phase_reset: bool,
+        phase_mode: &'static str,
         phase: f32,
         output_mode: &'static str,
         backend: &'static str,
@@ -162,7 +170,7 @@ enum InspectGenerator {
         output_mode: &'static str,
         partial_count: usize,
         max_partial_count: usize,
-        phase_reset: bool,
+        phase_mode: &'static str,
         morph: f32,
         spectrum_tilt_db_per_octave: f32,
         inharmonicity: f32,
@@ -172,7 +180,7 @@ enum InspectGenerator {
         output_mode: &'static str,
         partial_count: usize,
         max_partial_count: usize,
-        phase_reset: bool,
+        phase_mode: &'static str,
         profile_count: usize,
         vowel_position: f32,
         formant_shift_cents: f32,
@@ -238,7 +246,7 @@ enum InspectGenerator {
         band_max_harmonics: Vec<usize>,
         position: f32,
         position_parameter: String,
-        phase_reset: bool,
+        phase_mode: &'static str,
         phase: f32,
         unison_voices: usize,
         unison_detune_parameter: Option<String>,
@@ -280,7 +288,7 @@ enum InspectGenerator {
         shift_parameter: String,
         morph: Option<f32>,
         morph_parameter: Option<String>,
-        phase_reset: bool,
+        phase_mode: &'static str,
     },
     OperatorModulation {
         output_mode: &'static str,
@@ -291,7 +299,7 @@ enum InspectGenerator {
         incoming_masks: Vec<u8>,
         carrier_operators: Vec<usize>,
         operators: Vec<InspectOperator>,
-        phase_reset: bool,
+        phase_mode: &'static str,
         unison_voices: usize,
         unison_detune_parameter: Option<String>,
         unison_spread_parameter: Option<String>,
@@ -1765,7 +1773,7 @@ fn inspect_additive_generator(
             output_mode: output_mode_name(generator.output_mode()),
             partial_count: additive.partials.len(),
             max_partial_count: 64,
-            phase_reset: additive.phase_reset,
+            phase_mode: phase_mode_name(additive.phase_mode),
             morph: parameter_default(compiled, additive.parameters.morph),
             spectrum_tilt_db_per_octave: parameter_default(
                 compiled,
@@ -1804,7 +1812,7 @@ fn inspect_formant_generator(
             output_mode: output_mode_name(generator.output_mode()),
             partial_count: formant.partial_count,
             max_partial_count: 64,
-            phase_reset: formant.phase_reset,
+            phase_mode: phase_mode_name(formant.phase_mode),
             profile_count: formant.profiles.len(),
             vowel_position: parameter_default(compiled, formant.parameters.vowel_position),
             formant_shift_cents: parameter_default(compiled, formant.parameters.formant_shift),
@@ -1949,7 +1957,7 @@ fn inspect_oscillator_generator(
                 OscillatorWaveform::Triangle => "triangle",
                 OscillatorWaveform::Pulse { .. } => "pulse",
             },
-            phase_reset: oscillator.phase_reset,
+            phase_mode: phase_mode_name(oscillator.phase_mode),
             phase: oscillator.phase,
             output_mode: output_mode_name(generator.output_mode()),
             backend,
@@ -1987,7 +1995,7 @@ fn inspect_oscillator_generator(
                 "oscillator -> unison_mix -> waveshaping"
             },
             combination_constraints: "phase_distortion and oscillator_feedback require sine; neither combines with hard_sync",
-            unison_voices: oscillator.unison.position_distribution.len(),
+            unison_voices: oscillator.unison.detune_distribution.len(),
             unison_detune_parameter: oscillator
                 .parameters
                 .unison_detune
@@ -2036,9 +2044,9 @@ fn inspect_wavetable_generator(
             }),
             position: parameter_default(compiled, wavetable.parameters.position),
             position_parameter: parameter_descriptor_id(compiled, wavetable.parameters.position),
-            phase_reset: wavetable.phase_reset,
+            phase_mode: phase_mode_name(wavetable.phase_mode),
             phase: wavetable.phase,
-            unison_voices: wavetable.unison.position_distribution.len(),
+            unison_voices: wavetable.unison.detune_distribution.len(),
             unison_detune_parameter: wavetable
                 .parameters
                 .unison_detune
@@ -2108,7 +2116,7 @@ fn inspect_spectral_generator(
                 .parameters
                 .morph
                 .map(|handle| parameter_descriptor_id(compiled, handle)),
-            phase_reset: spectral.phase_reset,
+            phase_mode: phase_mode_name(spectral.phase_mode),
         },
         if source.is_some() && (spectral.asset_b_path.is_none() || spectral.source_b.is_some()) {
             "enabled"
@@ -2179,8 +2187,8 @@ fn inspect_operator_generator(
                 .map(|index| index + 1)
                 .collect(),
             operators,
-            phase_reset: operator.phase_reset,
-            unison_voices: operator.unison.position_distribution.len(),
+            phase_mode: phase_mode_name(operator.phase_mode),
+            unison_voices: operator.unison.detune_distribution.len(),
             unison_detune_parameter: operator
                 .unison_detune
                 .map(|handle| parameter_descriptor_id(compiled, handle)),
@@ -2735,7 +2743,7 @@ fn print_inspect(compiled: &CompiledInstrument, diagnostics: &[Diagnostic]) {
 fn print_oscillator_generator(layer_id: &str, generator: &InspectGenerator) {
     let InspectGenerator::Oscillator {
         waveform,
-        phase_reset,
+        phase_mode,
         phase,
         output_mode,
         backend,
@@ -2764,7 +2772,7 @@ fn print_oscillator_generator(layer_id: &str, generator: &InspectGenerator) {
         return;
     };
     println!(
-        "layer {layer_id}: enabled true generator oscillator/{waveform} phase_reset {phase_reset} phase {phase} output_mode {output_mode}"
+        "layer {layer_id}: enabled true generator oscillator/{waveform} phase_mode {phase_mode} phase {phase} output_mode {output_mode}"
     );
     println!("  backend: {backend} effective_max_frequency_hz: {effective_max_frequency_hz:.3}");
     println!(
@@ -2953,7 +2961,7 @@ fn print_additive_generator(layer_id: &str, generator: &InspectGenerator) {
         output_mode,
         partial_count,
         max_partial_count,
-        phase_reset,
+        phase_mode,
         morph,
         spectrum_tilt_db_per_octave,
         inharmonicity,
@@ -2964,7 +2972,7 @@ fn print_additive_generator(layer_id: &str, generator: &InspectGenerator) {
     };
     println!("layer {layer_id}: enabled true generator additive output_mode {output_mode}");
     println!(
-        "  partials: {partial_count}/{max_partial_count} phase_reset: {phase_reset} morph: {morph:.6}"
+        "  partials: {partial_count}/{max_partial_count} phase_mode: {phase_mode} morph: {morph:.6}"
     );
     println!(
         "  spectrum_tilt_db_per_octave: {spectrum_tilt_db_per_octave:.6} inharmonicity: {inharmonicity:.6}"
@@ -2987,7 +2995,7 @@ fn print_formant_generator(layer_id: &str, generator: &InspectGenerator) {
         output_mode,
         partial_count,
         max_partial_count,
-        phase_reset,
+        phase_mode,
         profile_count,
         vowel_position,
         formant_shift_cents,
@@ -3000,7 +3008,7 @@ fn print_formant_generator(layer_id: &str, generator: &InspectGenerator) {
     };
     println!("layer {layer_id}: enabled true generator formant output_mode {output_mode}");
     println!(
-        "  partials: {partial_count}/{max_partial_count} phase_reset: {phase_reset} profiles: {profile_count}"
+        "  partials: {partial_count}/{max_partial_count} phase_mode: {phase_mode} profiles: {profile_count}"
     );
     println!(
         "  vowel_position: {vowel_position:.6} formant_shift_cents: {formant_shift_cents:.6} throat: {throat:.6}"
@@ -3125,7 +3133,7 @@ fn print_wavetable_generator(layer_id: &str, generator: &InspectGenerator) {
         band_max_harmonics,
         position,
         position_parameter,
-        phase_reset,
+        phase_mode,
         phase,
         unison_voices,
         unison_detune_parameter,
@@ -3149,7 +3157,7 @@ fn print_wavetable_generator(layer_id: &str, generator: &InspectGenerator) {
     );
     println!("  band_max_harmonics: {band_max_harmonics:?}");
     println!(
-        "  position: {position:.3} parameter: {position_parameter} phase_reset: {phase_reset} phase: {phase:.3}"
+        "  position: {position:.3} parameter: {position_parameter} phase_mode: {phase_mode} phase: {phase:.3}"
     );
     println!("  unison_voices: {unison_voices}");
     print_parameter_reference("unison_detune", unison_detune_parameter.as_ref());
@@ -3193,7 +3201,7 @@ fn print_spectral_generator(layer_id: &str, generator: &InspectGenerator) {
         shift_parameter,
         morph,
         morph_parameter,
-        phase_reset,
+        phase_mode,
     } = generator
     else {
         return;
@@ -3234,7 +3242,7 @@ fn print_spectral_generator(layer_id: &str, generator: &InspectGenerator) {
     println!(
         "  fft_size: {fft_size} hop_size: {hop_size} bin_count: {bin_count} latency_frames: {latency_frames}"
     );
-    println!("  root_note: {root_note} phase_reset: {phase_reset}");
+    println!("  root_note: {root_note} phase_mode: {phase_mode}");
     println!("  position: {position:.3} parameter: {position_parameter}");
     println!("  freeze: {freeze:.3} parameter: {freeze_parameter}");
     println!("  blur_seconds: {blur_seconds:.3} parameter: {blur_parameter}");
@@ -3257,7 +3265,7 @@ fn print_operator_generator(layer_id: &str, generator: &InspectGenerator) {
         incoming_masks,
         carrier_operators,
         operators,
-        phase_reset,
+        phase_mode,
         unison_voices,
         unison_detune_parameter,
         unison_spread_parameter,
@@ -3273,7 +3281,7 @@ fn print_operator_generator(layer_id: &str, generator: &InspectGenerator) {
         "  algorithm: {algorithm} oversampling: {oversampling} evaluation_order: {evaluation_order:?} carrier_operators: {carrier_operators:?}"
     );
     println!(
-        "  incoming_masks: {incoming_masks:?} phase_reset: {phase_reset} unison_voices: {unison_voices}"
+        "  incoming_masks: {incoming_masks:?} phase_mode: {phase_mode} unison_voices: {unison_voices}"
     );
     for operator in operators {
         println!(

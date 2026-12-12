@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
 use crate::compiler::{CompiledWavetable, PreparedWavetable};
+use crate::definition::PhaseMode;
 use crate::parameter::generator::{UNISON_DETUNE, UNISON_SPREAD, WAVETABLE_POSITION};
-use crate::process::{ProcessError, ProcessSpec};
+use crate::process::{NoteId, ProcessError, ProcessSpec};
 
 use super::super::interpolation::cubic_interpolate;
 use super::super::mix::mix_component;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::{
-    base_frequencies, ensure_finite, initial_phase, invalid_state, non_finite,
+    base_frequencies, deterministic_phase, ensure_finite, initial_phase, invalid_state, non_finite,
     validate_generator_span,
 };
 
@@ -19,7 +20,7 @@ struct WavetableComponentRuntime {
 pub(crate) struct WavetableRuntime {
     components: Vec<WavetableComponentRuntime>,
     prepared: Option<Arc<PreparedWavetable>>,
-    phase_reset: bool,
+    phase_mode: PhaseMode,
     phase: f32,
     effective_max_frequency: f32,
     unison: Arc<crate::compiler::CompiledUnison>,
@@ -30,7 +31,7 @@ impl WavetableRuntime {
         compiled: &CompiledWavetable,
         _spec: ProcessSpec,
     ) -> Result<Self, ProcessError> {
-        let voices = compiled.unison.position_distribution.len();
+        let voices = compiled.unison.detune_distribution.len();
         if voices == 0
             || compiled.unison.phase_distribution.len() != voices
             || !compiled.effective_max_frequency.is_finite()
@@ -49,19 +50,32 @@ impl WavetableRuntime {
         Ok(Self {
             components,
             prepared: compiled.prepared.clone(),
-            phase_reset: compiled.phase_reset,
+            phase_mode: compiled.phase_mode,
             phase: compiled.phase,
             effective_max_frequency: compiled.effective_max_frequency,
             unison: Arc::clone(&compiled.unison),
         })
     }
 
-    pub(super) fn start(&mut self) -> Result<(), ProcessError> {
+    pub(super) fn start(
+        &mut self,
+        note_id: NoteId,
+        layer_index: usize,
+    ) -> Result<(), ProcessError> {
         if self.prepared.is_none() {
             return Err(invalid_state());
         }
-        if self.phase_reset {
-            self.reset();
+        match self.phase_mode {
+            PhaseMode::Reset => self.reset(),
+            PhaseMode::FreeRun => {}
+            PhaseMode::RandomDeterministic => {
+                for (index, component) in self.components.iter_mut().enumerate() {
+                    component.phase = initial_phase(
+                        deterministic_phase(note_id, layer_index, index),
+                        self.unison.phase_distribution[index],
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -114,7 +128,7 @@ impl WavetableRuntime {
                 frames,
                 base_start,
                 base_end,
-                self.unison.position_distribution[0],
+                self.unison.detune_distribution[0],
                 &detune,
                 position,
                 sample_rate,
@@ -131,7 +145,12 @@ impl WavetableRuntime {
         for index in 0..self.components.len() {
             let distribution = *self
                 .unison
-                .position_distribution
+                .detune_distribution
+                .get(index)
+                .ok_or_else(invalid_state)?;
+            let pan = *self
+                .unison
+                .pan_distribution
                 .get(index)
                 .ok_or_else(invalid_state)?;
             let component = self.components.get_mut(index).ok_or_else(invalid_state)?;
@@ -153,7 +172,7 @@ impl WavetableRuntime {
                 mono,
                 &mut left[..frames],
                 &mut right[..frames],
-                distribution,
+                pan,
                 spread,
                 self.unison.normalization,
             ) {

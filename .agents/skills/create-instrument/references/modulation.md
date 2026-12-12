@@ -28,12 +28,12 @@ Scopeの分担：MacroとTransport Phase、Envelope FollowerはInstrument単位�
 
 | `type` | Field | 動作 |
 |---|---|---|
-| `lfo` | `waveform`（`sine` / `triangle`）、`rate`（`per_second`または`per_beat`）、`phase`（0以上1未満） | Bipolarの周期信号 |
+| `lfo` | `waveform`（`sine` / `triangle`）、`rate`（`per_second`または`per_beat`）、`phase`（0以上1未満）、`phase_mode`（`reset` / `free_run` / `random_deterministic`） | Bipolarの周期信号。`free_run`はNoteをまたいでInstrument全体で位相を共有する |
 | `envelope` | ADSR（各時間の範囲はLayer ADSRと同じ） | Note Lifecycleに追従 |
 | `random` | `seed` | SeedとNote IDから決まる、Voiceごとの固定値 |
 | `mseg` | `initial_value`、`segments`、`loop_range` | Segmentを順に進むBipolarのMotion |
-| `step` | `values`、`rate` | 値を保持するBipolarのStep列 |
-| `sample_hold` | `seed`、`rate` | Rateごとに更新する決定的Bipolar値 |
+| `step` | `values`、`rate`、`slew_seconds`（0〜5、省略時0） | 値を保持するBipolarのStep列。`slew_seconds`で段差を平滑化する |
+| `sample_hold` | `seed`、`rate`、`slew_seconds`（0〜5、省略時0） | Rateごとに更新する決定的Bipolar値。`slew_seconds`で段差を平滑化する |
 | `smooth_random` | `seed`、`rate` | 決定的Bipolar値をRateに合わせて補間 |
 | `envelope_follower` | `attack_ms`、`release_ms`、`input_gain_db` | 外部Audioの左右リンク振幅を0〜1へ追従するInstrument Source（`external_audio`の宣言が必要） |
 
@@ -44,7 +44,7 @@ Polarityは、LFO、Random、MSEG、Step、Sample Hold、Smooth RandomがBipolar
 ```json
 "modulation": {
   "sources": [
-    { "id": "vibrato", "type": "lfo", "waveform": "sine", "rate": { "value": 0.5, "unit": "per_second" }, "phase": 0.0 }
+    { "id": "vibrato", "type": "lfo", "waveform": "sine", "rate": { "value": 0.5, "unit": "per_second" }, "phase": 0.0, "phase_mode": "reset" }
   ],
   "routes": [
     { "source": "vibrato", "target": "voice.processor.tone.cutoff", "depth": { "value": 1.5, "unit": "octaves" }, "curve": "linear" }
@@ -84,7 +84,7 @@ Definition IDの文字規則は[Definition仕様](definition.md)に従います�
 
 Layer Tuning、Granular Pitch、Operator Detune、Unison Detune、Formant ShiftのDescriptorは`scale: "linear_unbounded"`です。`min` / `max`は外部Controlの0 / 1に対応する値を示し、Native値の上限・下限にはなりません。Normalize / Denormalizeは同じ線形変換を0〜1の外へ延長するため、PatternやFrame EventのNative値で広いPitch Sweepを指定できます。計算不能なPitch比率・周波数はErrorとなり、Generator固有の最終周波数制約は維持されます。
 
-ビブラートの量をMod Wheelで演奏中に変えるには、LFOのRouteへ`depth_control: "mod_wheel"`を指定します。対応する値は`"mod_wheel"`だけです。Wheel=0でRouteの寄与がゼロ、0.5で半量、1で`depth.value`の全量となり、Depthの符号は維持されます。Wheelは5msのSmoothingを使い、ゼロでもLFOの位相は継続します。
+ビブラートの量をMod Wheelで演奏中に変えるには、LFOのRouteへ`depth_control: "mod_wheel"`を指定します。対応する値は`"mod_wheel"`だけです。Wheel=0でRouteの寄与がゼロ、0.5で半量、1で`depth.value`の全量となり、Depthの符号は維持されます。Wheelは4msの時定数でSmoothingし、ゼロでもLFOの位相は継続します。
 
 ```json
 {

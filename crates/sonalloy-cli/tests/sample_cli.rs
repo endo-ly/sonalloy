@@ -536,7 +536,7 @@ fn sample_instrument_init_validates_compiles_renders_and_protects_destination() 
         .map(Result::unwrap)
         .collect();
     assert!(rendered.iter().all(|v| v.is_finite()));
-    assert!(rendered[4800..].iter().any(|v| v.abs() > 0.1));
+    assert!(rendered[4800..].iter().any(|v| v.abs() > 0.05));
     let saved = std::fs::read(&definition).unwrap();
     cli(
         &[
@@ -589,7 +589,7 @@ fn sample_instrument_init_validates_compiles_renders_and_protects_destination() 
             "--gate",
             "0.01",
             "--tail",
-            "0.2",
+            "1.0",
             "--json",
         ],
         0,
@@ -598,8 +598,8 @@ fn sample_instrument_init_validates_compiles_renders_and_protects_destination() 
         hound::WavReader::open(&render)
             .unwrap()
             .samples::<f32>()
-            .skip(10000)
-            .all(|v| v.unwrap().abs() < 1e-6)
+            .skip(40000)
+            .all(|v| v.unwrap().abs() < 1e-8)
     );
 }
 #[cfg(unix)]

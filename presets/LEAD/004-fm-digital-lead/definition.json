@@ -104,7 +104,7 @@
               }
             }
           ],
-          "phase_reset": true,
+          "phase_mode": "reset",
           "unison": null
         }
       },
@@ -134,7 +134,7 @@
           "waveform": {
             "type": "sine"
           },
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0
         }
       },

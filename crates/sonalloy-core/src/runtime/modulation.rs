@@ -217,6 +217,47 @@ impl ValueSpan {
         }
     }
 
+    /// Build a per-frame stepper that evaluates the same curve with one
+    /// multiply per sample instead of a `powf` call.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn stepper(self, frames: usize) -> SpanStepper {
+        if frames <= 1 || (self.end - self.start).abs() <= f32::EPSILON {
+            return SpanStepper {
+                current: f64::from(self.start),
+                step: match self.interpolation {
+                    ValueInterpolation::Linear => 0.0,
+                    ValueInterpolation::Geometric => 1.0,
+                },
+                interpolation: self.interpolation,
+            };
+        }
+        match self.interpolation {
+            ValueInterpolation::Linear => SpanStepper {
+                current: f64::from(self.start),
+                step: (f64::from(self.end) - f64::from(self.start)) / (frames as f64),
+                interpolation: ValueInterpolation::Linear,
+            },
+            ValueInterpolation::Geometric => {
+                if self.start > 0.0 && self.end > 0.0 {
+                    let ratio =
+                        (f64::from(self.end) / f64::from(self.start)).powf(1.0 / (frames as f64));
+                    SpanStepper {
+                        current: f64::from(self.start),
+                        step: ratio,
+                        interpolation: ValueInterpolation::Geometric,
+                    }
+                } else {
+                    SpanStepper {
+                        current: f64::from(self.start),
+                        step: (f64::from(self.end) - f64::from(self.start)) / (frames as f64),
+                        interpolation: ValueInterpolation::Linear,
+                    }
+                }
+            }
+        }
+    }
+
     /// Endpoints stay exact so a span always reports the values it was built
     /// with, independently of how the span is partitioned. The ratio is
     /// evaluated in double precision so a sample stays as close to the
@@ -234,6 +275,27 @@ impl ValueSpan {
                 * (f64::from(self.end) / f64::from(self.start)).powf(f64::from(position)))
                 as f32
         }
+    }
+}
+
+/// Per-frame iterator over the curve of a `ValueSpan`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpanStepper {
+    current: f64,
+    step: f64,
+    interpolation: ValueInterpolation,
+}
+
+impl SpanStepper {
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn next_value(&mut self) -> f32 {
+        let value = self.current as f32;
+        match self.interpolation {
+            ValueInterpolation::Linear => self.current += self.step,
+            ValueInterpolation::Geometric => self.current *= self.step,
+        }
+        value
     }
 }
 
@@ -531,5 +593,28 @@ mod tests {
         assert!((span.value_at(0, 32) - 20.0).abs() < f32::EPSILON);
         assert!((span.value_at(16, 32) - 632.455_5).abs() < 1.0e-3);
         assert!((span.value_at(32, 32) - 20_000.0).abs() < f32::EPSILON);
+    }
+}
+
+#[cfg(test)]
+mod span_stepper_tests {
+    use super::ValueSpan;
+
+    #[test]
+    fn value_span_geometric_stepper_matches_powf_reference() {
+        let start = 20.0_f32;
+        let end = 18_000.0_f32;
+        let frames = 32;
+        let mut stepper = ValueSpan::geometric(start, end).stepper(frames);
+        let ratio = f64::from(end) / f64::from(start);
+        for index in 0..frames {
+            let actual = stepper.next_value();
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let reference = (f64::from(start) * ratio.powf(index as f64 / frames as f64)) as f32;
+            assert!(
+                (actual - reference).abs() <= 1.0e-6,
+                "frame {index}: {actual} vs {reference}"
+            );
+        }
     }
 }

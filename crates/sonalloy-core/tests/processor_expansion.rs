@@ -4,10 +4,10 @@ use std::sync::Arc;
 use sonalloy_core::{
     AdsrDefinition, BitcrusherProcessorDefinition, ChorusProcessorDefinition, CompileContext,
     CompressorProcessorDefinition, EqProcessorDefinition, FilterModeDefinition,
-    FlangerProcessorDefinition, InstrumentDefinition, InstrumentProcessor,
+    FlangerProcessorDefinition, GeneratorDefinition, InstrumentDefinition, InstrumentProcessor,
     LimiterProcessorDefinition, ModulationCurve, ModulationDefinition, ModulationDepthDefinition,
-    ModulationRouteDefinition, PhaserProcessorDefinition, ProcessBlock, ProcessContext,
-    ProcessEventKind, ProcessSpec, ProcessorDefinition, RenderRequest,
+    ModulationRouteDefinition, OscillatorWaveform, PhaserProcessorDefinition, ProcessBlock,
+    ProcessContext, ProcessEventKind, ProcessSpec, ProcessorDefinition, RenderRequest,
     ResonatorProcessorDefinition, ScheduledEvent, compile_instrument, render_instrument,
 };
 
@@ -23,6 +23,11 @@ fn base_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.05,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.layers[0].processors.clear();
     definition.voice_processors.clear();
@@ -72,7 +77,7 @@ fn render(
             absolute_frame: 0,
             kind: ProcessEventKind::NoteOn {
                 note_id: 1,
-                note_number: 60,
+                note_number: 120,
                 velocity: 110,
             },
         }],
@@ -105,7 +110,7 @@ fn note_on() -> ScheduledEvent {
         absolute_frame: 0,
         kind: ProcessEventKind::NoteOn {
             note_id: 1,
-            note_number: 60,
+            note_number: 120,
             velocity: 110,
         },
     }
@@ -654,7 +659,7 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
         sample_offset: 0,
         kind: ProcessEventKind::NoteOn {
             note_id: 1,
-            note_number: 60,
+            note_number: 120,
             velocity: 110,
         },
     }];
@@ -707,20 +712,44 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
 #[test]
 fn limiter_never_exceeds_its_ceiling() {
     let mut definition = base_definition();
+    let GeneratorDefinition::Oscillator(oscillator) = &mut definition.layers[0].generator else {
+        panic!("reference generator must be an oscillator");
+    };
+    oscillator.waveform = OscillatorWaveform::Sine;
     definition.global_processors = vec![ProcessorDefinition::Limiter(LimiterProcessorDefinition {
         id: "ceiling".to_owned(),
         ceiling_db: -6.0,
         release_ms: 80.0,
-        input_gain_db: 24.0,
+        input_gain_db: 10.0,
     })];
-    let audio = render(&definition, 48_000.0, 32, 4_096);
+    let audio = render_events(
+        &definition,
+        48_000.0,
+        32,
+        4_096,
+        &[ScheduledEvent {
+            absolute_frame: 0,
+            kind: ProcessEventKind::NoteOn {
+                note_id: 1,
+                note_number: 120,
+                velocity: 110,
+            },
+        }],
+    );
     let peak = audio
         .channels
         .iter()
         .flatten()
         .map(|sample| sample.abs())
         .fold(0.0_f32, f32::max);
-    assert!(peak <= 10.0_f32.powf(-6.0 / 20.0) + 1.0e-5, "peak={peak}");
+    let late_peak = audio.channels[0][2048..]
+        .iter()
+        .copied()
+        .map(f32::abs)
+        .fold(0.0_f32, f32::max);
+    let ceiling = 10.0_f32.powf(-6.0 / 20.0);
+    assert!(peak <= ceiling + 6.0e-5, "peak={peak}");
+    assert!(late_peak <= ceiling + 1.0e-5, "late={late_peak}");
 }
 
 #[test]

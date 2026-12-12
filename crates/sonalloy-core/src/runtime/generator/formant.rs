@@ -1,14 +1,16 @@
 use crate::compiler::{CompiledFormant, CompiledFormantBand, CompiledFormantProfile};
-use crate::definition::MAX_PARTIALS;
+use crate::definition::{MAX_PARTIALS, PhaseMode};
 use crate::parameter::generator::{
     FORMANT_SHIFT, FORMANT_SPECTRAL_TILT, FORMANT_THROAT, FORMANT_VOWEL_POSITION,
 };
-use crate::process::{ProcessError, ProcessSpec};
+use crate::process::{NoteId, ProcessError, ProcessSpec};
 use crate::runtime::formant::{geometric_lerp, profile_pair};
 
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::partial_bank::{PartialBankRuntime, alias_fade};
-use super::{base_frequencies, ensure_finite, invalid_state, validate_generator_span};
+use super::{
+    base_frequencies, deterministic_phase, ensure_finite, invalid_state, validate_generator_span,
+};
 
 const FORMANT_COUNT: usize = 5;
 const FWHM_TO_SIGMA: f32 = 2.354_82;
@@ -19,7 +21,7 @@ pub(crate) struct FormantRuntime {
     target_gains: [f32; MAX_PARTIALS],
     target_ratios: [f32; MAX_PARTIALS],
     partial_count: usize,
-    phase_reset: bool,
+    phase_mode: PhaseMode,
 }
 
 impl FormantRuntime {
@@ -52,12 +54,23 @@ impl FormantRuntime {
             target_gains: [0.0; MAX_PARTIALS],
             target_ratios,
             partial_count,
-            phase_reset: compiled.phase_reset,
+            phase_mode: compiled.phase_mode,
         })
     }
 
-    pub(super) fn start(&mut self) {
-        self.bank.start(self.phase_reset);
+    pub(super) fn start(&mut self, note_id: NoteId, layer_index: usize) {
+        match self.phase_mode {
+            PhaseMode::Reset => self.bank.start(true),
+            PhaseMode::FreeRun => self.bank.start(false),
+            PhaseMode::RandomDeterministic => {
+                let mut phases = [0.0; MAX_PARTIALS];
+                for (index, phase) in phases[..self.partial_count].iter_mut().enumerate() {
+                    *phase = deterministic_phase(note_id, layer_index, index);
+                }
+                self.bank.set_phases(&phases);
+                self.bank.start(false);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

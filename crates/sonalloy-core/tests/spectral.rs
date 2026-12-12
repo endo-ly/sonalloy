@@ -1,3 +1,6 @@
+mod common;
+
+use common::{output_stage, output_stage_pole};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -111,12 +114,22 @@ fn definition(asset_path: String, fft_size: u16) -> InstrumentDefinition {
         &std::fs::read_to_string(reference).expect("reference Definition exists"),
     )
     .expect("reference Definition parses");
+    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+        &mut definition.performance
+    {
+        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+    }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
         attack_seconds: 0.0,
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.layers[0].generator = GeneratorDefinition::Spectral(SpectralDefinition {
         asset_a: AssetReference {
@@ -131,7 +144,7 @@ fn definition(asset_path: String, fft_size: u16) -> InstrumentDefinition {
         blur_seconds: 0.0,
         shift_hz: 0.0,
         morph: 0.0,
-        phase_reset: true,
+        phase_mode: sonalloy_core::PhaseMode::Reset,
     });
     definition.voice_processors.clear();
     definition.global_processors.clear();
@@ -365,17 +378,24 @@ fn identity_resynthesis_matches_the_source_and_a_morph_of_identical_sources() {
         1024,
     );
     let baseline = render(&definition, directory.path(), 257, samples.len());
+    let expected_samples = output_stage(
+        &samples
+            .iter()
+            .map(|sample| f32::from(*sample) / 32_768.0)
+            .collect::<Vec<_>>(),
+        48_000.0,
+    );
 
     let latency = 768;
     let mut signal_power = 0.0_f64;
     let mut error_power = 0.0_f64;
-    for (source_index, sample) in samples
+    for (source_index, sample) in expected_samples
         .iter()
         .enumerate()
         .skip(512)
         .take(samples.len() - 1_024)
     {
-        let expected = f64::from(*sample) / 32_768.0;
+        let expected = f64::from(*sample);
         let rendered =
             f64::from(baseline.channels[0][latency + source_index]) * f64::from(2.0_f32.sqrt());
         signal_power += expected * expected;
@@ -454,11 +474,15 @@ fn spectral_latency_places_an_impulse_at_the_reported_offset() {
         .max_by(|(_, left), (_, right)| left.abs().total_cmp(&right.abs()))
         .expect("impulse render has samples");
     assert_eq!(index, 768 + 2_048);
-    assert_relative_eq!(
-        *value,
-        20_000.0 / 32_768.0 / 2.0_f32.sqrt(),
-        epsilon = 1.0e-4
-    );
+    let expected = 20_000.0 / 32_768.0 / 2.0_f32.sqrt()
+        * f32::midpoint(
+            1.0,
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                output_stage_pole(48_000.0) as f32
+            },
+        );
+    assert_relative_eq!(*value, expected, epsilon = 1.0e-4);
 }
 
 #[test]
@@ -565,13 +589,29 @@ fn spectral_preserves_stereo_source_channels() {
     assert!(channel_difference > 0.01);
 
     let latency = 768;
+    let expected_left = output_stage(
+        &left
+            .iter()
+            .map(|sample| f32::from(*sample) / 32_768.0)
+            .collect::<Vec<_>>(),
+        48_000.0,
+    );
+    let expected_right = output_stage(
+        &right
+            .iter()
+            .map(|sample| f32::from(*sample) / 32_768.0)
+            .collect::<Vec<_>>(),
+        48_000.0,
+    );
     let mut signal_power = 0.0_f64;
     let mut error_power = 0.0_f64;
     for source_index in 512..(left.len() - 512) {
-        let expected_left = f64::from(left[source_index]) / 32_768.0;
-        let rendered_left = f64::from(audio.channels[0][latency + source_index]);
-        let expected_right = f64::from(right[source_index]) / 32_768.0;
-        let rendered_right = f64::from(audio.channels[1][latency + source_index]);
+        let expected_left = f64::from(expected_left[source_index]);
+        let rendered_left =
+            f64::from(audio.channels[0][latency + source_index]) * f64::from(2.0_f32.sqrt());
+        let expected_right = f64::from(expected_right[source_index]);
+        let rendered_right =
+            f64::from(audio.channels[1][latency + source_index]) * f64::from(2.0_f32.sqrt());
         signal_power += expected_left * expected_left + expected_right * expected_right;
         error_power +=
             (rendered_left - expected_left).powi(2) + (rendered_right - expected_right).powi(2);
@@ -705,7 +745,7 @@ fn spectral_one_shot_drains_ola_and_finishes_after_source_end() {
         1024,
     );
     let latency = 768;
-    let duration_frames = samples.len() + latency * 2 + 2_048;
+    let duration_frames = samples.len() + 28_000;
     let audio = render_instrument(
         compile(&definition, directory.path(), 257),
         RenderRequest {
@@ -724,13 +764,13 @@ fn spectral_one_shot_drains_ola_and_finishes_after_source_end() {
         }],
     )
     .expect("Spectral render succeeds");
-    let tail_start = latency + samples.len() + 1_024;
+    let tail_start = latency + samples.len() + 20_000;
     let tail_peak = audio.channels[0][tail_start..]
         .iter()
         .copied()
         .map(f32::abs)
         .fold(0.0_f32, f32::max);
-    assert!(tail_peak < 1.0e-4, "OLA tail did not finish: {tail_peak}");
+    assert!(tail_peak < 1.0e-8, "OLA tail did not finish: {tail_peak}");
 }
 
 #[test]
@@ -1260,6 +1300,7 @@ fn spectral_hybrid_supports_sixteen_voices_voice_stealing_and_reset_determinism(
         polyphony: 1,
         voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
+        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
     };
     let stealing_compiled = compile(&stealing_definition, base_dir, 257);
     let stolen_audio = render_instrument(
@@ -1313,6 +1354,11 @@ fn spectral_layer_latency_aligns_an_existing_generator_layer() {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.layers.push(oscillator);
     let compiled = compile(&definition, directory.path(), 257);
@@ -1390,6 +1436,7 @@ fn trace_lfo_modulation() -> ModulationDefinition {
                 unit: sonalloy_core::ModulationRateUnit::PerSecond,
             },
             phase: 0.0,
+            phase_mode: sonalloy_core::LfoPhaseMode::Reset,
         })],
         routes: vec![ModulationRouteDefinition {
             source: "trace_lfo".to_owned(),
@@ -1417,6 +1464,11 @@ fn zero_latency_trace_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 1.0,
+        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_core::AdsrCurve::Exponential,
+        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        decay_depth_db: 60.0,
+        declick: true,
     };
     definition.voice_processors.clear();
     definition.global_processors.clear();

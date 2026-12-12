@@ -44,7 +44,7 @@
           "waveform": {
             "type": "sine"
           },
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0
         }
       },
@@ -74,7 +74,7 @@
           "waveform": {
             "type": "saw"
           },
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0,
           "unison": {
             "voices": 3,

@@ -1,20 +1,24 @@
 use crate::compiler::{
-    CompiledGenerator, CompiledInstrument, CompiledLayer, CompiledProcessorKind, CompiledSourceRef,
-    CompiledVoiceSource, GeneratorOutputMode, SourceHandle, db_to_linear,
+    CompiledAnalogDrift, CompiledGenerator, CompiledInstrument, CompiledLayer, CompiledProcessor,
+    CompiledProcessorKind, CompiledSourceRef, CompiledVoiceSource, GeneratorOutputMode,
+    SourceHandle, db_to_linear,
 };
 use crate::process::{NoteId, ProcessError, ProcessSpec};
 
 use super::adsr::AdsrRuntime;
 use super::external_audio::ExternalAudioBlock;
 use super::generator::GeneratorRuntime;
-use super::mix::constant_power_pan;
+use super::mix::{MonoPanStepper, StereoPanStepper};
 use super::modulation::{
     LayerGeneratorTargetSpan, LayerTargetSpan, SharedParameterSpan, ValueSpan, VoiceTargetScratch,
     evaluate_parameter_span, route_domain_delta,
 };
 use super::processor::{LayerProcessorChain, ProcessorTargetSpan, StereoProcessorChain};
-use super::smoothing::Smoother;
+use super::random::{bipolar_f32, splitmix64_finalizer};
+use super::smoothing::{CONTROL_SEGMENT_FRAMES, Smoother};
 use super::source::VoiceSourceRuntime;
+
+const ESTIMATED_LEVEL_TAU_SECONDS: f64 = 0.030;
 
 /// Runtime state of one polyphonic voice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +29,7 @@ pub enum VoiceState {
     Active,
     /// Note Off has started the release envelopes.
     Releasing,
-    /// The sounding note is fading out before the voice is freed or a pending note starts.
+    /// The sounding note is fading out before the voice is freed.
     FadingOut,
 }
 
@@ -37,14 +41,169 @@ pub(crate) struct NoteRequest {
     pub(crate) started_at_frame: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PendingNote {
-    request: NoteRequest,
-    key_down: bool,
-    sustain_held: bool,
-}
+/// Maximum number of voices that can fade out in parallel after a steal.
+pub(crate) const MAX_DRAIN_VOICES: usize = 16;
 
 const MONOPHONIC_PORTAMENTO_DEFAULT_FRAMES: usize = 0;
+
+#[derive(Debug, Clone, Copy)]
+struct DriftSpan {
+    pitch_cents: ValueSpan,
+    filter_cents: ValueSpan,
+}
+
+/// Deterministic per-voice pitch and filter drift.
+#[derive(Debug, Clone, Copy)]
+struct AnalogDriftRuntime {
+    compiled: Option<CompiledAnalogDrift>,
+    voice_slot: usize,
+    phase_pitch: f64,
+    step_pitch: u64,
+    phase_filter: f64,
+    step_filter: u64,
+    segment_remaining: usize,
+    pitch_value: f32,
+    filter_value: f32,
+}
+
+impl AnalogDriftRuntime {
+    fn new(compiled: Option<CompiledAnalogDrift>, voice_slot: usize) -> Self {
+        Self {
+            compiled,
+            voice_slot,
+            phase_pitch: 0.0,
+            step_pitch: 0,
+            phase_filter: 0.37,
+            step_filter: 0,
+            segment_remaining: 0,
+            pitch_value: 0.0,
+            filter_value: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.phase_pitch = 0.0;
+        self.step_pitch = 0;
+        self.phase_filter = 0.37;
+        self.step_filter = 0;
+        self.segment_remaining = 0;
+        self.pitch_value = 0.0;
+        self.filter_value = 0.0;
+    }
+
+    fn advance(
+        &mut self,
+        frames: usize,
+        sample_rate: f64,
+        note_id: NoteId,
+        absolute_frame: u64,
+    ) -> DriftSpan {
+        let Some(compiled) = self.compiled else {
+            return DriftSpan {
+                pitch_cents: ValueSpan::linear(0.0, 0.0),
+                filter_cents: ValueSpan::linear(0.0, 0.0),
+            };
+        };
+        if (compiled.pitch_cents == 0.0 && compiled.filter_cents == 0.0) || frames == 0 {
+            return DriftSpan {
+                pitch_cents: ValueSpan::linear(0.0, 0.0),
+                filter_cents: ValueSpan::linear(0.0, 0.0),
+            };
+        }
+        if self.segment_remaining == 0 {
+            let quantum = CONTROL_SEGMENT_FRAMES as u64;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let to_grid = (quantum - (absolute_frame % quantum)) as usize;
+            self.segment_remaining = to_grid;
+            self.pitch_value = drift_value(
+                compiled.seed,
+                self.voice_slot,
+                note_id,
+                0,
+                self.step_pitch,
+                self.phase_pitch,
+            );
+            self.filter_value = drift_value(
+                compiled.seed,
+                self.voice_slot,
+                note_id,
+                1,
+                self.step_filter,
+                self.phase_filter,
+            );
+        }
+        debug_assert!(frames <= self.segment_remaining);
+        let chunk = frames.min(self.segment_remaining);
+        advance_drift_phase(
+            &mut self.phase_pitch,
+            &mut self.step_pitch,
+            compiled,
+            chunk,
+            sample_rate,
+        );
+        advance_drift_phase(
+            &mut self.phase_filter,
+            &mut self.step_filter,
+            compiled,
+            chunk,
+            sample_rate,
+        );
+        self.segment_remaining -= chunk;
+        DriftSpan {
+            pitch_cents: ValueSpan::linear(
+                self.pitch_value * compiled.pitch_cents,
+                self.pitch_value * compiled.pitch_cents,
+            ),
+            filter_cents: ValueSpan::linear(
+                self.filter_value * compiled.filter_cents,
+                self.filter_value * compiled.filter_cents,
+            ),
+        }
+    }
+}
+
+fn advance_drift_phase(
+    phase: &mut f64,
+    step: &mut u64,
+    compiled: CompiledAnalogDrift,
+    frames: usize,
+    sample_rate: f64,
+) {
+    #[allow(clippy::cast_precision_loss)]
+    let advance = frames as f64 * f64::from(compiled.rate_hz) / sample_rate;
+    *phase += advance;
+    let whole = phase.floor();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        *step = step.saturating_add(whole as u64);
+    }
+    *phase -= whole;
+}
+
+fn drift_value(
+    seed: u64,
+    voice_slot: usize,
+    note_id: NoteId,
+    channel: u64,
+    step: u64,
+    phase: f64,
+) -> f32 {
+    let first = drift_node(seed, voice_slot, note_id, channel, step);
+    let second = drift_node(seed, voice_slot, note_id, channel, step.saturating_add(1));
+    let weight = (1.0 - (std::f64::consts::PI * phase).cos()) / 2.0;
+    #[allow(clippy::cast_possible_truncation)]
+    let value = (f64::from(first) + (f64::from(second) - f64::from(first)) * weight) as f32;
+    value
+}
+
+fn drift_node(seed: u64, voice_slot: usize, note_id: NoteId, channel: u64, step: u64) -> f32 {
+    bipolar_f32(splitmix64_finalizer(
+        seed ^ (voice_slot as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ note_id.wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            ^ channel.wrapping_mul(0x94D0_49BB_1331_11EB)
+            ^ step,
+    ))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PreparedLayerSelection {
@@ -69,6 +228,66 @@ impl NoteRequest {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CosineFade {
+    start: f32,
+    elapsed: usize,
+    total: usize,
+    active: bool,
+}
+
+impl CosineFade {
+    fn new(value: f32) -> Self {
+        Self {
+            start: value,
+            elapsed: 0,
+            total: 0,
+            active: false,
+        }
+    }
+
+    fn reset(&mut self, value: f32) {
+        *self = Self::new(value);
+    }
+
+    fn start(&mut self, frames: usize) {
+        self.start = self.current_gain();
+        self.elapsed = 0;
+        self.total = frames;
+        self.active = true;
+        if frames == 0 {
+            self.active = false;
+        }
+    }
+
+    fn frames_until_target(&self) -> Option<usize> {
+        self.active.then(|| self.total - self.elapsed)
+    }
+
+    fn current_gain(&self) -> f32 {
+        if !self.active {
+            return self.start;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let total = self.total.max(1) as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let elapsed = self.elapsed.min(self.total) as f32;
+        self.start * f32::midpoint(1.0, (std::f32::consts::PI * elapsed / total).cos())
+    }
+
+    fn next_gain(&mut self) -> f32 {
+        let gain = self.current_gain();
+        if self.active {
+            self.elapsed += 1;
+            if self.elapsed >= self.total {
+                self.active = false;
+                self.start = 0.0;
+            }
+        }
+        gain
+    }
+}
+
 struct LayerRuntime {
     envelope: AdsrRuntime,
     generator: GeneratorRuntime,
@@ -79,7 +298,7 @@ struct LayerRuntime {
     armed_sample_zone: Option<usize>,
     instrument_latency_frames: usize,
     delay: LayerDelayCompensation,
-    choke_gain: Smoother,
+    choke_gain: CosineFade,
     choking: bool,
 }
 
@@ -164,7 +383,7 @@ impl LayerRuntime {
             armed_sample_zone: None,
             instrument_latency_frames,
             delay: LayerDelayCompensation::new(instrument_latency_frames),
-            choke_gain: Smoother::new(1.0),
+            choke_gain: CosineFade::new(1.0),
             choking: false,
         })
     }
@@ -175,8 +394,12 @@ impl LayerRuntime {
         sample_zone: Option<usize>,
         compiled: &CompiledLayer,
     ) -> Result<(), ProcessError> {
-        self.generator
-            .start(note.note_id, sample_zone, &compiled.generator)?;
+        self.generator.start(
+            note.note_id,
+            compiled.definition_index,
+            sample_zone,
+            &compiled.generator,
+        )?;
         self.delay.reset();
         self.delay.set_delay_frames(
             self.instrument_latency_frames
@@ -238,6 +461,27 @@ impl LayerRuntime {
         )
     }
 
+    fn retrigger(
+        &mut self,
+        note: NoteRequest,
+        sample_zone: Option<usize>,
+        compiled: &CompiledLayer,
+    ) -> Result<(), ProcessError> {
+        self.generator.start(
+            note.note_id,
+            compiled.definition_index,
+            sample_zone,
+            &compiled.generator,
+        )?;
+        self.envelope.retrigger();
+        self.choke_gain.reset(1.0);
+        self.choking = false;
+        self.active = true;
+        self.armed = false;
+        self.armed_sample_zone = None;
+        Ok(())
+    }
+
     fn note_off(&mut self) {
         self.generator.note_off();
         self.envelope.note_off();
@@ -278,23 +522,27 @@ pub(crate) struct VoiceRuntime {
     key_down: bool,
     sustain_held: bool,
     estimated_level: f32,
+    estimated_level_alpha: f32,
+    sample_rate: f64,
     layers: Vec<LayerRuntime>,
     processors: StereoProcessorChain,
     source_states: Vec<VoiceSourceRuntime>,
     source_spans: Vec<ValueSpan>,
     targets: VoiceTargetScratch,
-    pending: Option<PendingNote>,
-    pending_layer_selection: Vec<PreparedLayerSelection>,
     fade_out_total: usize,
     fade_out_remaining: usize,
     pitch_glide: Smoother,
     pitch_glide_span: ValueSpan,
+    analog_drift: AnalogDriftRuntime,
+    pitch_drift: ValueSpan,
+    filter_drift_ratio: ValueSpan,
 }
 
 impl VoiceRuntime {
     pub(crate) fn new(
         compiled: &CompiledInstrument,
         spec: ProcessSpec,
+        voice_slot: usize,
     ) -> Result<Self, ProcessError> {
         let layers = compiled
             .layers
@@ -317,17 +565,22 @@ impl VoiceRuntime {
             key_down: false,
             sustain_held: false,
             estimated_level: 0.0,
+            #[allow(clippy::cast_possible_truncation)]
+            estimated_level_alpha: (-1.0 / (spec.sample_rate * ESTIMATED_LEVEL_TAU_SECONDS)).exp()
+                as f32,
+            sample_rate: spec.sample_rate,
             layers,
             processors,
             source_states,
             source_spans,
             targets: VoiceTargetScratch::new(&compiled.layers, &compiled.voice_processors),
-            pending: None,
-            pending_layer_selection: vec![PreparedLayerSelection::Inactive; compiled.layers.len()],
             fade_out_total: 0,
             fade_out_remaining: 0,
             pitch_glide: Smoother::new(0.0),
             pitch_glide_span: ValueSpan::linear(0.0, 0.0),
+            analog_drift: AnalogDriftRuntime::new(compiled.analog_drift, voice_slot),
+            pitch_drift: ValueSpan::linear(0.0, 0.0),
+            filter_drift_ratio: ValueSpan::linear(1.0, 1.0),
         })
     }
 
@@ -341,18 +594,13 @@ impl VoiceRuntime {
         group: usize,
         frames: usize,
     ) {
-        for (index, (layer, definition)) in self.layers.iter_mut().zip(&compiled.layers).enumerate()
-        {
+        for (layer, definition) in self.layers.iter_mut().zip(&compiled.layers) {
             if definition.choke_group != Some(group) {
                 continue;
             }
             if (layer.active || layer.delay.has_pending()) && !layer.choking {
                 layer.choking = true;
-                layer.choke_gain.set_target(0.0, frames);
-            }
-            // A newer hit also supersedes a layer waiting for voice stealing to finish.
-            if self.pending.is_some() {
-                self.pending_layer_selection[index] = PreparedLayerSelection::Inactive;
+                layer.choke_gain.start(frames);
             }
         }
     }
@@ -372,14 +620,31 @@ impl VoiceRuntime {
 
     pub(crate) fn contains_note_id(&self, note_id: NoteId) -> bool {
         self.note_id == Some(note_id)
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.request.note_id == note_id)
     }
 
     pub(crate) fn portamento_offset_cents(&self) -> f32 {
         self.pitch_glide.current()
+    }
+
+    pub(crate) fn has_fast_mod_envelope(
+        &self,
+        compiled: &CompiledInstrument,
+        threshold_frames: usize,
+    ) -> bool {
+        if self.state == VoiceState::Idle {
+            return false;
+        }
+        compiled
+            .sources
+            .iter()
+            .zip(&self.source_states)
+            .zip(&compiled.used_voice_sources)
+            .any(|((source, state), used)| {
+                *used
+                    && state
+                        .current_segment_samples(&source.source)
+                        .is_some_and(|samples| samples <= threshold_frames)
+            })
     }
 
     pub(crate) fn trace_layer_active(&self, index: usize) -> bool {
@@ -396,74 +661,42 @@ impl VoiceRuntime {
         match (definition, state) {
             (CompiledVoiceSource::Velocity, VoiceSourceRuntime::Velocity(value))
             | (CompiledVoiceSource::KeyTracking, VoiceSourceRuntime::KeyTracking(value))
-            | (CompiledVoiceSource::Random(_), VoiceSourceRuntime::Random(value)) => Some(*value),
+            | (CompiledVoiceSource::Random(_), VoiceSourceRuntime::Random(value)) => {
+                Some(value.current())
+            }
             _ => state.current_value(definition),
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn pending_layer_selection_capacity(&self) -> usize {
-        self.pending_layer_selection.capacity()
-    }
-
-    pub(crate) fn request_note(
+    pub(crate) fn activate_note_immediately(
         &mut self,
         compiled: &CompiledInstrument,
         request: NoteRequest,
         layer_selection: &[PreparedLayerSelection],
-        fade_frames: usize,
     ) -> Result<(), ProcessError> {
-        if layer_selection.len() != self.layers.len()
-            || self.pending_layer_selection.len() != self.layers.len()
-        {
-            return Err(invalid_state());
-        }
-        if self.state == VoiceState::Idle {
-            self.start_note(compiled, request, layer_selection)?;
-            return Ok(());
-        }
-        self.pending_layer_selection
-            .copy_from_slice(layer_selection);
-        self.pending = Some(PendingNote {
-            request,
-            key_down: true,
-            sustain_held: false,
-        });
-        self.state = VoiceState::FadingOut;
-        self.fade_out_total = fade_frames;
-        self.fade_out_remaining = fade_frames;
-        if fade_frames == 0 {
-            self.complete_fade_out(compiled)?;
-        }
-        Ok(())
+        self.start_note(compiled, request, layer_selection)
     }
 
-    /// Fade out the sounding note and cancel the pending note when their keys are choked.
-    pub(crate) fn choke(
-        &mut self,
-        compiled: &CompiledInstrument,
-        is_choked: impl Fn(u8) -> bool,
-        fade_frames: usize,
-    ) -> Result<bool, ProcessError> {
-        let canceled_pending = self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| is_choked(pending.request.note_number));
-        if canceled_pending {
-            self.pending = None;
-        }
+    /// Fade out the sounding note and cancel it when its key is choked.
+    pub(crate) fn choke(&mut self, is_choked: impl Fn(u8) -> bool, fade_frames: usize) -> bool {
         if matches!(self.state, VoiceState::Active | VoiceState::Releasing)
             && is_choked(self.note_number)
         {
-            self.state = VoiceState::FadingOut;
-            self.fade_out_total = fade_frames;
-            self.fade_out_remaining = fade_frames;
-            if fade_frames == 0 {
-                self.complete_fade_out(compiled)?;
-            }
-            return Ok(true);
+            self.start_drain_fade(fade_frames);
+            return true;
         }
-        Ok(self.state == VoiceState::FadingOut && canceled_pending)
+        false
+    }
+
+    pub(crate) fn fade_out_remaining(&self) -> usize {
+        self.fade_out_remaining
+    }
+
+    /// Start the raised-cosine fade used by choke and voice-stealing paths.
+    pub(crate) fn start_drain_fade(&mut self, fade_frames: usize) {
+        self.state = VoiceState::FadingOut;
+        self.fade_out_total = fade_frames;
+        self.fade_out_remaining = fade_frames;
     }
 
     pub(crate) fn transition_legato(
@@ -494,6 +727,7 @@ impl VoiceRuntime {
                 request.note_id,
                 request.note_number,
                 request.velocity,
+                self.sample_rate,
             );
         }
         Ok(())
@@ -506,19 +740,65 @@ impl VoiceRuntime {
         layer_selection: &[PreparedLayerSelection],
         portamento_frames: Option<usize>,
     ) -> Result<(), ProcessError> {
+        if layer_selection.len() != self.layers.len() {
+            return Err(invalid_state());
+        }
         let current_pitch = if self.note_id.is_some() {
             f32::from(self.note_number) * 100.0 + self.pitch_glide.current()
         } else {
             f32::from(request.note_number) * 100.0
         };
-        self.reset_note_state(compiled);
-        self.activate_note(compiled, request, layer_selection, true, false)?;
+        for (index, (layer, selection)) in self.layers.iter_mut().zip(layer_selection).enumerate() {
+            let compiled_layer = compiled.layers.get(index).ok_or_else(invalid_state)?;
+            match selection {
+                PreparedLayerSelection::Active { sample_zone } => {
+                    if layer.active {
+                        layer.retrigger(request, *sample_zone, compiled_layer)?;
+                    } else {
+                        layer.start(request, *sample_zone, compiled_layer)?;
+                    }
+                }
+                PreparedLayerSelection::Armed { sample_zone } => layer.arm(*sample_zone),
+                PreparedLayerSelection::Inactive => {
+                    layer.armed = false;
+                    layer.armed_sample_zone = None;
+                    if layer.active && !layer.choking {
+                        layer.choking = true;
+                        let frames = crate::runtime::smoothing::rounded_frame_count(
+                            self.sample_rate * super::instrument::STEAL_FADE_OUT_SECONDS,
+                        )
+                        .max(1);
+                        layer.choke_gain.start(frames);
+                    }
+                }
+            }
+        }
+        self.note_id = Some(request.note_id);
+        self.note_number = request.note_number;
+        self.velocity = request.velocity;
+        self.started_at_frame = request.started_at_frame;
+        self.key_down = true;
+        self.sustain_held = false;
+        self.state = VoiceState::Active;
+        for (source, state) in compiled.sources.iter().zip(&mut self.source_states) {
+            state.retrigger(&source.source, request.note_id);
+            state.transition_note(
+                &source.source,
+                request.note_id,
+                request.note_number,
+                request.velocity,
+                self.sample_rate,
+            );
+        }
         let target_offset = current_pitch - f32::from(request.note_number) * 100.0;
         self.pitch_glide.reset(target_offset);
         self.pitch_glide.set_target(
             0.0,
             portamento_frames.unwrap_or(MONOPHONIC_PORTAMENTO_DEFAULT_FRAMES),
         );
+        if !self.has_active_layer() {
+            self.reset_to_idle(compiled);
+        }
         Ok(())
     }
 
@@ -528,18 +808,6 @@ impl VoiceRuntime {
         note_id: NoteId,
         sustain_down: bool,
     ) -> Result<(), ProcessError> {
-        if let Some(pending) = self
-            .pending
-            .as_mut()
-            .filter(|pending| pending.request.note_id == note_id)
-        {
-            if sustain_down {
-                pending.key_down = false;
-                pending.sustain_held = true;
-            } else {
-                self.pending = None;
-            }
-        }
         if self.note_id != Some(note_id) {
             return Ok(());
         }
@@ -558,13 +826,6 @@ impl VoiceRuntime {
         &mut self,
         compiled: &CompiledInstrument,
     ) -> Result<(), ProcessError> {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| !pending.key_down && pending.sustain_held)
-        {
-            self.pending = None;
-        }
         if self.state == VoiceState::Active && !self.key_down && self.sustain_held {
             self.begin_release(compiled)?;
         }
@@ -607,14 +868,16 @@ impl VoiceRuntime {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(crate) fn render_span(
         &mut self,
         frames: usize,
+        absolute_frame: u64,
         sample_rate: f64,
         tempo_bpm: f64,
         compiled: &CompiledInstrument,
         shared: SharedParameterSpan<'_>,
+        free_run_lfo_spans: &[Option<ValueSpan>],
         layer_mono: &mut [f32],
         layer_left: &mut [f32],
         layer_right: &mut [f32],
@@ -630,6 +893,7 @@ impl VoiceRuntime {
             || self.targets.voice_processors.len() != compiled.voice_processors.len()
             || self.source_states.len() != compiled.sources.len()
             || self.source_spans.len() != compiled.sources.len()
+            || free_run_lfo_spans.len() != compiled.sources.len()
             || layer_mono.len() < frames
             || layer_left.len() < frames
             || layer_right.len() < frames
@@ -652,7 +916,7 @@ impl VoiceRuntime {
         if self.state == VoiceState::Idle {
             return Ok(());
         }
-        let mut peak = 0.0_f32;
+        let note_id = self.note_id.unwrap_or_default();
         let mut offset = 0;
         while offset < frames {
             if self.state == VoiceState::Idle {
@@ -665,13 +929,24 @@ impl VoiceRuntime {
             }
             if chunk == 0 {
                 if self.state == VoiceState::FadingOut {
-                    self.complete_fade_out(compiled)?;
+                    self.reset_to_idle(compiled);
                     continue;
                 }
                 chunk = 1.min(frames - offset);
             }
+            let drift = self.analog_drift.advance(
+                chunk,
+                sample_rate,
+                note_id,
+                absolute_frame + offset as u64,
+            );
+            self.pitch_drift = drift.pitch_cents;
+            self.filter_drift_ratio = ValueSpan::geometric(
+                2.0_f32.powf(drift.filter_cents.start / 1200.0),
+                2.0_f32.powf(drift.filter_cents.end / 1200.0),
+            );
             let subspan = shared.subspan(offset, chunk);
-            self.advance_source_spans(compiled, chunk, sample_rate, tempo_bpm)?;
+            self.advance_source_spans(compiled, chunk, sample_rate, tempo_bpm, free_run_lfo_spans)?;
             let (pitch_start, pitch_end) = self.pitch_glide.span(chunk);
             self.pitch_glide_span = ValueSpan::linear(pitch_start, pitch_end);
             self.evaluate_targets(compiled, subspan)?;
@@ -690,33 +965,28 @@ impl VoiceRuntime {
                 let total = self.fade_out_total.max(1) as f32;
                 for index in offset..offset + chunk {
                     #[allow(clippy::cast_precision_loss)]
-                    let gain = self.fade_out_remaining as f32 / total;
+                    let elapsed = (self.fade_out_total - self.fade_out_remaining) as f32;
+                    let gain = f32::midpoint(1.0, (std::f32::consts::PI * elapsed / total).cos());
                     voice_left[index] *= gain;
                     voice_right[index] *= gain;
                     self.fade_out_remaining = self.fade_out_remaining.saturating_sub(1);
-                    peak = peak
-                        .max(voice_left[index].abs())
-                        .max(voice_right[index].abs());
                 }
-            } else {
-                for index in offset..offset + chunk {
-                    peak = peak
-                        .max(voice_left[index].abs())
-                        .max(voice_right[index].abs());
-                }
+            }
+            for index in offset..offset + chunk {
+                let sample_peak = voice_left[index].abs().max(voice_right[index].abs());
+                self.estimated_level = update_estimated_level(
+                    self.estimated_level,
+                    self.estimated_level_alpha,
+                    sample_peak,
+                );
             }
             offset += chunk;
-            if !self.has_active_layer() {
-                if self.state == VoiceState::FadingOut {
-                    self.complete_fade_out(compiled)?;
-                } else {
-                    self.reset_to_idle(compiled);
-                }
-            } else if self.state == VoiceState::FadingOut && self.fade_out_remaining == 0 {
-                self.complete_fade_out(compiled)?;
+            if !self.has_active_layer()
+                || (self.state == VoiceState::FadingOut && self.fade_out_remaining == 0)
+            {
+                self.reset_to_idle(compiled);
             }
         }
-        self.estimated_level = self.estimated_level.mul_add(0.95, peak * 0.05);
         Ok(())
     }
 
@@ -725,6 +995,7 @@ impl VoiceRuntime {
             layer.reset()?;
         }
         self.processors.reset();
+        self.analog_drift.reset();
         self.clear_assignment_state(compiled);
         Ok(())
     }
@@ -782,38 +1053,6 @@ impl VoiceRuntime {
         Ok(())
     }
 
-    fn complete_fade_out(&mut self, compiled: &CompiledInstrument) -> Result<(), ProcessError> {
-        let pending = self.pending.take();
-        self.note_id = None;
-        self.state = VoiceState::Idle;
-        self.fade_out_total = 0;
-        self.fade_out_remaining = 0;
-        if let Some(pending) = pending {
-            self.activate_pending_note(compiled, pending)?;
-        } else {
-            self.reset_to_idle(compiled);
-        }
-        Ok(())
-    }
-
-    fn activate_pending_note(
-        &mut self,
-        compiled: &CompiledInstrument,
-        pending: PendingNote,
-    ) -> Result<(), ProcessError> {
-        let pending_layer_selection = std::mem::take(&mut self.pending_layer_selection);
-        self.reset_note_state(compiled);
-        let result = self.activate_note(
-            compiled,
-            pending.request,
-            &pending_layer_selection,
-            pending.key_down,
-            pending.sustain_held,
-        );
-        self.pending_layer_selection = pending_layer_selection;
-        result
-    }
-
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_lines)]
     fn render_active_segment(
@@ -843,8 +1082,8 @@ impl VoiceRuntime {
                 let finished = layer.render_source(
                     frames,
                     self.note_number,
-                    target.tuning.start,
-                    target.tuning.end,
+                    target.tuning.start + self.pitch_drift.start,
+                    target.tuning.end + self.pitch_drift.end,
                     self.pitch_glide_span.start,
                     self.pitch_glide_span.end,
                     sample_rate,
@@ -869,31 +1108,22 @@ impl VoiceRuntime {
             } else {
                 true
             };
-            let gain = linear_gain_span(target.gain, target.gain_weight);
-            let (mono_left_start, mono_right_start) = constant_power_pan(target.pan.start);
-            let (mono_left_end, mono_right_end) = constant_power_pan(target.pan.end);
-            let mono_left = ValueSpan::linear(mono_left_start, mono_left_end);
-            let mono_right = ValueSpan::linear(mono_right_start, mono_right_end);
-            let (stereo_left_start, stereo_right_start) =
-                super::mix::stereo_balance(target.pan.start);
-            let (stereo_left_end, stereo_right_end) = super::mix::stereo_balance(target.pan.end);
-            let stereo_left = ValueSpan::linear(stereo_left_start, stereo_left_end);
-            let stereo_right = ValueSpan::linear(stereo_right_start, stereo_right_end);
+            let mut gain = linear_gain_span(target.gain, target.gain_weight).stepper(frames);
+            let mut mono_pan = MonoPanStepper::new(target.pan, frames);
+            let mut stereo_pan = StereoPanStepper::new(target.pan, frames);
             for frame in 0..frames {
                 let (input_left, input_right) = if was_active {
                     let envelope = layer.envelope.next_sample();
-                    let amplitude = envelope * gain.value_at(frame, frames);
+                    let amplitude = envelope * gain.next_value();
                     match layer.output_mode {
                         GeneratorOutputMode::Mono => {
                             let mono = layer_mono[frame] * amplitude;
-                            (
-                                mono * mono_left.value_at(frame, frames),
-                                mono * mono_right.value_at(frame, frames),
-                            )
+                            let (left_gain, right_gain) = mono_pan.next_gains();
+                            (mono * left_gain, mono * right_gain)
                         }
-                        GeneratorOutputMode::Stereo => (
-                            layer_left[frame] * amplitude * stereo_left.value_at(frame, frames),
-                            layer_right[frame] * amplitude * stereo_right.value_at(frame, frames),
+                        GeneratorOutputMode::Stereo => stereo_pan.next_matrix().apply(
+                            layer_left[frame] * amplitude,
+                            layer_right[frame] * amplitude,
                         ),
                     }
                 } else {
@@ -904,7 +1134,7 @@ impl VoiceRuntime {
                 } else {
                     layer.delay.process_silence()
                 };
-                let choke_gain = layer.choke_gain.span(1).0;
+                let choke_gain = layer.choke_gain.next_gain();
                 voice_left[frame] += output_left * choke_gain;
                 voice_right[frame] += output_right * choke_gain;
                 if layer.choking && layer.choke_gain.frames_until_target().is_none() {
@@ -926,7 +1156,7 @@ impl VoiceRuntime {
         Ok(())
     }
 
-    fn reset_to_idle(&mut self, compiled: &CompiledInstrument) {
+    pub(crate) fn reset_to_idle(&mut self, compiled: &CompiledInstrument) {
         for layer in &mut self.layers {
             layer.reset_state();
         }
@@ -942,11 +1172,13 @@ impl VoiceRuntime {
         self.key_down = false;
         self.sustain_held = false;
         self.estimated_level = 0.0;
-        self.pending = None;
         self.fade_out_total = 0;
         self.fade_out_remaining = 0;
         self.pitch_glide.reset(0.0);
         self.pitch_glide_span = ValueSpan::linear(0.0, 0.0);
+        self.pitch_drift = ValueSpan::linear(0.0, 0.0);
+        self.filter_drift_ratio = ValueSpan::linear(1.0, 1.0);
+        self.analog_drift.reset();
         self.reset_source_state(compiled);
     }
 
@@ -955,7 +1187,6 @@ impl VoiceRuntime {
             layer.reset_state();
         }
         self.processors.reset();
-        self.pending = None;
         self.fade_out_total = 0;
         self.fade_out_remaining = 0;
         self.reset_source_state(compiled);
@@ -994,17 +1225,24 @@ impl VoiceRuntime {
         frames: usize,
         sample_rate: f64,
         tempo_bpm: f64,
+        free_run_lfo_spans: &[Option<ValueSpan>],
     ) -> Result<(), ProcessError> {
         let note_id = self.note_id.unwrap_or_default();
-        for (((source, state), span), used) in compiled
+        for (index, (((source, state), span), used)) in compiled
             .sources
             .iter()
             .zip(&mut self.source_states)
             .zip(&mut self.source_spans)
             .zip(&compiled.used_voice_sources)
+            .enumerate()
         {
             if !*used {
                 *span = ValueSpan::linear(0.0, 0.0);
+                continue;
+            }
+            if let Some(shared) = free_run_lfo_spans[index] {
+                state.set_lfo_phase(shared.start);
+                *span = shared;
                 continue;
             }
             *span = state.advance(&source.source, frames, sample_rate, tempo_bpm, note_id)?;
@@ -1133,13 +1371,15 @@ impl VoiceRuntime {
                 generator,
             };
             for (processor_index, processor) in layer.processors.iter().enumerate() {
-                self.targets.layer_processors[index][processor_index] =
-                    self.evaluate_processor_target(compiled, processor, shared)?;
+                let mut target = self.evaluate_processor_target(compiled, processor, shared)?;
+                apply_filter_drift(&mut target, self.filter_drift_ratio, processor);
+                self.targets.layer_processors[index][processor_index] = target;
             }
         }
         for (processor_index, processor) in compiled.voice_processors.iter().enumerate() {
-            self.targets.voice_processors[processor_index] =
-                self.evaluate_processor_target(compiled, processor, shared)?;
+            let mut target = self.evaluate_processor_target(compiled, processor, shared)?;
+            apply_filter_drift(&mut target, self.filter_drift_ratio, processor);
+            self.targets.voice_processors[processor_index] = target;
         }
         for vector in &compiled.vectors {
             match *vector {
@@ -1583,6 +1823,10 @@ impl VoiceRuntime {
     }
 }
 
+fn update_estimated_level(current: f32, alpha: f32, sample_peak: f32) -> f32 {
+    (current - sample_peak).mul_add(alpha, sample_peak)
+}
+
 fn invalid_state() -> ProcessError {
     ProcessError::ProcessorFailure {
         kind: crate::process::ProcessorFailureKind::InvalidState,
@@ -1600,19 +1844,85 @@ fn multiply_span(left: ValueSpan, right: ValueSpan) -> ValueSpan {
     ValueSpan::linear(left.start * right.start, left.end * right.end)
 }
 
-/// Convert a gain span in decibels into a linear gain span and scale it by a
-/// weight span.
+/// Convert a gain span in decibels into a geometric linear gain span and scale
+/// it by a weight span.
 fn linear_gain_span(gain_db: ValueSpan, weight: ValueSpan) -> ValueSpan {
-    multiply_span(
-        ValueSpan::linear(db_to_linear(gain_db.start), db_to_linear(gain_db.end)),
-        weight,
-    )
+    let start = db_to_linear(gain_db.start) * weight.start;
+    let end = db_to_linear(gain_db.end) * weight.end;
+    if start > 0.0 && end > 0.0 {
+        ValueSpan::geometric(start, end)
+    } else {
+        ValueSpan::linear(start, end)
+    }
+}
+
+fn apply_filter_drift(
+    target: &mut ProcessorTargetSpan,
+    ratio: ValueSpan,
+    processor: &CompiledProcessor,
+) {
+    let maximum = match &processor.processor {
+        CompiledProcessorKind::Filter(value) => value.effective_max_cutoff_hz,
+        CompiledProcessorKind::LadderFilter(value) => value.effective_max_cutoff_hz,
+        _ => return,
+    };
+    let (ProcessorTargetSpan::Filter { cutoff, .. }
+    | ProcessorTargetSpan::LadderFilter { cutoff, .. }) = target
+    else {
+        return;
+    };
+    *cutoff = ValueSpan::geometric(
+        (cutoff.start * ratio.start).clamp(20.0, maximum),
+        (cutoff.end * ratio.end).clamp(20.0, maximum),
+    );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LayerDelayCompensation, ValueSpan, linear_gain_span};
+    use super::{
+        CosineFade, ESTIMATED_LEVEL_TAU_SECONDS, LayerDelayCompensation, ValueSpan,
+        linear_gain_span, update_estimated_level,
+    };
     use crate::runtime::modulation::curve_value;
+
+    #[test]
+    fn cosine_fade_matches_the_raised_cosine_curve() {
+        let mut fade = CosineFade::new(1.0);
+        fade.start(4);
+        let gains: Vec<f32> = (0..4).map(|_| fade.next_gain()).collect();
+        let expected = [1.0, 0.853_553_4, 0.5, 0.146_446_6];
+        for (gain, expected) in gains.iter().zip(expected) {
+            assert!((gain - expected).abs() < 1.0e-6);
+        }
+        assert_eq!(fade.frames_until_target(), None);
+    }
+
+    #[test]
+    fn estimated_level_is_block_size_independent() {
+        let sample_rate = 48_000.0;
+        #[allow(clippy::cast_possible_truncation)]
+        let alpha = (-1.0 / (sample_rate * ESTIMATED_LEVEL_TAU_SECONDS)).exp() as f32;
+        let samples: Vec<f32> = (0..512)
+            .map(|index| {
+                #[allow(clippy::cast_precision_loss)]
+                let phase = std::f32::consts::TAU * index as f32 / 37.0;
+                phase.sin() * 0.6
+            })
+            .collect();
+        let mut whole = 0.0_f32;
+        for sample in &samples {
+            whole = update_estimated_level(whole, alpha, sample.abs());
+        }
+        let mut split = 0.0_f32;
+        let mut offset = 0;
+        for chunk in [13_usize, 37, 100, 362] {
+            for sample in &samples[offset..offset + chunk] {
+                split = update_estimated_level(split, alpha, sample.abs());
+            }
+            offset += chunk;
+        }
+        assert!((whole - split).abs() < 1.0e-6);
+    }
 
     #[test]
     fn vector_weight_scales_linear_gain_after_db_conversion() {

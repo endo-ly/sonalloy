@@ -79,7 +79,7 @@ typedef struct SonalloyEvent {
     uint8_t velocity;
     uint8_t bool_value;
     uint8_t reserved;
-    float value;
+    float value; /* parameter change / control value; ignored by ramps */
     float target_value; /* parameter ramp target (normalized) */
     uint32_t duration_frames; /* parameter ramp duration in engine frames */
 } SonalloyEvent;

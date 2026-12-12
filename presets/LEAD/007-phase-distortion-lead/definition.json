@@ -47,7 +47,7 @@
           "waveform": {
             "type": "sine"
           },
-          "phase_reset": true,
+          "phase_mode": "reset",
           "phase": 0,
           "phase_distortion": {
             "amount": 0.55

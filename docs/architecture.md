@@ -127,4 +127,4 @@ Rust側はネイティブのC++ Objectを不透明ハンドルとして所有し
 | Publish / Reclaim | Control側で準備した更新をBlock境界でActive Generationへ移し、旧Generationと旧Global ProcessorはControl側で破棄できるResourceとして回収する |
 | Realtime Session | `sonalloy-cli`がCPALのOutput / optional Input Stream、Midir Connection、固定容量Event / Input Queue、Statusを所有する |
 
-`CompiledInstrument`は変更不能で、Runtimeが持つ可変状態（Base Smoother、External Control、Voice Source、Generator Cursor、Processor State）を書き戻す先はありません。Voice Stealingでは、Layer・Generator・Processor・Modulation Sourceをまとめて1つのVoice Stateとして切り替えます。
+`CompiledInstrument`は変更不能で、Runtimeが持つ可変状態（Base Smoother、External Control、Voice Source、Generator Cursor、Processor State）を書き戻す先はありません。Voice Stealingでは、鳴っているVoiceを予備のDrain VoiceとSwapして並行にFadeし、新しいNoteを同じFrameから開始します。
