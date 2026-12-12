@@ -175,7 +175,7 @@ impl RuntimeGeneration {
                 .voices
                 .get_mut(voice_index)
                 .ok_or_else(ProcessError::invalid_state)?
-                .activate_note_immediately(&self.compiled, request, &self.note_layer_selection);
+                .start_note(&self.compiled, request, &self.note_layer_selection);
         }
         let drain_index = select_drain_slot(&self.drain_voices)?;
         self.drain_voices[drain_index].reset_to_idle(&self.compiled);
@@ -192,7 +192,7 @@ impl RuntimeGeneration {
         self.voices
             .get_mut(voice_index)
             .ok_or_else(ProcessError::invalid_state)?
-            .activate_note_immediately(&self.compiled, request, &self.note_layer_selection)
+            .start_note(&self.compiled, request, &self.note_layer_selection)
     }
 
     fn choke_voice_index(

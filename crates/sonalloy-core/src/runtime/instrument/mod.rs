@@ -496,11 +496,7 @@ impl RuntimeGeneration {
             if has_free_run_lfo {
                 return SUB_QUANTUM_FRAMES;
             }
-            if self
-                .compiled
-                .analog_drift
-                .is_some_and(|drift| drift.pitch_cents > 0.0 || drift.filter_cents > 0.0)
-            {
+            if self.compiled.analog_drift.is_some() {
                 return SUB_QUANTUM_FRAMES;
             }
         }

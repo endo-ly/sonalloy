@@ -585,7 +585,10 @@ pub fn compile_instrument(
             description: definition.metadata.description.clone(),
         },
         performance,
-        analog_drift: definition.analog_drift.map(compile_analog_drift),
+        analog_drift: definition
+            .analog_drift
+            .filter(|drift| drift.pitch_cents != 0.0 || drift.filter_cents != 0.0)
+            .map(compile_analog_drift),
         layers,
         voice_processors,
         global_processors,
