@@ -5,7 +5,7 @@ use crate::definition::PhaseMode;
 use crate::parameter::generator::{UNISON_DETUNE, UNISON_SPREAD, WAVETABLE_POSITION};
 use crate::process::{NoteId, ProcessError, ProcessSpec};
 
-use super::super::dsp::{OCTAVE_CROSSFADE_WIDTH, octave_crossfade};
+use super::super::dsp::octave_band_blend;
 use super::super::interpolation::cubic_interpolate;
 use super::super::mix::mix_component;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
@@ -310,10 +310,7 @@ fn select_band(
     }
     #[allow(clippy::cast_precision_loss)]
     let margin = (budget / safe_limit as f64).max(1.0).log2();
-    if margin >= OCTAVE_CROSSFADE_WIDTH {
-        return Ok((safe_index, safe_index, 0.0));
-    }
-    Ok((safe_index - 1, safe_index, octave_crossfade(margin)))
+    Ok(octave_band_blend(safe_index, margin))
 }
 
 fn select_frame(

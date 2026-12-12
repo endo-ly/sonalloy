@@ -393,9 +393,6 @@ mod tests {
     }
 
     fn rms(samples: &[f32]) -> f32 {
-        if samples.is_empty() {
-            return 0.0;
-        }
         #[allow(clippy::cast_precision_loss)]
         let count = samples.len() as f32;
         (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
@@ -404,17 +401,18 @@ mod tests {
     fn identity(_: &mut [f32], _: usize) {}
 
     #[test]
-    fn passband_gain_is_flat_and_stopband_is_attenuated() {
+    fn passband_gain_is_flat() {
         for factor in [OversamplingFactor::X2, OversamplingFactor::X4] {
             let mut oversampler = MonoOversampler::new(factor);
             let input = sine(2_000.0, SAMPLE_RATE, 8_192);
             let mut output = input.clone();
             oversampler.process_in_place(&mut output, identity);
-            let settled = &output[2_048..];
-            assert!(settled.iter().all(|sample| sample.is_finite()));
-            assert!((rms(settled) / rms(&input[2_048..]) - 1.0).abs() < 0.01);
+            assert!((rms(&output[2_048..]) / rms(&input[2_048..]) - 1.0).abs() < 0.01);
         }
+    }
 
+    #[test]
+    fn stopband_is_attenuated_before_downsampling() {
         for (factor, oversampled_rate) in [
             (OversamplingFactor::X2, SAMPLE_RATE * 2.0),
             (OversamplingFactor::X4, SAMPLE_RATE * 4.0),
@@ -425,7 +423,6 @@ mod tests {
             let mut output = vec![0.0; input.len() / factor.multiplier()];
             oversampler.downsample_block_from_os(&input, &mut output);
             let settled = &output[1_024..];
-            assert!(settled.iter().all(|sample| sample.is_finite()));
             let attenuation = 20.0 * (rms(settled) / rms(&input[1_024..])).log10();
             assert!(
                 attenuation < -96.0,

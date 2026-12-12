@@ -33,7 +33,7 @@ pub(crate) struct SvfCoefficients {
 impl SvfCoefficients {
     /// Compute the trapezoidal coefficients for one mode and parameter set.
     ///
-    /// `gain_db` is only used by the peaking and shelving modes.
+    /// `gain_db` is only used by the peaking mode.
     pub(crate) fn compute(
         sample_rate: f64,
         mode: SvfMode,
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn equalizer_modes_reach_their_target_gain() {
+    fn peak_mode_reaches_its_target_gain() {
         let gain_db = 6.0_f32;
         let target = crate::runtime::dsp::db_to_linear(gain_db);
         let peak = measured_gain(SvfMode::Peak, 1_000.0, 1.0, gain_db, 1_000.0);

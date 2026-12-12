@@ -16,9 +16,7 @@ pub(crate) use adaa::{
 pub(crate) use biquad::{
     BiquadCoefficients, BiquadState, OnePoleState, flush_denormal, one_pole_coeff,
 };
-pub(crate) use curves::{
-    OCTAVE_CROSSFADE_WIDTH, cosine_fade_gain, octave_crossfade, one_pole, smoothstep,
-};
+pub(crate) use curves::{cosine_fade_gain, octave_band_blend, one_pole, smoothstep};
 pub(crate) use dc_blocker::{DcBlocker, StereoDcBlocker};
 pub(crate) use dynamics::{ProgramDependentRelease, RmsDetector, attack_release};
 pub(crate) use integer_delay::{MonoIntegerDelay, StereoIntegerDelay};
