@@ -728,20 +728,19 @@ fn prepare_part_audio_input(
         .next()
         .ok_or("external audio source must be stereo")?;
     let frames = left.len();
-    Ok(sonalloy_core::PreparedAudio {
-        sample_rate: f64::from(audio.sample_rate),
-        frames,
-        source_metadata: sonalloy_core::SampleMetadata {
+    Ok(sonalloy_core::PreparedAudio::new(
+        f64::from(audio.sample_rate),
+        sonalloy_core::SampleMetadata {
             source_sample_rate: audio.sample_rate,
             source_channels: 2,
             bits_per_sample: Some(32),
             source_frames: frames,
         },
-        channels: sonalloy_core::PreparedAudioChannels::Stereo {
+        sonalloy_core::PreparedAudioChannels::Stereo {
             left: Arc::from(left),
             right: Arc::from(right),
         },
-    })
+    ))
 }
 
 fn score_routing_failure(part_index: usize, detail: &str) -> CliFailure {
@@ -1973,6 +1972,7 @@ fn run_render_score(args: &RenderScoreArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn prefix_part_failure(
     mut failure: CliFailure,
     part_index: usize,
@@ -2012,7 +2012,6 @@ fn prefix_part_failure(
             if let Some(render_start_frame) = render_start_frame {
                 if let Some(score_frame) = render_start_frame.checked_add(audio_frame) {
                     context.block_start_frame = Some(score_frame);
-                    #[allow(clippy::cast_precision_loss)]
                     {
                         context.time_seconds = Some(score_frame as f64 / sample_rate);
                     }
@@ -2185,6 +2184,7 @@ struct SectionPartAnalysisReport {
     loudness: performance::AudioLoudnessReport,
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn compare_rendered_audio(
     first: &sonalloy_core::RenderedAudio,
     second: &sonalloy_core::RenderedAudio,
@@ -2225,7 +2225,6 @@ fn compare_rendered_audio(
         rms_difference: if sample_count == 0 {
             0.0
         } else {
-            #[allow(clippy::cast_precision_loss)]
             let sample_count = sample_count as f64;
             (squared_sum / sample_count).sqrt()
         },
@@ -2428,6 +2427,7 @@ fn collect_section_part_levels(
     Ok(())
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 fn analyze_section_part(
     id: &str,
     audio: &sonalloy_core::RenderedAudio,
@@ -2448,7 +2448,6 @@ fn analyze_section_part(
             }
         }
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     let rms = if sample_count == 0 {
         0.0
     } else {
@@ -2653,12 +2652,11 @@ fn prepare_render_audio_input(
                 });
             }
         };
-        return Ok(Some(sonalloy_core::PreparedAudio {
-            sample_rate: f64::from(sample_rate),
-            frames: 1,
+        return Ok(Some(sonalloy_core::PreparedAudio::new(
+            f64::from(sample_rate),
             source_metadata,
             channels,
-        }));
+        )));
     }
     let path = Path::new(value);
     prepare_audio_file(path, f64::from(sample_rate))

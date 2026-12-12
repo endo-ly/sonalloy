@@ -366,10 +366,25 @@ fn wave_sequence_one_shot_keeps_silence_until_step_end() {
     let reference = output_stage(&[1.0_f32; 480], 48_000.0);
     let expected_decay = f64::from(reference[400] / reference[200]);
     assert!((f64::from(late / early) - expected_decay).abs() < 0.01);
+    let end_tail = audio.channels[0][96..130]
+        .iter()
+        .map(|sample| sample.abs())
+        .fold(0.0_f32, f32::max);
     assert!(
-        audio.channels[0][200..480]
+        end_tail < 0.05,
+        "one-shot end fade leaves {end_tail} after the region"
+    );
+    assert!(
+        audio.channels[0][480..1_200]
             .iter()
-            .all(|sample| sample.abs() < 1.0e-3)
+            .all(|sample| sample.abs() < 0.01)
+    );
+    assert!(
+        audio.channels[0][1_200..]
+            .iter()
+            .all(|sample| sample.abs() < 1.0e-3),
+        "residual {:?}",
+        &audio.channels[0][1_200..1_240]
     );
     assert!(
         audio.channels[0][20_000..]

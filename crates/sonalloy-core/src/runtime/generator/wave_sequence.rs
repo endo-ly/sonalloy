@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::asset::{PreparedAudio, PreparedAudioChannels};
+use crate::asset::{AudioChannel, PreparedAudio, PreparedAudioMipmaps};
 use crate::compiler::{
     CompiledSampleDirection, CompiledWaveSequence, CompiledWaveSequenceDuration,
     CompiledWaveSequenceStep, CompiledWaveSequenceStepPlayback,
@@ -8,11 +8,12 @@ use crate::compiler::{
 use crate::definition::WaveSequenceDirection;
 use crate::process::ProcessError;
 
-use super::super::interpolation::cubic_interpolate;
 use super::ensure_finite;
 use super::playback_ratio;
 
 const INACTIVE_STEP: usize = usize::MAX;
+const WAVE_SEQUENCE_END_FADE_SECONDS: f64 = 0.003;
+const WAVE_SEQUENCE_LOOP_CROSSFADE_SECONDS: f64 = 0.005;
 
 #[derive(Debug, Clone, Copy)]
 struct SequenceCursor {
@@ -94,7 +95,7 @@ impl WaveSequenceRuntime {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::cast_possible_truncation, clippy::too_many_arguments)]
     pub(super) fn render(
         &mut self,
         frames: usize,
@@ -139,6 +140,7 @@ impl WaveSequenceRuntime {
                 &mut self.current,
                 note_number,
                 tuning,
+                sample_rate,
             )?;
             let (frame_left, frame_right) = if self.next.active {
                 let (next_left, next_right) = Self::render_slot(
@@ -147,6 +149,7 @@ impl WaveSequenceRuntime {
                     &mut self.next,
                     note_number,
                     tuning,
+                    sample_rate,
                 )?;
                 let fade = if self.crossfade_progress <= 0.0 {
                     0.0
@@ -155,9 +158,7 @@ impl WaveSequenceRuntime {
                         .clamp(0.0, 1.0)
                 };
                 let angle = fade * std::f64::consts::FRAC_PI_2;
-                #[allow(clippy::cast_possible_truncation)]
                 let current_gain = angle.cos() as f32;
-                #[allow(clippy::cast_possible_truncation)]
                 let next_gain = angle.sin() as f32;
                 (
                     current_left * current_gain + next_left * next_gain,
@@ -354,12 +355,14 @@ impl WaveSequenceRuntime {
         slot.progress += progress_increment(step.duration, tempo_bpm, sample_rate);
     }
 
+    #[allow(clippy::cast_precision_loss)]
     fn render_slot(
         steps: &Arc<[CompiledWaveSequenceStep]>,
         root_note: u8,
         slot: &mut PlaybackSlot,
         note_number: u8,
         tuning_cents: f32,
+        sample_rate: f64,
     ) -> Result<(f32, f32), ProcessError> {
         let step = steps
             .get(slot.cursor.index)
@@ -370,6 +373,7 @@ impl WaveSequenceRuntime {
         let Some(source) = step.source.as_ref() else {
             return Ok((0.0, 0.0));
         };
+        let mipmaps = step.mipmaps.as_ref().ok_or_else(super::invalid_state)?;
         if step.start_frame >= step.end_frame || step.end_frame > source.frames {
             return Err(super::invalid_state());
         }
@@ -383,23 +387,47 @@ impl WaveSequenceRuntime {
         }
         let length = step.end_frame - step.start_frame;
         let mut position = slot.source_position;
-        if step.playback == CompiledWaveSequenceStepPlayback::Loop {
-            position = normalize_position(position, step.start_frame, length);
-        } else if !is_inside_region(position, step.start_frame, step.end_frame) {
-            return Ok((0.0, 0.0));
-        }
         let looping = step.playback == CompiledWaveSequenceStepPlayback::Loop;
-        let (left, right) = read_frame(source, position, step.start_frame, step.end_frame, looping);
+        let (left, right, fade) = if looping {
+            let normalized = normalize_position(position, step.start_frame, length);
+            let fade_frames =
+                region_fade_frames(sample_rate, WAVE_SEQUENCE_LOOP_CROSSFADE_SECONDS, length);
+            let samples = loop_crossfade(
+                source,
+                mipmaps,
+                normalized,
+                step.start_frame,
+                step.end_frame,
+                fade_frames,
+                ratio,
+            );
+            (samples.0, samples.1, 1.0)
+        } else {
+            if !is_inside_region(position, step.start_frame, step.end_frame) {
+                return Ok((0.0, 0.0));
+            }
+            position = position.max(step.start_frame as f64);
+            let fade_frames =
+                region_fade_frames(sample_rate, WAVE_SEQUENCE_END_FADE_SECONDS, length);
+            let samples = read_stereo(source, mipmaps, position, ratio);
+            let remaining = match step.playback_direction {
+                CompiledSampleDirection::Forward => step.end_frame as f64 - position,
+                CompiledSampleDirection::Reverse => position - step.start_frame as f64,
+            };
+            let fade = end_fade_gain(remaining, fade_frames);
+            (samples.0, samples.1, fade)
+        };
         let direction = match step.playback_direction {
             CompiledSampleDirection::Forward => 1.0,
             CompiledSampleDirection::Reverse => -1.0,
         };
         slot.source_position = position + direction * ratio;
-        if step.playback == CompiledWaveSequenceStepPlayback::Loop {
+        if looping {
             slot.source_position =
                 normalize_position(slot.source_position, step.start_frame, length);
         }
-        Ok((left * step.gain, right * step.gain))
+        let gain = step.gain * fade;
+        Ok((left * gain, right * gain))
     }
 
     pub(super) fn reset(&mut self) {
@@ -446,14 +474,12 @@ fn progress_increment(
     }
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn interpolate_tuning(start: f32, end: f32, frame: usize, frames: usize) -> f32 {
     if frames == 0 {
         return start;
     }
-    #[allow(clippy::cast_precision_loss)]
-    {
-        start + (end - start) * frame as f32 / frames as f32
-    }
+    start + (end - start) * frame as f32 / frames as f32
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -466,73 +492,72 @@ fn is_inside_region(position: f64, start_frame: usize, end_frame: usize) -> bool
     position >= start_frame as f64 && position < end_frame as f64
 }
 
-fn read_frame(
+fn read_stereo(
     source: &PreparedAudio,
+    mipmaps: &PreparedAudioMipmaps,
     position: f64,
-    start_frame: usize,
-    end_frame: usize,
-    looping: bool,
+    ratio: f64,
 ) -> (f32, f32) {
-    match &source.channels {
-        PreparedAudioChannels::Mono { samples } => {
-            let value = cubic_sample(samples, position, start_frame, end_frame, looping);
-            (value, value)
-        }
-        PreparedAudioChannels::Stereo { left, right } => (
-            cubic_sample(left, position, start_frame, end_frame, looping),
-            cubic_sample(right, position, start_frame, end_frame, looping),
-        ),
-    }
+    let left = mipmaps.sample_bandlimited(source, AudioChannel::Left, position, ratio);
+    let right = if source.channel_count() == 2 {
+        mipmaps.sample_bandlimited(source, AudioChannel::Right, position, ratio)
+    } else {
+        left
+    };
+    (left, right)
 }
 
+/// Cosine fade applied over the last part of a region.
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-fn cubic_sample(
-    source: &[f32],
-    position: f64,
-    start_frame: usize,
-    end_frame: usize,
-    looping: bool,
-) -> f32 {
-    if source.is_empty()
-        || !position.is_finite()
-        || start_frame >= end_frame
-        || position < start_frame as f64
-    {
+fn end_fade_gain(remaining: f64, fade_frames: usize) -> f32 {
+    if fade_frames == 0 {
+        return 1.0;
+    }
+    if remaining <= 0.0 {
         return 0.0;
     }
-    let base = position.floor() as isize;
-    let fraction = position.fract() as f32;
-    let p0 = sample_at(source, base - 1, start_frame, end_frame, looping);
-    let p1 = sample_at(source, base, start_frame, end_frame, looping);
-    let p2 = sample_at(source, base + 1, start_frame, end_frame, looping);
-    let p3 = sample_at(source, base + 2, start_frame, end_frame, looping);
-    cubic_interpolate(p0, p1, p2, p3, fraction)
+    let fade_frames_f64 = fade_frames as f64;
+    if remaining >= fade_frames_f64 {
+        return 1.0;
+    }
+    (0.5 * (1.0 - (std::f64::consts::PI * remaining / fade_frames_f64).cos())) as f32
 }
 
-fn sample_at(
-    source: &[f32],
-    index: isize,
+/// Equal-power crossfade toward the loop head across the final overlap.
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn loop_crossfade(
+    source: &PreparedAudio,
+    mipmaps: &PreparedAudioMipmaps,
+    position: f64,
     start_frame: usize,
     end_frame: usize,
-    looping: bool,
-) -> f32 {
-    let start = isize::try_from(start_frame).unwrap_or(isize::MAX);
-    let end = isize::try_from(end_frame.saturating_sub(1)).unwrap_or(isize::MAX);
-    let source_index = if looping {
-        let length = end_frame.saturating_sub(start_frame);
-        let Ok(length) = isize::try_from(length) else {
-            return 0.0;
-        };
-        let relative = index.saturating_sub(start).rem_euclid(length);
-        start.saturating_add(relative)
-    } else {
-        index.clamp(start, end)
-    };
-    usize::try_from(source_index)
-        .ok()
-        .and_then(|source_index| source.get(source_index))
-        .copied()
-        .unwrap_or(0.0)
+    fade_frames: usize,
+    ratio: f64,
+) -> (f32, f32) {
+    let tail = read_stereo(source, mipmaps, position, ratio);
+    if fade_frames < 2 || end_frame.saturating_sub(start_frame) < 4 {
+        return tail;
+    }
+    let fade_start = end_frame as f64 - fade_frames as f64;
+    if position < fade_start {
+        return tail;
+    }
+    let head_position = start_frame as f64 + (position - fade_start);
+    let progress = ((position - fade_start) / fade_frames as f64).clamp(0.0, 1.0);
+    let head = read_stereo(source, mipmaps, head_position, ratio);
+    let angle = progress * std::f64::consts::FRAC_PI_2;
+    let tail_gain = angle.cos() as f32;
+    let head_gain = angle.sin() as f32;
+    (
+        tail.0 * tail_gain + head.0 * head_gain,
+        tail.1 * tail_gain + head.1 * head_gain,
+    )
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn region_fade_frames(sample_rate: f64, seconds: f64, region_length: usize) -> usize {
+    let requested = (seconds * sample_rate).round().max(1.0) as usize;
+    requested.min(region_length / 4).max(1)
 }
 
 #[cfg(test)]
@@ -540,8 +565,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::{WaveSequenceRuntime, duration_seconds};
-    use crate::asset::SampleMetadata;
-    use crate::asset::{PreparedAudio, PreparedAudioChannels};
+    use crate::asset::{
+        PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps, SampleMetadata,
+    };
     use crate::compiler::{
         CompiledSampleDirection, CompiledWaveSequence, CompiledWaveSequenceDuration,
         CompiledWaveSequenceStep, CompiledWaveSequenceStepPlayback,
@@ -549,23 +575,23 @@ mod tests {
     use crate::definition::WaveSequenceDirection;
 
     fn sequence(direction: WaveSequenceDirection, loop_sequence: bool) -> CompiledWaveSequence {
-        let source = Arc::new(PreparedAudio {
-            sample_rate: 48_000.0,
-            frames: 4,
-            source_metadata: SampleMetadata {
+        let source = Arc::new(PreparedAudio::new(
+            48_000.0,
+            SampleMetadata {
                 source_sample_rate: 48_000,
                 source_channels: 1,
                 bits_per_sample: Some(16),
                 source_frames: 4,
             },
-            channels: PreparedAudioChannels::Mono {
+            PreparedAudioChannels::Mono {
                 samples: Arc::from([0.0, 0.25, 0.5, 0.75]),
             },
-        });
+        ));
         let steps = (0..3)
             .map(|index| CompiledWaveSequenceStep {
                 id: format!("step_{index}"),
                 source: Some(Arc::clone(&source)),
+                mipmaps: Some(Arc::new(PreparedAudioMipmaps::new(&source))),
                 asset_path: "fixture.wav".to_owned(),
                 start_frame: 0,
                 end_frame: 4,
@@ -597,6 +623,62 @@ mod tests {
             [first.index, second.index, third.index, fourth.index],
             [0, 1, 2, 1]
         );
+    }
+
+    #[test]
+    fn loop_playback_crossfades_back_to_the_region_head() {
+        let source = Arc::new(PreparedAudio::new(
+            48_000.0,
+            SampleMetadata {
+                source_sample_rate: 48_000,
+                source_channels: 1,
+                bits_per_sample: Some(16),
+                source_frames: 480,
+            },
+            PreparedAudioChannels::Mono {
+                samples: Arc::from(vec![0.5_f32; 480]),
+            },
+        ));
+        let step = CompiledWaveSequenceStep {
+            id: "loop".to_owned(),
+            mipmaps: Some(Arc::new(PreparedAudioMipmaps::new(&source))),
+            source: Some(source),
+            asset_path: "fixture.wav".to_owned(),
+            start_frame: 0,
+            end_frame: 480,
+            duration: CompiledWaveSequenceDuration::Seconds(0.2),
+            playback: CompiledWaveSequenceStepPlayback::Loop,
+            playback_direction: CompiledSampleDirection::Forward,
+            gain: 1.0,
+            pitch_cents: 0.0,
+        };
+        let compiled = CompiledWaveSequence {
+            root_note: 60,
+            direction: WaveSequenceDirection::Forward,
+            loop_sequence: true,
+            crossfade: 0.0,
+            steps: Arc::from(vec![step].into_boxed_slice()),
+        };
+        let mut runtime = WaveSequenceRuntime::new(&compiled).expect("runtime");
+        runtime.start(1).expect("start");
+        let frames = 4_000;
+        let mut mono = vec![0.0; frames];
+        let mut left = vec![0.0; frames];
+        let mut right = vec![0.0; frames];
+        runtime
+            .render(
+                frames, 60, 0.0, 0.0, 48_000.0, 120.0, &mut mono, &mut left, &mut right,
+            )
+            .expect("render");
+        let maximum_difference = left
+            .windows(2)
+            .map(|samples| (samples[1] - samples[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            maximum_difference < 0.02,
+            "loop boundary discontinuity is {maximum_difference}"
+        );
+        assert!(left.iter().all(|sample| sample.is_finite()));
     }
 
     #[test]

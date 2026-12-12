@@ -8,12 +8,19 @@ use crate::asset::{AssetError, DownmixPhaseWarning, load_mono_audio};
 use crate::compiler::{
     PreparedWavetable, PreparedWavetableBand, PreparedWavetableFrame, WavetableSourceMetadata,
 };
-use crate::definition::{AssetReference, MonoChannelMode};
+use crate::definition::{AssetReference, MonoChannelMode, WavetableFramePhaseMode};
 
 const MIN_FRAME_LENGTH: usize = 64;
 const MAX_FRAME_LENGTH: usize = 4096;
+const MIN_STORED_FRAME_LENGTH: usize = 2048;
 const MAX_FRAME_COUNT: usize = 256;
 const MAX_PREPARED_BYTES: usize = 256 * 1024 * 1024;
+const MINIMUM_PHASE_FLOOR: f32 = 1.0e-7;
+
+/// Harmonic limits of the stored wavetable bands, spaced by half an octave.
+const HARMONIC_BAND_LADDER: &[usize] = &[
+    1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048,
+];
 
 /// Failure while preparing a Wavetable asset.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -48,6 +55,7 @@ pub(crate) fn prepare_wavetable_asset(
     definition_base_dir: &Path,
     frame_length: usize,
     channel_mode: MonoChannelMode,
+    frame_phase_mode: WavetableFramePhaseMode,
 ) -> Result<PreparedWavetableAsset, WavetablePreparationError> {
     if !(MIN_FRAME_LENGTH..=MAX_FRAME_LENGTH).contains(&frame_length)
         || !frame_length.is_power_of_two()
@@ -71,11 +79,12 @@ pub(crate) fn prepare_wavetable_asset(
         )));
     }
 
+    let stored_frame_length = frame_length.max(MIN_STORED_FRAME_LENGTH);
     let band_limits = band_limits(frame_length);
     let prepared_bytes = band_limits
         .len()
         .checked_mul(frame_count)
-        .and_then(|value| value.checked_mul(frame_length + 3))
+        .and_then(|value| value.checked_mul(stored_frame_length + 3))
         .and_then(|value| value.checked_mul(std::mem::size_of::<f32>()))
         .ok_or(WavetablePreparationError::ResourceLimit(usize::MAX))?;
     if prepared_bytes >= MAX_PREPARED_BYTES {
@@ -87,28 +96,27 @@ pub(crate) fn prepare_wavetable_asset(
     }
 
     let mut planner = FftPlanner::<f32>::new();
-    let forward = planner.plan_fft_forward(frame_length);
-    let inverse = planner.plan_fft_inverse(frame_length);
+    let forward_input = planner.plan_fft_forward(frame_length);
+    let inverse_stored = planner.plan_fft_inverse(stored_frame_length);
     #[allow(clippy::cast_precision_loss)]
     let scale = 1.0 / frame_length as f32;
     let mut bands = Vec::with_capacity(band_limits.len());
     for max_harmonic in band_limits {
         let mut frames = Vec::with_capacity(frame_count);
         for source_frame in source.samples.chunks_exact(frame_length) {
-            let mut spectrum = source_frame
+            let mut input = source_frame
                 .iter()
                 .copied()
                 .map(|sample| Complex::new(sample, 0.0))
                 .collect::<Vec<_>>();
-            forward.process(&mut spectrum);
-            for (bin, value) in spectrum.iter_mut().enumerate() {
-                if bin != 0 && harmonic_for_bin(bin, frame_length) > max_harmonic {
-                    *value = Complex::new(0.0, 0.0);
-                }
-            }
-            inverse.process(&mut spectrum);
-            let mut samples = Vec::with_capacity(frame_length);
-            for value in spectrum {
+            forward_input.process(&mut input);
+            input[0] = Complex::new(0.0, 0.0);
+            normalize_frame_phase(&mut input, frame_phase_mode, &mut planner)?;
+            let mut stored = pad_spectrum(&input, stored_frame_length);
+            taper_band(&mut stored, max_harmonic, stored_frame_length);
+            inverse_stored.process(&mut stored);
+            let mut samples = Vec::with_capacity(stored_frame_length);
+            for value in stored {
                 let sample = value.re * scale;
                 if !sample.is_finite() {
                     return Err(WavetablePreparationError::Preparation(
@@ -117,7 +125,7 @@ pub(crate) fn prepare_wavetable_asset(
                 }
                 samples.push(sample);
             }
-            let mut guarded = Vec::with_capacity(frame_length + 3);
+            let mut guarded = Vec::with_capacity(stored_frame_length + 3);
             guarded.push(*samples.last().ok_or_else(|| {
                 WavetablePreparationError::Preparation("prepared frame is empty".to_owned())
             })?);
@@ -136,7 +144,7 @@ pub(crate) fn prepare_wavetable_asset(
 
     Ok(PreparedWavetableAsset {
         wavetable: Arc::new(PreparedWavetable {
-            frame_length,
+            frame_length: stored_frame_length,
             frame_count,
             bands: bands.into_boxed_slice(),
             source_metadata: WavetableSourceMetadata {
@@ -151,32 +159,178 @@ pub(crate) fn prepare_wavetable_asset(
 }
 
 fn band_limits(frame_length: usize) -> Vec<usize> {
-    let mut limits = Vec::new();
-    let mut limit = frame_length / 2;
-    while limit >= 1 {
-        limits.push(limit);
-        limit /= 2;
-    }
-    limits
+    let maximum = frame_length / 2;
+    HARMONIC_BAND_LADDER
+        .iter()
+        .copied()
+        .filter(|harmonic| *harmonic <= maximum)
+        .collect()
 }
 
-fn harmonic_for_bin(bin: usize, frame_length: usize) -> usize {
-    if bin <= frame_length / 2 {
-        bin
-    } else {
-        frame_length - bin
+/// Zero-pad a real spectrum of length `input` to `output` complex bins.
+fn pad_spectrum(input: &[Complex<f32>], output_length: usize) -> Vec<Complex<f32>> {
+    let input_length = input.len();
+    if input_length == output_length {
+        return input.to_vec();
     }
+    let mut output = vec![Complex::new(0.0, 0.0); output_length];
+    let nyquist = input_length / 2;
+    for bin in 1..nyquist {
+        output[bin] = input[bin];
+        output[output_length - bin] = input[input_length - bin];
+    }
+    let shared_nyquist = Complex::new(f32::midpoint(input[nyquist].re, 0.0), 0.0);
+    output[nyquist] = shared_nyquist;
+    output[output_length - nyquist] = shared_nyquist;
+    output
+}
+
+/// Apply the raised-cosine attenuation above the band's harmonic limit.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+fn taper_band(spectrum: &mut [Complex<f32>], max_harmonic: usize, stored_length: usize) {
+    let width = if max_harmonic <= 2 {
+        0
+    } else {
+        let width = (0.10 * max_harmonic as f32).floor() as usize;
+        width.clamp(1, 8)
+    };
+    let start = max_harmonic + 1 - width;
+    let width_f32 = width as f32;
+    for harmonic in 1..=stored_length / 2 {
+        let gain = if harmonic <= max_harmonic {
+            if width == 0 || harmonic < start {
+                1.0
+            } else {
+                let argument =
+                    std::f32::consts::PI * (harmonic - start + 1) as f32 / (width_f32 + 1.0);
+                f32::midpoint(1.0, argument.cos())
+            }
+        } else {
+            0.0
+        };
+        spectrum[harmonic] *= gain;
+        if harmonic != stored_length - harmonic {
+            spectrum[stored_length - harmonic] *= gain;
+        }
+    }
+}
+
+fn normalize_frame_phase(
+    spectrum: &mut [Complex<f32>],
+    mode: WavetableFramePhaseMode,
+    planner: &mut FftPlanner<f32>,
+) -> Result<(), WavetablePreparationError> {
+    match mode {
+        WavetableFramePhaseMode::Preserve => Ok(()),
+        WavetableFramePhaseMode::AlignFundamental => {
+            align_fundamental(spectrum);
+            Ok(())
+        }
+        WavetableFramePhaseMode::MinimumPhase => minimum_phase(spectrum, planner),
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn align_fundamental(spectrum: &mut [Complex<f32>]) {
+    let length = spectrum.len();
+    let nyquist = length / 2;
+    let fundamental = spectrum[1];
+    if fundamental.norm() <= MINIMUM_PHASE_FLOOR {
+        return;
+    }
+    let rotation = -(fundamental.im.atan2(fundamental.re) + std::f32::consts::FRAC_PI_2);
+    for bin in 1..nyquist {
+        let angle = rotation * bin as f32;
+        let (sin, cos) = angle.sin_cos();
+        let rotated = spectrum[bin] * Complex::new(cos, sin);
+        spectrum[bin] = rotated;
+        spectrum[length - bin] = rotated.conj();
+    }
+    let nyquist_cosine = (rotation * nyquist as f32).cos();
+    if nyquist_cosine < 0.0 {
+        spectrum[nyquist] = Complex::new(-spectrum[nyquist].re, 0.0);
+    } else {
+        spectrum[nyquist] = Complex::new(spectrum[nyquist].re, 0.0);
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn minimum_phase(
+    spectrum: &mut [Complex<f32>],
+    planner: &mut FftPlanner<f32>,
+) -> Result<(), WavetablePreparationError> {
+    let length = spectrum.len();
+    let forward = planner.plan_fft_forward(length);
+    let inverse = planner.plan_fft_inverse(length);
+    let scale = 1.0 / length as f32;
+    let mut cepstrum = spectrum
+        .iter()
+        .map(|value| Complex::new(value.norm().max(MINIMUM_PHASE_FLOOR).ln(), 0.0))
+        .collect::<Vec<_>>();
+    inverse.process(&mut cepstrum);
+    for value in &mut cepstrum {
+        value.re *= scale;
+        value.im *= scale;
+    }
+    let nyquist = length / 2;
+    for (index, value) in cepstrum.iter_mut().enumerate() {
+        let window = if index == 0 || index == nyquist {
+            1.0
+        } else if index < nyquist {
+            2.0
+        } else {
+            0.0
+        };
+        value.re *= window;
+        value.im *= window;
+    }
+    forward.process(&mut cepstrum);
+    for (output, value) in spectrum.iter_mut().zip(cepstrum) {
+        let magnitude = value.re.exp();
+        if !magnitude.is_finite() || !value.im.is_finite() {
+            return Err(WavetablePreparationError::Preparation(
+                "minimum-phase conversion produced a non-finite bin".to_owned(),
+            ));
+        }
+        let (sin, cos) = value.im.sin_cos();
+        *output = Complex::new(magnitude * cos, magnitude * sin);
+    }
+    spectrum[0] = Complex::new(0.0, 0.0);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::harmonic_for_bin;
+    use super::{HARMONIC_BAND_LADDER, band_limits, pad_spectrum};
+    use rustfft::num_complex::Complex;
 
     #[test]
-    fn harmonic_lookup_preserves_negative_frequency_bins() {
-        assert_eq!(harmonic_for_bin(0, 64), 0);
-        assert_eq!(harmonic_for_bin(1, 64), 1);
-        assert_eq!(harmonic_for_bin(32, 64), 32);
-        assert_eq!(harmonic_for_bin(63, 64), 1);
+    fn band_limits_follow_the_half_octave_ladder() {
+        assert_eq!(band_limits(64), vec![1, 2, 3, 4, 6, 8, 12, 16, 24, 32]);
+        assert_eq!(
+            band_limits(2048),
+            HARMONIC_BAND_LADDER
+                .iter()
+                .copied()
+                .filter(|harmonic| *harmonic <= 1024)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn spectrum_padding_splits_the_nyquist_bin() {
+        let mut input = vec![Complex::new(0.0, 0.0); 64];
+        input[1] = Complex::new(1.0, 0.5);
+        input[63] = input[1].conj();
+        input[32] = Complex::new(0.5, 0.0);
+        let padded = pad_spectrum(&input, 2048);
+        assert_eq!(padded[1], input[1]);
+        assert_eq!(padded[2047], input[63]);
+        assert_eq!(padded[32], Complex::new(0.25, 0.0));
+        assert_eq!(padded[2048 - 32], Complex::new(0.25, 0.0));
     }
 }

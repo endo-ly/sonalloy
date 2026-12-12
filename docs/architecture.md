@@ -75,11 +75,11 @@ C / C++ Application ────────→ Public C ABI ─→ Core
 | `definition` | 音源定義の読み込みと検証 |
 | `parameter` | 正規パラメータID、記述子、カタログ、正規化・逆正規化 |
 | `compiler` | 音源定義から`CompiledInstrument`への変換。Asset読み込み、各Generatorの準備、Layer遅延補償を含む |
-| `asset` | SHA-256照合、WAV読み込み、Planar化、サンプルレート変換、Prepared Audioの共有 |
+| `asset` | SHA-256照合、WAV読み込み、Planar化、サンプルレート変換、Octave Mipmap生成、Prepared Audioの共有 |
 | `spectral` | STFTによるSpectral Assetの準備 |
-| `wavetable` | Wavetable AssetのFrame分割とBand Table生成 |
+| `wavetable` | Wavetable AssetのFrame分割、2048 Sample Zero-padding、1/2 Octave Band Table生成 |
 | `runtime` | Voice、Source、Route、ADSR、Layer、各Generator、Processor Chain |
-| `runtime/dsp` | 共通DSP基盤（ハーフバンドOversampler、ADAA、DC Blocker、Cytomic SVF） |
+| `runtime/dsp` | 共通DSP基盤（ハーフバンドOversampler、ADAA、DC Blocker、Cytomic SVF、Smoothstep） |
 | `runtime/external_audio` | 外部AudioのRead-only Block、入力遅延補償、Envelope Followerの状態 |
 | `render` | オフラインレンダリングループ、Event、Tempo Mapの供給 |
 | `diagnostics` | 表示に依存しないエラーコード、重要度、メッセージ |
@@ -88,12 +88,12 @@ GeneratorはネイティブDSPへの依存の有無で2系統に分かれます�
 
 | 分類 | Generator | 備考 |
 |---|---|---|
-| Core Rust専用 | Additive、Formant、Spectral、Physical String | Physical Stringは共通Fractional DelayとDeterministic ExciterをRuntimeが所有 |
-| ネイティブDSP利用 | Oscillator、Modal、Time Stretch | Modalは`sonalloy-dsp-sys`経由のPinned DaisySP `Resonator`。Oscillatorの基本波形とHard Syncも同じNative境界を使う |
+| Core Rust専用 | Additive、Formant、Spectral、Physical String | Physical Stringは共通Fractional Delay（Thiran）とDeterministic Exciter、2偏波導波管、Body共鳴をRuntimeが所有 |
+| ネイティブDSP利用 | Oscillator、Modal、Time Stretch | Modalは`sonalloy-dsp-sys`経由の24 Mode Stereo Cytomic SVF Bank。Oscillatorの基本波形とHard Syncも同じNative境界を使う |
 
 Filter、Drive、EQ、Formant、Resonator、Bitcrusher、Wavefold、Waveshaping、Operator ModulationはCoreのRustで実装し、共通`runtime/dsp`のOversampler・ADAA・DC Blocker・SVFを共有します。
 
-Assetはコンパイル時に読み込み、デコード済みのPrepared Audioを`Arc`で共有します。Sample・Granular・Wave Sequence・SpectralはStereo Channelを保持し、WavetableだけMonoへDownmixします。
+Assetはコンパイル時に読み込み、デコード済みのPrepared Audioを`Arc`で共有します。Sample・Granular・Wave Sequence・SpectralはStereo Channelを保持し、WavetableだけMonoへDownmixします。Sample・Granular・Wave Sequenceは、それぞれが参照するAssetについてのみコンパイル時にOctave Mipmap Pyramidを生成し、Playback Ratioに応じた帯域制限Levelを選んで4点補間で読みます。SpectralやConvolutionはMipmapを生成しません。
 
 ## `sonalloy-dsp-sys`
 
@@ -101,10 +101,10 @@ Assetはコンパイル時に読み込み、デコード済みのPrepared Audio�
 
 | 項目 | 内容 |
 |---|---|
-| DaisySP | V1.0.0を固定Commitで取得し、CMakeでビルドして静的リンクする。Oscillator、VariableShapeOscillator、Modal用の`PhysicalModeling/resonator.cpp`だけをビルドする |
-| Time Stretch | Signalsmith Stretch 1.3.2とSignalsmith Linear 0.3.1をリポジトリ同梱のソースからビルドする（ネットワーク接続不要） |
+| DaisySP | V1.0.0を固定Commitで取得し、CMakeでビルドして静的リンクする。OscillatorとVariableShapeOscillatorだけをビルドし、Modalはラッパー内のSVF Bankで実装する |
+| Time Stretch | Signalsmith Stretch 1.3.2とSignalsmith Linear 0.3.1をリポジトリ同梱のソースからビルドする（ネットワーク接続不要）。解析窓PresetとFormant・Tonality Limit・Output SeekをC ABIで公開する |
 | 公開範囲 | DaisySPのクラス名・列挙型はラッパーの内部に留め、DefinitionとCoreの公開APIでは波形・Noise・出力Modeといった音源上の概念として扱う。これらの概念の所有はCoreにある |
-| ハンドル | ModalのNative Objectは不透明ハンドルへ閉じ込め、Frequency・Structure・Brightness・Decayの固定Ramp APIだけを公開する |
+| ハンドル | ModalのNative Objectは不透明ハンドルへ閉じ込め、Frequency・Structure・Brightness・Decay・Position・Stereo Widthの固定Ramp APIとStereo出力だけを公開する |
 
 ## Native境界
 

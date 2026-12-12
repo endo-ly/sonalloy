@@ -113,7 +113,7 @@ GeneratorのParameter（Target IDは`layer.<id>.generator.<parameter>`。Operato
 
 | Unit | Parameter |
 |---|---|
-| `normalized` | `waveshape`、`phase_distortion`、`wavefold`、`oscillator_feedback`、`pulse_width`、`unison_spread`、`noise_correlation`、`additive_morph`、`additive_inharmonicity`、`modal_structure`、`modal_brightness`、`modal_decay`、`physical_string_brightness`、`physical_string_stiffness`、`formant_vowel_position`、`formant_throat`、`wavetable_position`、`spectral_position`、`spectral_freeze`、`spectral_morph`（`asset_b`指定時）、`granular_position`、`grain_randomness`、`grain_pan_spread`、`operator.<1-4>.level`、`operator.<1-4>.feedback` |
+| `normalized` | `waveshape`、`phase_distortion`、`wavefold`、`oscillator_feedback`、`pulse_width`、`unison_spread`、`noise_correlation`、`additive_morph`、`additive_inharmonicity`、`modal_structure`、`modal_brightness`、`modal_decay`、`physical_string_brightness`、`physical_string_stiffness`、`physical_string_pick_position`、`physical_string_coupling`、`physical_string_body_resonance`、`modal_position`、`modal_stereo_width`、`formant_vowel_position`、`formant_throat`、`formant_aspiration`、`wavetable_position`、`spectral_position`、`spectral_freeze`、`spectral_morph`（`asset_b`指定時）、`granular_position`、`grain_randomness`、`grain_pan_spread`、`operator.<1-4>.level`、`operator.<1-4>.feedback` |
 | `octaves` | `sync_ratio`、`physical_string_decay_seconds`、`grain_size`、`grain_density`、`operator.<1-4>.ratio` |
 | `cents` | `unison_detune`、`formant_shift`、`grain_pitch`、`operator.<1-4>.detune` |
 | `decibels_per_octave` | `additive_spectrum_tilt`、`formant_spectral_tilt` |

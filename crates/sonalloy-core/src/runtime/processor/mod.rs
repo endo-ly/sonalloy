@@ -19,7 +19,7 @@ mod resonator;
 mod reverb;
 mod spectral_morph;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod transient_shaper;
 mod vocoder;
 

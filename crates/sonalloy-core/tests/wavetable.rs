@@ -154,6 +154,7 @@ fn definition(asset_path: String, unison: Option<UnisonDefinition>) -> Instrumen
         position: 0.0,
         phase_mode: sonalloy_core::PhaseMode::Reset,
         phase: 0.0,
+        frame_phase_mode: sonalloy_core::WavetableFramePhaseMode::Preserve,
         unison,
     });
     definition.modulation = None;
@@ -222,23 +223,32 @@ fn wavetable_compiles_band_tables_and_renders_at_the_correct_pitch() {
         panic!("definition must compile to a Wavetable");
     };
     let prepared = wavetable.prepared.as_ref().expect("asset prepares");
-    assert_eq!(prepared.frame_length, 64);
+    assert_eq!(prepared.frame_length, 2_048);
     assert_eq!(prepared.frame_count, 3);
-    assert_eq!(prepared.bands.len(), 6);
+    assert_eq!(prepared.bands.len(), 10);
+    assert_eq!(prepared.bands[0].max_harmonic, 1);
+    assert_eq!(prepared.bands[9].max_harmonic, 32);
     assert_eq!(prepared.source_metadata.source_sample_rate, 48_000);
     let first_frame = &prepared.bands[0].frames[0].guarded_samples;
-    assert_relative_eq!(first_frame[0], first_frame[64], epsilon = 1.0e-6);
-    assert_relative_eq!(first_frame[65], first_frame[1], epsilon = 1.0e-6);
-    assert_relative_eq!(first_frame[66], first_frame[2], epsilon = 1.0e-6);
-    let wide_frame = &prepared.bands[0].frames[1].guarded_samples;
+    let dc = first_frame[1..=2_048].iter().sum::<f32>() / 2_048.0;
+    assert!(dc.abs() < 1.0e-6, "DC component is {dc}");
+    assert_relative_eq!(first_frame[0], first_frame[2_048], epsilon = 1.0e-6);
+    assert_relative_eq!(first_frame[2_049], first_frame[1], epsilon = 1.0e-6);
+    assert_relative_eq!(first_frame[2_050], first_frame[2], epsilon = 1.0e-6);
+    let wide_band = prepared
+        .bands
+        .iter()
+        .max_by_key(|band| band.max_harmonic)
+        .expect("wide band");
+    let wide_frame = &wide_band.frames[1].guarded_samples;
     let narrow_band = prepared
         .bands
         .iter()
         .find(|band| band.max_harmonic == 1)
         .expect("sine band");
     let narrow_frame = &narrow_band.frames[1].guarded_samples;
-    assert!(harmonic_amplitude(wide_frame, 64, 3) > 0.2);
-    assert!(harmonic_amplitude(narrow_frame, 64, 3) < 1.0e-4);
+    assert!(harmonic_amplitude(wide_frame, 2_048, 3) > 0.2);
+    assert!(harmonic_amplitude(narrow_frame, 2_048, 3) < 1.0e-4);
     assert_eq!(
         compiled
             .parameter_handle("layer.body.generator.wavetable_position")
@@ -312,6 +322,50 @@ fn harmonic_amplitude(guarded_samples: &[f32], frame_length: usize, harmonic: us
                 )
             });
     2.0 * (real.mul_add(real, imaginary * imaginary)).sqrt() / frame_length_f32
+}
+
+#[test]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn wavetable_frame_phase_modes_align_an_inverted_morph() {
+    let directory = fixture_directory();
+    let path = directory.path().join("inverted.wav");
+    let mut samples = Vec::with_capacity(128);
+    for frame in 0..2 {
+        for index in 0..64 {
+            let value = (std::f32::consts::TAU * index as f32 / 64.0).sin();
+            let sign = if frame == 0 { 1.0 } else { -1.0 };
+            samples.push((value * sign * 20_000.0) as i16);
+        }
+    }
+    write_pcm16_wav(&path, &samples);
+    let render_mode = |mode: sonalloy_core::WavetableFramePhaseMode| {
+        let mut definition = definition(
+            path.file_name().unwrap().to_string_lossy().into_owned(),
+            None,
+        );
+        let GeneratorDefinition::Wavetable(wavetable) = &mut definition.layers[0].generator else {
+            panic!("fixture must use Wavetable");
+        };
+        wavetable.position = 0.5;
+        wavetable.frame_phase_mode = mode;
+        let audio = render(&definition, directory.path(), 257);
+        let energy: f64 = audio.channels[0]
+            .iter()
+            .map(|sample| f64::from(*sample) * f64::from(*sample))
+            .sum();
+        energy
+    };
+    let preserved = render_mode(sonalloy_core::WavetableFramePhaseMode::Preserve);
+    let aligned = render_mode(sonalloy_core::WavetableFramePhaseMode::AlignFundamental);
+    let minimum = render_mode(sonalloy_core::WavetableFramePhaseMode::MinimumPhase);
+    assert!(
+        aligned > preserved * 10.0,
+        "aligned {aligned}, preserved {preserved}"
+    );
+    assert!(
+        minimum > preserved,
+        "minimum {minimum}, preserved {preserved}"
+    );
 }
 
 #[test]

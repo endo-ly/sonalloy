@@ -3,7 +3,7 @@ use crate::process::{ProcessError, ProcessorFailureKind};
 
 use super::super::dsp::DcBlocker;
 use super::super::fractional_delay::{
-    DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
+    DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader, thiran1_phase_delay,
 };
 use super::ValueSpan;
 
@@ -127,7 +127,11 @@ impl ResonatorChannel {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::too_many_arguments
+)]
 fn process_channel(
     channel: &mut ResonatorChannel,
     sample_rate: f32,
@@ -138,7 +142,6 @@ fn process_channel(
     mix: ValueSpan,
     buffer: &mut [f32],
 ) -> Result<(), ProcessError> {
-    #[allow(clippy::cast_precision_loss)]
     let max_delay = max_delay_frames as f32 - 1.0;
     for index in 0..buffer.len() {
         let input = buffer[index];
@@ -166,7 +169,6 @@ fn process_channel(
             f64::from(damping),
         )
         .clamp(1.0, f64::from(max_delay));
-        #[allow(clippy::cast_possible_truncation)]
         let delayed = channel
             .delay
             .read_with(&mut channel.reader, delay_frames as f32)?;
@@ -188,6 +190,7 @@ fn process_channel(
     Ok(())
 }
 
+#[allow(clippy::cast_possible_truncation)]
 fn compensated_delay(
     channel: &ResonatorChannel,
     sample_rate: f64,
@@ -202,14 +205,12 @@ fn compensated_delay(
     let phase_delay = (coefficient * omega.sin()).atan2(1.0 - coefficient * omega.cos()) / omega;
     let dc_delay = -channel.dc_blocker.phase_lead_rad(omega) / omega;
     let target = sample_rate / frequency - phase_delay - dc_delay;
-    #[allow(clippy::cast_possible_truncation)]
     let mut delay = target;
     for _ in 0..3 {
-        #[allow(clippy::cast_possible_truncation)]
-        let Some(effective) = channel.reader.phase_delay(delay as f32, omega) else {
-            break;
-        };
-        delay += target - effective;
+        match thiran1_phase_delay(delay as f32, omega) {
+            Ok(effective) => delay += target - effective,
+            Err(_) => return delay,
+        }
     }
     delay
 }
@@ -251,12 +252,12 @@ mod tests {
         )
     }
 
+    #[allow(clippy::cast_precision_loss)]
     fn measured_frequency(samples: &[f32], expected_hz: f64) -> f64 {
         let length = samples.len().min(32_768);
         let start = (samples.len() - length) / 2;
         let window: Vec<f64> = (0..length)
             .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
                 let phase = std::f64::consts::TAU * index as f64 / (length - 1) as f64;
                 0.5 - 0.5 * phase.cos()
             })
@@ -266,7 +267,6 @@ mod tests {
             let mut real = 0.0;
             let mut imaginary = 0.0;
             for (index, sample) in samples[start..start + length].iter().enumerate() {
-                #[allow(clippy::cast_precision_loss)]
                 let phase = omega * (start + index) as f64;
                 real += f64::from(*sample) * window[index] * phase.cos();
                 imaginary -= f64::from(*sample) * window[index] * phase.sin();
@@ -277,7 +277,6 @@ mod tests {
         let mut best = expected_hz * 0.98;
         let mut best_value = f64::NEG_INFINITY;
         for index in 0..=400 {
-            #[allow(clippy::cast_precision_loss)]
             let frequency = expected_hz * 0.98 + step * f64::from(index);
             let value = magnitude(frequency);
             if value > best_value {
@@ -332,15 +331,14 @@ mod tests {
         let maximum = buffer
             .iter()
             .fold(0.0_f32, |value, sample| value.max(sample.abs()));
-        #[allow(clippy::cast_precision_loss)]
         let mean = buffer[44_000..].iter().sum::<f32>() / 4_000.0;
         assert!(maximum < 2.1, "maximum {maximum}");
         assert!(mean.abs() < 1.0e-3, "dc offset {mean}");
     }
 
     #[test]
+    #[allow(clippy::cast_precision_loss)]
     fn process_is_block_size_independent_and_deterministic() {
-        #[allow(clippy::cast_precision_loss)]
         let input: Vec<f32> = (0..256)
             .map(|index| (index as f32 * 0.19).sin() * 0.3)
             .collect();

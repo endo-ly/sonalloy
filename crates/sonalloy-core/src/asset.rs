@@ -20,6 +20,8 @@ use thiserror::Error;
 
 use crate::correlation::zero_mean_correlation;
 use crate::definition::{AssetReference, MonoChannelMode, SampleNormalizationMeasure};
+use crate::runtime::dsp::smoothstep;
+use crate::runtime::interpolation::cubic_interpolate;
 
 const DOWNMIX_PHASE_CORRELATION_WARNING_THRESHOLD: f32 = -0.5;
 const RMS_ACTIVE_BLOCK_SECONDS: f64 = 0.010;
@@ -92,6 +94,324 @@ pub struct PreparedAudio {
     pub source_metadata: SampleMetadata,
     /// Mono or stereo planar samples shared by all voices.
     pub channels: PreparedAudioChannels,
+}
+
+/// One side of a prepared channel layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AudioChannel {
+    /// The mono channel or the left side of a stereo pair.
+    Left,
+    /// The right side of a stereo pair.
+    Right,
+}
+
+/// Octave mipmap pyramid owned by generators that play audio at a variable rate.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PreparedAudioMipmaps {
+    channels: MipmapChannels,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum MipmapChannels {
+    Mono(Box<[Arc<[f32]>]>),
+    Stereo(Box<[Arc<[f32]>]>, Box<[Arc<[f32]>]>),
+}
+
+const MAX_AUDIO_MIP_LEVELS: usize = 7;
+const MIN_MIP_LEVEL_FRAMES: usize = 64;
+const MIP_FILTER_HALF_LENGTH: usize = 31;
+const MIP_FILTER_CUTOFF: f64 = 0.22;
+const MIP_FILTER_KAISER_BETA: f64 = 8.5;
+const MIP_CROSSFADE_OCTAVES: f64 = 1.5 / 12.0;
+
+impl PreparedAudio {
+    /// Assemble prepared channels from a derived or decoded source.
+    #[must_use]
+    pub fn new(
+        sample_rate: f64,
+        source_metadata: SampleMetadata,
+        channels: PreparedAudioChannels,
+    ) -> Self {
+        let frames = channels.frame_count();
+        Self {
+            sample_rate,
+            frames,
+            source_metadata,
+            channels,
+        }
+    }
+}
+
+impl PreparedAudioChannels {
+    /// Return the channel length shared by every channel.
+    fn frame_count(&self) -> usize {
+        match self {
+            Self::Mono { samples } => samples.len(),
+            Self::Stereo { left, .. } => left.len(),
+        }
+    }
+}
+
+impl PreparedAudioMipmaps {
+    /// Build the octave pyramid for one prepared source.
+    pub(crate) fn new(audio: &PreparedAudio) -> Self {
+        let channels = match &audio.channels {
+            PreparedAudioChannels::Mono { samples } => {
+                MipmapChannels::Mono(build_mip_levels(samples).into_boxed_slice())
+            }
+            PreparedAudioChannels::Stereo { left, right } => MipmapChannels::Stereo(
+                build_mip_levels(left).into_boxed_slice(),
+                build_mip_levels(right).into_boxed_slice(),
+            ),
+        };
+        Self { channels }
+    }
+
+    /// Read `channel` of `audio` at `position` with anti-aliasing for `playback_ratio`.
+    pub(crate) fn sample_bandlimited(
+        &self,
+        audio: &PreparedAudio,
+        channel: AudioChannel,
+        position: f64,
+        playback_ratio: f64,
+    ) -> f32 {
+        let (lower, upper, mix) = self.mip_level_blend(playback_ratio);
+        let lower_sample = self.level_sample(audio, channel, lower, position);
+        if upper == lower || mix <= 0.0 {
+            return lower_sample;
+        }
+        let upper_sample = self.level_sample(audio, channel, upper, position);
+        lower_sample + (upper_sample - lower_sample) * mix
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    fn mip_level_blend(&self, playback_ratio: f64) -> (usize, usize, f32) {
+        let ratio = playback_ratio.abs();
+        let max_level = match &self.channels {
+            MipmapChannels::Mono(levels) => levels.len(),
+            MipmapChannels::Stereo(left, _) => left.len(),
+        };
+        if ratio <= 1.0 || max_level == 0 {
+            return (0, 0, 0.0);
+        }
+        let position = ratio.log2().min(max_level as f64);
+        let safe_level = position.ceil() as usize;
+        let distance = position - (safe_level - 1) as f64;
+        if distance >= MIP_CROSSFADE_OCTAVES {
+            return (safe_level, safe_level, 0.0);
+        }
+        let progress = (distance / MIP_CROSSFADE_OCTAVES).clamp(0.0, 1.0);
+        (safe_level - 1, safe_level, smoothstep(progress as f32))
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    fn level_sample(
+        &self,
+        audio: &PreparedAudio,
+        channel: AudioChannel,
+        level: usize,
+        position: f64,
+    ) -> f32 {
+        let scaled = position * 2.0_f64.powi(-(level as i32));
+        if level == 0 {
+            return cubic_channel_sample(base_channel(audio, channel), scaled);
+        }
+        cubic_channel_sample(&self.levels(channel)[level - 1], scaled)
+    }
+
+    fn levels(&self, channel: AudioChannel) -> &[Arc<[f32]>] {
+        match (&self.channels, channel) {
+            (MipmapChannels::Mono(levels), _) => levels,
+            (MipmapChannels::Stereo(left, _), AudioChannel::Left) => left,
+            (MipmapChannels::Stereo(_, right), AudioChannel::Right) => right,
+        }
+    }
+}
+
+fn base_channel(audio: &PreparedAudio, channel: AudioChannel) -> &[f32] {
+    match (&audio.channels, channel) {
+        (PreparedAudioChannels::Mono { samples }, _) => samples,
+        (PreparedAudioChannels::Stereo { left, .. }, AudioChannel::Left) => left,
+        (PreparedAudioChannels::Stereo { right, .. }, AudioChannel::Right) => right,
+    }
+}
+
+fn build_mip_levels(samples: &[f32]) -> Vec<Arc<[f32]>> {
+    let mut levels = Vec::new();
+    let mut previous = samples.to_vec();
+    for _ in 1..MAX_AUDIO_MIP_LEVELS {
+        if previous.len() < MIN_MIP_LEVEL_FRAMES {
+            break;
+        }
+        let next = decimate_channel(&previous);
+        levels.push(Arc::from(next.clone().into_boxed_slice()));
+        previous = next;
+    }
+    levels
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+fn decimate_channel(samples: &[f32]) -> Vec<f32> {
+    let taps = half_band_taps();
+    let length = samples.len();
+    let output_length = length.div_ceil(2);
+    let mut output = Vec::with_capacity(output_length);
+    for index in 0..output_length {
+        let center = 2 * index;
+        let mut sum = 0.0_f64;
+        for (tap_index, tap) in taps.iter().enumerate() {
+            let offset = tap_index as isize - MIP_FILTER_HALF_LENGTH as isize;
+            let source = (center as isize + offset).clamp(0, length as isize - 1) as usize;
+            sum += f64::from(*tap) * f64::from(samples[source]);
+        }
+        output.push(sum as f32);
+    }
+    output
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss
+)]
+fn half_band_taps() -> Vec<f32> {
+    let half = MIP_FILTER_HALF_LENGTH as isize;
+    let mut taps = Vec::with_capacity(2 * MIP_FILTER_HALF_LENGTH + 1);
+    let mut sum = 0.0_f64;
+    for index in -half..=half {
+        let ratio = index as f64 / half as f64;
+        let window = kaiser_window(ratio, MIP_FILTER_KAISER_BETA);
+        let sinc = if index == 0 {
+            2.0 * MIP_FILTER_CUTOFF
+        } else {
+            let argument = 2.0 * std::f64::consts::PI * MIP_FILTER_CUTOFF * index as f64;
+            (argument.sin() / std::f64::consts::PI) / index as f64
+        };
+        let tap = sinc * window;
+        sum += tap;
+        taps.push(tap);
+    }
+    taps.into_iter().map(|tap| (tap / sum) as f32).collect()
+}
+
+fn kaiser_window(ratio: f64, beta: f64) -> f64 {
+    let argument = 1.0 - ratio * ratio;
+    if argument <= 0.0 {
+        return 0.0;
+    }
+    bessel_i0(beta * argument.sqrt()) / bessel_i0(beta)
+}
+
+fn bessel_i0(value: f64) -> f64 {
+    let mut sum = 1.0;
+    let mut term = 1.0;
+    for order in 1..=24 {
+        let factor = value / (2.0 * f64::from(order));
+        term *= factor * factor;
+        sum += term;
+        if term < sum * 1.0e-12 {
+            break;
+        }
+    }
+    sum
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+fn cubic_channel_sample(samples: &[f32], position: f64) -> f32 {
+    let base = position.floor() as isize;
+    let fraction = position.fract() as f32;
+    let last = samples.len() as isize - 1;
+    let index = |offset: isize| samples[(base + offset).clamp(0, last) as usize];
+    cubic_interpolate(index(-1), index(0), index(1), index(2), fraction)
+}
+
+#[cfg(test)]
+mod bandlimit_tests {
+    use super::{
+        AudioChannel, PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps, SampleMetadata,
+    };
+
+    const FRAMES: usize = 48_000;
+
+    #[allow(clippy::cast_precision_loss)]
+    fn composite() -> PreparedAudio {
+        let samples = (0..FRAMES)
+            .map(|index| {
+                let time = index as f32 / 48_000.0;
+                (std::f32::consts::TAU * 1_000.0 * time).sin() * 0.4
+                    + (std::f32::consts::TAU * 4_000.0 * time).sin() * 0.4
+            })
+            .collect::<Vec<_>>();
+        PreparedAudio::new(
+            48_000.0,
+            SampleMetadata {
+                source_sample_rate: 48_000,
+                source_channels: 1,
+                bits_per_sample: Some(32),
+                source_frames: FRAMES,
+            },
+            PreparedAudioChannels::Mono {
+                samples: std::sync::Arc::from(samples),
+            },
+        )
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn magnitude(samples: &[f32], frequency: f64) -> f64 {
+        let mut real = 0.0;
+        let mut imaginary = 0.0;
+        for (index, sample) in samples.iter().enumerate() {
+            let phase = std::f64::consts::TAU * frequency * index as f64 / 48_000.0;
+            real += f64::from(*sample) * phase.cos();
+            imaginary -= f64::from(*sample) * phase.sin();
+        }
+        real.hypot(imaginary)
+    }
+
+    #[test]
+    fn octave_mipmaps_suppress_aliasing_at_eight_times_playback() {
+        let audio = composite();
+        let mipmaps = PreparedAudioMipmaps::new(&audio);
+        let rendered = (0..8_192)
+            .map(|index| {
+                mipmaps.sample_bandlimited(&audio, AudioChannel::Left, f64::from(index) * 8.0, 8.0)
+            })
+            .collect::<Vec<_>>();
+        let signal = magnitude(&rendered, 8_000.0);
+        let alias = magnitude(&rendered, 16_000.0);
+        let ratio_db = 20.0 * (alias / signal).log10();
+        assert!(signal > 0.0);
+        assert!(ratio_db < -65.0, "alias ratio is {ratio_db} dB");
+    }
+
+    #[test]
+    fn unity_playback_reproduces_the_source_amplitudes() {
+        let audio = composite();
+        let mipmaps = PreparedAudioMipmaps::new(&audio);
+        let rendered = (0..8_192)
+            .map(|index| {
+                mipmaps.sample_bandlimited(&audio, AudioChannel::Left, f64::from(index), 1.0)
+            })
+            .collect::<Vec<_>>();
+        let expected = 0.4 * 8_192.0 / 2.0;
+        for frequency in [1_000.0, 4_000.0] {
+            let measured = magnitude(&rendered, frequency);
+            let error = (measured - expected).abs() / expected;
+            assert!(error < 0.01, "{frequency} Hz error is {error}");
+        }
+    }
 }
 
 /// Failure while decoding or preparing an external audio file.
@@ -288,6 +608,17 @@ pub fn read_audio_file(path: &Path) -> Result<crate::RenderedAudio, AudioFileErr
 pub(crate) struct PreparedAsset {
     /// Prepared audio data.
     pub audio: Arc<PreparedAudio>,
+    mipmaps: Arc<std::sync::OnceLock<Arc<PreparedAudioMipmaps>>>,
+}
+
+impl PreparedAsset {
+    /// Return the shared octave pyramid, building it on first use.
+    pub(crate) fn mipmaps(&self) -> Arc<PreparedAudioMipmaps> {
+        Arc::clone(
+            self.mipmaps
+                .get_or_init(|| Arc::new(PreparedAudioMipmaps::new(&self.audio))),
+        )
+    }
 }
 
 /// Asset preparation failure classified for diagnostics.
@@ -343,33 +674,27 @@ pub(crate) fn prepare_asset(
         f64::from(decoded.sample_rate),
         target_sample_rate,
     )?;
-    let frames = match &channels {
-        PreparedAudioChannels::Mono { samples } => samples.len(),
-        PreparedAudioChannels::Stereo { left, right } => {
-            if left.len() != right.len() {
-                return Err(AssetError::Resample(
-                    "stereo channels have different prepared frame counts".to_owned(),
-                ));
-            }
-            left.len()
-        }
-    };
-    if frames == 0 {
+    if matches!(&channels, PreparedAudioChannels::Stereo { left, right } if left.len() != right.len())
+    {
+        return Err(AssetError::Resample(
+            "stereo channels have different prepared frame counts".to_owned(),
+        ));
+    }
+    if channels.frame_count() == 0 {
         return Err(AssetError::Resample(
             "prepared audio contains no frames".to_owned(),
         ));
     }
 
     Ok(PreparedAsset {
-        audio: Arc::new(PreparedAudio {
-            sample_rate: target_sample_rate,
-            frames,
+        audio: Arc::new(PreparedAudio::new(
+            target_sample_rate,
             source_metadata,
             channels,
-        }),
+        )),
+        mipmaps: Arc::new(std::sync::OnceLock::new()),
     })
 }
-
 pub(crate) fn load_audio(
     reference: &AssetReference,
     definition_base_dir: &Path,
@@ -594,7 +919,7 @@ struct WavSource {
     metadata: AudioFileMetadata,
 }
 
-#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss)]
 fn open_wav(path: &Path) -> Result<WavSource, AssetError> {
     let source =
         std::fs::File::open(path).map_err(|error| AssetError::NotFound(error.to_string()))?;
@@ -1037,40 +1362,38 @@ mod tests {
 
     fn mono_audio(sample_rate: f64, samples: Vec<f32>) -> PreparedAudio {
         let frames = samples.len();
-        PreparedAudio {
+        PreparedAudio::new(
             sample_rate,
-            frames,
-            source_metadata: SampleMetadata {
+            SampleMetadata {
                 source_sample_rate: 48_000,
                 source_channels: 1,
                 bits_per_sample: Some(32),
                 source_frames: frames,
             },
-            channels: PreparedAudioChannels::Mono {
+            PreparedAudioChannels::Mono {
                 samples: std::sync::Arc::from(samples),
             },
-        }
+        )
     }
 
     fn stereo_audio(sample_rate: f64, left: Vec<f32>, right: Vec<f32>) -> PreparedAudio {
         let frames = left.len();
-        PreparedAudio {
+        PreparedAudio::new(
             sample_rate,
-            frames,
-            source_metadata: SampleMetadata {
+            SampleMetadata {
                 source_sample_rate: 48_000,
                 source_channels: 2,
                 bits_per_sample: Some(32),
                 source_frames: frames,
             },
-            channels: PreparedAudioChannels::Stereo {
+            PreparedAudioChannels::Stereo {
                 left: std::sync::Arc::from(left),
                 right: std::sync::Arc::from(right),
             },
-        }
+        )
     }
 
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn sine(frames: usize, frequency: f64, amplitude: f32, sample_rate: f64) -> Vec<f32> {
         (0..frames)
             .map(|frame| {

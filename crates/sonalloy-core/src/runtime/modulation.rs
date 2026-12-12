@@ -407,11 +407,16 @@ pub(crate) enum LayerGeneratorTargetSpan {
         decay_seconds: ValueSpan,
         brightness: ValueSpan,
         stiffness: ValueSpan,
+        pick_position: ValueSpan,
+        coupling: ValueSpan,
+        body_resonance: ValueSpan,
     },
     Modal {
         structure: ValueSpan,
         brightness: ValueSpan,
         decay: ValueSpan,
+        position: ValueSpan,
+        stereo_width: ValueSpan,
     },
     Additive {
         morph: ValueSpan,
@@ -423,6 +428,7 @@ pub(crate) enum LayerGeneratorTargetSpan {
         formant_shift: ValueSpan,
         throat: ValueSpan,
         spectral_tilt: ValueSpan,
+        aspiration: ValueSpan,
     },
     Sample,
     Granular {
@@ -486,11 +492,16 @@ impl CompiledGenerator {
                 decay_seconds: zero,
                 brightness: zero,
                 stiffness: zero,
+                pick_position: zero,
+                coupling: zero,
+                body_resonance: zero,
             },
             Self::Modal(_) => LayerGeneratorTargetSpan::Modal {
                 structure: zero,
                 brightness: zero,
                 decay: zero,
+                position: zero,
+                stereo_width: zero,
             },
             Self::Additive(_) => LayerGeneratorTargetSpan::Additive {
                 morph: zero,
@@ -502,6 +513,7 @@ impl CompiledGenerator {
                 formant_shift: zero,
                 throat: zero,
                 spectral_tilt: zero,
+                aspiration: zero,
             },
             Self::Sample(_) => LayerGeneratorTargetSpan::Sample,
             Self::Granular(_) => LayerGeneratorTargetSpan::Granular {

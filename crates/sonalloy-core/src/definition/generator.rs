@@ -9,17 +9,28 @@ use crate::diagnostics::{Diagnostic, DiagnosticCode};
 use crate::parameter::generator::{
     ADDITIVE_INHARMONICITY, ADDITIVE_MORPH, ADDITIVE_SPECTRUM_TILT, FORMANT_SPECTRAL_TILT,
     FORMANT_THROAT, FORMANT_VOWEL_POSITION, GRAIN_DENSITY, GRAIN_PAN_SPREAD, GRAIN_RANDOMNESS,
-    GRAIN_SIZE, GRANULAR_POSITION, MODAL_BRIGHTNESS, MODAL_DECAY, MODAL_STRUCTURE,
-    NOISE_CORRELATION, OSCILLATOR_FEEDBACK, PHASE_DISTORTION, PHYSICAL_STRING_BRIGHTNESS,
-    PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_STIFFNESS, PULSE_WIDTH, SPECTRAL_BLUR,
-    SPECTRAL_FREEZE, SPECTRAL_MORPH, SPECTRAL_POSITION, SPECTRAL_SHIFT, SYNC_RATIO, UNISON_SPREAD,
-    WAVEFOLD, WAVESHAPE, WAVETABLE_POSITION,
+    GRAIN_SIZE, GRANULAR_POSITION, MODAL_BRIGHTNESS, MODAL_DECAY, MODAL_POSITION,
+    MODAL_STEREO_WIDTH, MODAL_STRUCTURE, NOISE_CORRELATION, OSCILLATOR_FEEDBACK, PHASE_DISTORTION,
+    PHYSICAL_STRING_BODY_RESONANCE, PHYSICAL_STRING_BRIGHTNESS, PHYSICAL_STRING_COUPLING,
+    PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_PICK_POSITION, PHYSICAL_STRING_STIFFNESS,
+    PULSE_WIDTH, SPECTRAL_BLUR, SPECTRAL_FREEZE, SPECTRAL_MORPH, SPECTRAL_POSITION, SPECTRAL_SHIFT,
+    SYNC_RATIO, UNISON_SPREAD, WAVEFOLD, WAVESHAPE, WAVETABLE_POSITION,
 };
 use crate::parameter::is_component_id;
 
 pub(crate) const MAX_PARTIALS: usize = 64;
 pub(crate) const PHYSICAL_EXCITER_DURATION_SECONDS_MIN: f32 = 0.0005;
 pub(crate) const PHYSICAL_EXCITER_DURATION_SECONDS_MAX: f32 = 0.100;
+pub(crate) const HAMMER_DURATION_SECONDS_MIN: f32 = 0.0005;
+pub(crate) const HAMMER_DURATION_SECONDS_MAX: f32 = 0.050;
+pub(crate) const HAMMER_ASYMMETRY_MIN: f32 = 0.1;
+pub(crate) const HAMMER_ASYMMETRY_MAX: f32 = 0.9;
+pub(crate) const STRETCH_FORMANT_SEMITONES_MIN: f32 = -24.0;
+pub(crate) const STRETCH_FORMANT_SEMITONES_MAX: f32 = 24.0;
+pub(crate) const STRETCH_FORMANT_BASE_HZ_MIN: f32 = 20.0;
+pub(crate) const STRETCH_FORMANT_BASE_HZ_MAX: f32 = 4_000.0;
+pub(crate) const STRETCH_TONALITY_LIMIT_HZ_MIN: f32 = 200.0;
+pub(crate) const STRETCH_TONALITY_LIMIT_HZ_MAX: f32 = 20_000.0;
 pub(crate) const OPERATOR_RATIO_MIN: f32 = 0.25;
 pub(crate) const OPERATOR_RATIO_MAX: f32 = 32.0;
 pub(crate) const OPERATOR_DETUNE_MIN: f32 = -100.0;
@@ -86,7 +97,7 @@ pub enum GeneratorDefinition {
     Noise(NoiseDefinition),
     /// A deterministic fractional-delay feedback string model.
     PhysicalString(PhysicalStringDefinition),
-    /// A deterministic `DaisySP` modal resonator.
+    /// A deterministic modal resonator with a stereo mode bank.
     Modal(ModalDefinition),
     /// A directly specified bank of sine partials.
     Additive(AdditiveDefinition),
@@ -235,6 +246,20 @@ pub enum PhysicalExciterDefinition {
         /// Deterministic excitation seed.
         seed: u64,
     },
+    /// A single asymmetric raised-cosine hammer strike.
+    Hammer {
+        /// Pulse duration in seconds.
+        duration_seconds: f32,
+        /// Low-pass brightness in the inclusive zero-to-one range.
+        brightness: f32,
+        /// Normalized time of the pulse peak in the inclusive zero-to-one range.
+        #[serde(default = "default_hammer_asymmetry")]
+        asymmetry: f32,
+    },
+}
+
+const fn default_hammer_asymmetry() -> f32 {
+    0.3
 }
 
 /// Fractional-delay feedback string generator settings.
@@ -249,9 +274,26 @@ pub struct PhysicalStringDefinition {
     pub brightness: f32,
     /// First-order all-pass dispersion amount.
     pub stiffness: f32,
+    /// Normalized pluck position along the string.
+    #[serde(default = "default_pick_position")]
+    pub pick_position: f32,
+    /// Coupling amount between the two string polarizations.
+    #[serde(default = "default_low_normalized")]
+    pub coupling: f32,
+    /// Dry-to-body resonance blend.
+    #[serde(default)]
+    pub body_resonance: f32,
 }
 
-/// `DaisySP` modal resonator generator settings.
+const fn default_pick_position() -> f32 {
+    0.20
+}
+
+const fn default_low_normalized() -> f32 {
+    0.25
+}
+
+/// Modal resonator generator settings.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModalDefinition {
@@ -265,6 +307,20 @@ pub struct ModalDefinition {
     pub brightness: f32,
     /// Resonator damping control.
     pub decay: f32,
+    /// Normalized strike position along the resonator.
+    #[serde(default = "default_modal_position")]
+    pub position: f32,
+    /// Stereo spread of the mode bank.
+    #[serde(default = "default_modal_stereo_width")]
+    pub stereo_width: f32,
+}
+
+const fn default_modal_position() -> f32 {
+    0.15
+}
+
+const fn default_modal_stereo_width() -> f32 {
+    0.60
 }
 
 /// Additive generator settings.
@@ -320,6 +376,9 @@ pub struct FormantDefinition {
     pub throat: f32,
     /// Spectral amplitude slope in decibels per octave.
     pub spectral_tilt_db_per_octave: f32,
+    /// Deterministic breath-noise amount added to the harmonic bank.
+    #[serde(default)]
+    pub aspiration: f32,
     /// Ordered formant profiles used for static vowels and morphing.
     pub profiles: Vec<FormantProfileDefinition>,
 }
@@ -414,6 +473,19 @@ pub enum SampleNormalizationMeasure {
 }
 
 /// Granular generator settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GranularWindow {
+    /// Symmetric raised-cosine window.
+    #[default]
+    Hann,
+    /// Flat-top raised-cosine window with tapered edges.
+    Tukey,
+    /// Truncated Gaussian window with zeroed endpoints.
+    Gaussian,
+}
+
+/// Granular generator settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GranularDefinition {
@@ -435,6 +507,9 @@ pub struct GranularDefinition {
     pub randomness: f32,
     /// Normalized per-grain stereo spread.
     pub pan_spread: f32,
+    /// Shape of the grain amplitude window.
+    #[serde(default)]
+    pub window: GranularWindow,
     /// Explicit deterministic grain seed.
     pub seed: u64,
 }
@@ -529,6 +604,19 @@ pub enum MonoChannelMode {
     Right,
 }
 
+/// Compile-time phase normalization mode for wavetable frames.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WavetableFramePhaseMode {
+    /// Keep source frame phases unmodified.
+    #[default]
+    Preserve,
+    /// Rotate each frame's spectrum so the fundamental sits at sine zero-crossing (-pi/2).
+    AlignFundamental,
+    /// Convert each frame to its minimum-phase equivalent via real cepstrum.
+    MinimumPhase,
+}
+
 /// Wavetable generator settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -547,6 +635,9 @@ pub struct WavetableDefinition {
     pub phase_mode: PhaseMode,
     /// Initial phase in the inclusive zero-to-one range.
     pub phase: f32,
+    /// Compile-time phase normalization applied to every frame.
+    #[serde(default)]
+    pub frame_phase_mode: WavetableFramePhaseMode,
     /// Optional wavetable unison configuration.
     #[serde(default)]
     pub unison: Option<UnisonDefinition>,
@@ -807,6 +898,63 @@ pub struct SampleLoopDefinition {
     pub crossfade_seconds: f32,
 }
 
+/// Material-specific analysis window preset for Signalsmith Stretch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SampleStretchPreset {
+    /// Balanced 120 ms block / 30 ms interval.
+    #[default]
+    Default,
+    /// Short 40 ms block / 10 ms interval for transients and drums.
+    Percussive,
+    /// Long 240 ms block / 60 ms interval for sustained harmonic material.
+    Pad,
+}
+
+impl SampleStretchPreset {
+    /// Return the stable preset index used by the prepared latency table.
+    #[must_use]
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Default => 0,
+            Self::Percussive => 1,
+            Self::Pad => 2,
+        }
+    }
+}
+
+/// Shared formant and spectral controls for stretch modes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SampleStretchOptions {
+    /// Analysis window preset used by the stretch backend.
+    #[serde(default)]
+    pub preset: SampleStretchPreset,
+    /// Formant shift in semitones.
+    #[serde(default)]
+    pub formant_semitones: f32,
+    /// Whether the formant shift follows the pitch shift.
+    #[serde(default)]
+    pub formant_compensate_pitch: bool,
+    /// Formant base frequency in hertz, or zero for automatic detection.
+    #[serde(default)]
+    pub formant_base_hz: f32,
+    /// Upper frequency of the tonal detection band in hertz, or zero to disable.
+    #[serde(default)]
+    pub tonality_limit_hz: f32,
+}
+
+impl SampleTimeDefinition {
+    /// Return the shared stretch controls for stretched modes.
+    #[must_use]
+    pub const fn stretch_options(self) -> Option<SampleStretchOptions> {
+        match self {
+            Self::Resample => None,
+            Self::FixedStretch { stretch, .. } | Self::TempoSync { stretch, .. } => Some(stretch),
+        }
+    }
+}
+
 /// Time behavior for a Sample Zone.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -817,11 +965,17 @@ pub enum SampleTimeDefinition {
     FixedStretch {
         /// Output duration divided by source duration, in the inclusive 0.5..=2.0 range.
         ratio: f32,
+        /// Shared formant and spectral controls.
+        #[serde(default)]
+        stretch: SampleStretchOptions,
     },
     /// Derive the duration ratio from the source and process tempos.
     TempoSync {
         /// Tempo embedded in the source asset, in beats per minute.
         source_bpm: f32,
+        /// Shared formant and spectral controls.
+        #[serde(default)]
+        stretch: SampleStretchOptions,
     },
 }
 
@@ -1375,7 +1529,6 @@ fn validate_granular_range(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) fn validate_wave_sequence(
     diagnostics: &mut Vec<Diagnostic>,
     path: &str,
@@ -1611,7 +1764,7 @@ fn validate_sample_time_definition(
 ) {
     match playback.time {
         SampleTimeDefinition::Resample => {}
-        SampleTimeDefinition::FixedStretch { ratio } => {
+        SampleTimeDefinition::FixedStretch { ratio, stretch } => {
             if !ratio.is_finite() || !(0.5..=2.0).contains(&ratio) {
                 diagnostics.push(
                     Diagnostic::error(
@@ -1621,9 +1774,13 @@ fn validate_sample_time_definition(
                     .with_path(format!("{path}.playback.time.ratio")),
                 );
             }
+            validate_stretch_options(diagnostics, path, stretch);
             reject_reverse_stretch(diagnostics, path, playback.direction);
         }
-        SampleTimeDefinition::TempoSync { source_bpm } => {
+        SampleTimeDefinition::TempoSync {
+            source_bpm,
+            stretch,
+        } => {
             if !source_bpm.is_finite() || source_bpm <= 0.0 {
                 diagnostics.push(
                     Diagnostic::error(
@@ -1633,8 +1790,49 @@ fn validate_sample_time_definition(
                     .with_path(format!("{path}.playback.time.source_bpm")),
                 );
             }
+            validate_stretch_options(diagnostics, path, stretch);
             reject_reverse_stretch(diagnostics, path, playback.direction);
         }
+    }
+}
+
+fn validate_stretch_options(
+    diagnostics: &mut Vec<Diagnostic>,
+    path: &str,
+    options: SampleStretchOptions,
+) {
+    validate_range(
+        diagnostics,
+        format!("{path}.playback.time.formant_semitones"),
+        options.formant_semitones,
+        STRETCH_FORMANT_SEMITONES_MIN..=STRETCH_FORMANT_SEMITONES_MAX,
+        "sample stretch formant_semitones must be finite and between -24 and 24",
+    );
+    if options.formant_base_hz != 0.0
+        && (!options.formant_base_hz.is_finite()
+            || !(STRETCH_FORMANT_BASE_HZ_MIN..=STRETCH_FORMANT_BASE_HZ_MAX)
+                .contains(&options.formant_base_hz))
+    {
+        diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::ValueOutOfRange,
+                "sample stretch formant_base_hz must be zero or between 20 and 4000 Hz",
+            )
+            .with_path(format!("{path}.playback.time.formant_base_hz")),
+        );
+    }
+    if options.tonality_limit_hz != 0.0
+        && (!options.tonality_limit_hz.is_finite()
+            || !(STRETCH_TONALITY_LIMIT_HZ_MIN..=STRETCH_TONALITY_LIMIT_HZ_MAX)
+                .contains(&options.tonality_limit_hz))
+    {
+        diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::ValueOutOfRange,
+                "sample stretch tonality_limit_hz must be zero or between 200 and 20000 Hz",
+            )
+            .with_path(format!("{path}.playback.time.tonality_limit_hz")),
+        );
     }
 }
 
@@ -2129,26 +2327,55 @@ fn validate_physical_exciter(
     path: &str,
     exciter: PhysicalExciterDefinition,
 ) {
-    if let PhysicalExciterDefinition::NoiseBurst {
-        duration_seconds,
-        brightness,
-        ..
-    } = exciter
-    {
-        validate_range(
-            diagnostics,
-            format!("{path}.duration_seconds"),
+    match exciter {
+        PhysicalExciterDefinition::Impulse => {}
+        PhysicalExciterDefinition::NoiseBurst {
             duration_seconds,
-            PHYSICAL_EXCITER_DURATION_SECONDS_MIN..=PHYSICAL_EXCITER_DURATION_SECONDS_MAX,
-            "noise burst duration_seconds must be finite and between 0.0005 and 0.1 seconds",
-        );
-        validate_range(
-            diagnostics,
-            format!("{path}.brightness"),
             brightness,
-            0.0..=1.0,
-            "noise burst brightness must be finite and between 0 and 1",
-        );
+            ..
+        } => {
+            validate_range(
+                diagnostics,
+                format!("{path}.duration_seconds"),
+                duration_seconds,
+                PHYSICAL_EXCITER_DURATION_SECONDS_MIN..=PHYSICAL_EXCITER_DURATION_SECONDS_MAX,
+                "noise burst duration_seconds must be finite and between 0.0005 and 0.1 seconds",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.brightness"),
+                brightness,
+                0.0..=1.0,
+                "noise burst brightness must be finite and between 0 and 1",
+            );
+        }
+        PhysicalExciterDefinition::Hammer {
+            duration_seconds,
+            brightness,
+            asymmetry,
+        } => {
+            validate_range(
+                diagnostics,
+                format!("{path}.duration_seconds"),
+                duration_seconds,
+                HAMMER_DURATION_SECONDS_MIN..=HAMMER_DURATION_SECONDS_MAX,
+                "hammer duration_seconds must be finite and between 0.0005 and 0.05 seconds",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.brightness"),
+                brightness,
+                0.0..=1.0,
+                "hammer brightness must be finite and between 0 and 1",
+            );
+            validate_range(
+                diagnostics,
+                format!("{path}.asymmetry"),
+                asymmetry,
+                HAMMER_ASYMMETRY_MIN..=HAMMER_ASYMMETRY_MAX,
+                "hammer asymmetry must be finite and between 0.1 and 0.9",
+            );
+        }
     }
 }
 
@@ -2183,6 +2410,27 @@ pub(super) fn validate_physical_string(
         physical_string.stiffness,
         PHYSICAL_STRING_STIFFNESS.min..=PHYSICAL_STRING_STIFFNESS.max,
         "physical string stiffness must be finite and between 0 and 1",
+    );
+    validate_range(
+        diagnostics,
+        format!("{string_path}.pick_position"),
+        physical_string.pick_position,
+        PHYSICAL_STRING_PICK_POSITION.min..=PHYSICAL_STRING_PICK_POSITION.max,
+        "physical string pick_position must be finite and between 0.05 and 0.5",
+    );
+    validate_range(
+        diagnostics,
+        format!("{string_path}.coupling"),
+        physical_string.coupling,
+        PHYSICAL_STRING_COUPLING.min..=PHYSICAL_STRING_COUPLING.max,
+        "physical string coupling must be finite and between 0 and 1",
+    );
+    validate_range(
+        diagnostics,
+        format!("{string_path}.body_resonance"),
+        physical_string.body_resonance,
+        PHYSICAL_STRING_BODY_RESONANCE.min..=PHYSICAL_STRING_BODY_RESONANCE.max,
+        "physical string body_resonance must be finite and between 0 and 1",
     );
 }
 
@@ -2222,6 +2470,20 @@ pub(super) fn validate_modal(
         modal.decay,
         MODAL_DECAY.min..=MODAL_DECAY.max,
         "modal decay must be finite and between 0 and 1",
+    );
+    validate_range(
+        diagnostics,
+        format!("{modal_path}.position"),
+        modal.position,
+        MODAL_POSITION.min..=MODAL_POSITION.max,
+        "modal position must be finite and between 0 and 1",
+    );
+    validate_range(
+        diagnostics,
+        format!("{modal_path}.stereo_width"),
+        modal.stereo_width,
+        MODAL_STEREO_WIDTH.min..=MODAL_STEREO_WIDTH.max,
+        "modal stereo_width must be finite and between 0 and 1",
     );
 }
 
@@ -2391,6 +2653,14 @@ pub(super) fn validate_formant(
         "formant spectral tilt must be finite and between -24 and 12 dB per octave",
     );
 
+    validate_range(
+        diagnostics,
+        format!("{formant_path}.aspiration"),
+        formant.aspiration,
+        0.0..=1.0,
+        "formant aspiration must be finite and between 0 and 1",
+    );
+
     validate_formant_profiles(
         diagnostics,
         &format!("{formant_path}.profiles"),
@@ -2557,8 +2827,9 @@ mod tests {
         OversamplingModeDefinition, SampleDefinition, SampleInterpolation, SampleLoopDefinition,
         SampleNormalizationDefinition, SampleNormalizationMeasure, SampleNormalizationScope,
         SampleNoteOffBehavior, SamplePlaybackDirection, SampleRegionDefinition,
-        SampleTimeDefinition, SampleZoneDefinition, SampleZonePlaybackDefinition, UnisonDefinition,
-        WavetableDefinition,
+        SampleStretchOptions, SampleStretchPreset, SampleTimeDefinition, SampleZoneDefinition,
+        SampleZonePlaybackDefinition, UnisonDefinition, WavetableDefinition,
+        WavetableFramePhaseMode,
     };
     use crate::diagnostics::DiagnosticCode;
     use crate::{
@@ -2824,6 +3095,35 @@ mod tests {
         }))
         .expect("trigger event parses");
         assert_eq!(trigger.event, LayerTriggerEvent::NoteOff);
+
+        let stretched: SampleTimeDefinition = serde_json::from_value(serde_json::json!({
+            "mode": "fixed_stretch",
+            "ratio": 1.5,
+            "stretch": { "preset": "percussive", "formant_semitones": -2.0 }
+        }))
+        .expect("stretch options parse");
+        let options = stretched.stretch_options().expect("stretch mode options");
+        assert_eq!(options.preset, SampleStretchPreset::Percussive);
+        assert!((options.formant_semitones + 2.0).abs() < f32::EPSILON);
+
+        assert!(
+            serde_json::from_value::<SampleTimeDefinition>(serde_json::json!({
+                "mode": "fixed_stretch",
+                "ratio": 1.0,
+                "formant_semitones": -2.0
+            }))
+            .is_err(),
+            "unknown time fields must be rejected"
+        );
+        assert!(
+            serde_json::from_value::<SampleTimeDefinition>(serde_json::json!({
+                "mode": "fixed_stretch",
+                "ratio": 1.0,
+                "stretch": { "formant_semitone": -2.0 }
+            }))
+            .is_err(),
+            "unknown stretch fields must be rejected"
+        );
     }
 
     #[test]
@@ -2915,6 +3215,7 @@ mod tests {
             position: 0.0,
             phase_mode: crate::definition::PhaseMode::Reset,
             phase: 0.0,
+            frame_phase_mode: WavetableFramePhaseMode::Preserve,
             unison: None,
         });
         if let GeneratorDefinition::Wavetable(wavetable) = &mut value.layers[0].generator {
@@ -3072,7 +3373,10 @@ mod tests {
             },
             direction: SamplePlaybackDirection::Forward,
             r#loop: None,
-            time: SampleTimeDefinition::FixedStretch { ratio: 2.5 },
+            time: SampleTimeDefinition::FixedStretch {
+                ratio: 2.5,
+                stretch: SampleStretchOptions::default(),
+            },
         };
         let diagnostics = sample_definition(vec![sample_zone(
             "fixed",
@@ -3091,7 +3395,10 @@ mod tests {
         }));
 
         let tempo_playback = SampleZonePlaybackDefinition {
-            time: SampleTimeDefinition::TempoSync { source_bpm: 0.0 },
+            time: SampleTimeDefinition::TempoSync {
+                source_bpm: 0.0,
+                stretch: SampleStretchOptions::default(),
+            },
             ..fixed_playback
         };
         let diagnostics = sample_definition(vec![sample_zone(
@@ -3112,7 +3419,10 @@ mod tests {
 
         let reverse_playback = SampleZonePlaybackDefinition {
             direction: SamplePlaybackDirection::Reverse,
-            time: SampleTimeDefinition::FixedStretch { ratio: 1.0 },
+            time: SampleTimeDefinition::FixedStretch {
+                ratio: 1.0,
+                stretch: SampleStretchOptions::default(),
+            },
             ..fixed_playback
         };
         let diagnostics = sample_definition(vec![sample_zone(

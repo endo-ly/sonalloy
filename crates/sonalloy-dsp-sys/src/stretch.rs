@@ -43,6 +43,27 @@ pub enum DspStretchError {
     Unknown(i32),
 }
 
+/// Material-specific analysis window preset of the native backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StretchPreset {
+    /// Balanced 120 ms block / 30 ms interval.
+    Default,
+    /// Short 40 ms block / 10 ms interval for transients.
+    Percussive,
+    /// Long 240 ms block / 60 ms interval for sustained material.
+    Pad,
+}
+
+impl StretchPreset {
+    const fn code(self) -> i32 {
+        match self {
+            Self::Default => 0,
+            Self::Percussive => 1,
+            Self::Pad => 2,
+        }
+    }
+}
+
 /// Fixed native Signalsmith Stretch state owned by one runtime voice.
 pub struct DspStretch {
     handle: NonNull<ffi::DspStretch>,
@@ -76,7 +97,7 @@ impl DspStretch {
         })
     }
 
-    /// Prepare the backend and reserve its process capacity.
+    /// Prepare the backend with an analysis window preset and reserve its process capacity.
     ///
     /// # Errors
     ///
@@ -86,6 +107,7 @@ impl DspStretch {
         &mut self,
         channels: usize,
         sample_rate: f64,
+        preset: StretchPreset,
         max_input_frames: usize,
         max_output_frames: usize,
     ) -> Result<(), DspStretchError> {
@@ -100,6 +122,7 @@ impl DspStretch {
                 self.handle.as_ptr(),
                 channels,
                 sample_rate,
+                preset.code(),
                 max_input_frames,
                 max_output_frames,
             )
@@ -130,33 +153,111 @@ impl DspStretch {
         result_from_code(code)
     }
 
-    /// Set the pitch shift in semitones without changing the requested duration ratio.
+    /// Set the transpose multiplier and the upper frequency of the tonal band.
     ///
     /// # Errors
     ///
-    /// Returns an error when the backend is not prepared, the value is non-finite, or native
+    /// Returns an error when the backend is not prepared, a value is invalid, or native
     /// processing fails.
-    pub fn set_pitch_semitones(&mut self, semitones: f64) -> Result<(), DspStretchError> {
+    pub fn set_transpose_factor(
+        &mut self,
+        multiplier: f32,
+        tonality_limit_hz: f32,
+    ) -> Result<(), DspStretchError> {
         if !self.prepared {
             return Err(DspStretchError::NotPrepared);
         }
-        let code = unsafe { ffi::sonalloy_stretch_set_pitch(self.handle.as_ptr(), semitones) };
+        if !multiplier.is_finite()
+            || multiplier <= 0.0
+            || !tonality_limit_hz.is_finite()
+            || tonality_limit_hz < 0.0
+        {
+            return Err(DspStretchError::InvalidArgument);
+        }
+        let code = unsafe {
+            ffi::sonalloy_stretch_set_transpose_factor(
+                self.handle.as_ptr(),
+                multiplier,
+                tonality_limit_hz,
+            )
+        };
         result_from_code(code)
     }
 
-    /// Move the processing position to the supplied input without producing output.
-    ///
-    /// The input should contain the backend's input latency worth of samples when starting a
-    /// fixed-length sound. The playback rate is input frames per output frame.
+    /// Set the formant shift in semitones with optional pitch compensation.
     ///
     /// # Errors
     ///
-    /// Returns an error when the input shape, playback rate, or native seek operation is invalid.
-    pub fn seek(&mut self, input: &[&[f32]], playback_rate: f64) -> Result<(), DspStretchError> {
+    /// Returns an error when the backend is not prepared, the value is outside the supported
+    /// range, or native processing fails.
+    pub fn set_formant_semitones(
+        &mut self,
+        semitones: f32,
+        compensate_pitch: bool,
+    ) -> Result<(), DspStretchError> {
         if !self.prepared {
             return Err(DspStretchError::NotPrepared);
         }
-        if input.len() != self.channels || !playback_rate.is_finite() || playback_rate <= 0.0 {
+        if !semitones.is_finite() || !(-24.0..=24.0).contains(&semitones) {
+            return Err(DspStretchError::InvalidArgument);
+        }
+        let code = unsafe {
+            ffi::sonalloy_stretch_set_formant_semitones(
+                self.handle.as_ptr(),
+                semitones,
+                compensate_pitch,
+            )
+        };
+        result_from_code(code)
+    }
+
+    /// Set the formant analysis base frequency, or zero for automatic detection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the backend is not prepared, the value is invalid, or native
+    /// processing fails.
+    pub fn set_formant_base(&mut self, base_freq_hz: f32) -> Result<(), DspStretchError> {
+        if !self.prepared {
+            return Err(DspStretchError::NotPrepared);
+        }
+        if !base_freq_hz.is_finite() || base_freq_hz < 0.0 {
+            return Err(DspStretchError::InvalidArgument);
+        }
+        let code =
+            unsafe { ffi::sonalloy_stretch_set_formant_base(self.handle.as_ptr(), base_freq_hz) };
+        result_from_code(code)
+    }
+
+    /// Return the input length required to align the next output with the source start.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the backend is not prepared, the playback rate is invalid, or the
+    /// native length is negative.
+    pub fn output_seek_length(&self, playback_rate: f32) -> Result<usize, DspStretchError> {
+        if !self.prepared {
+            return Err(DspStretchError::NotPrepared);
+        }
+        if !playback_rate.is_finite() || playback_rate <= 0.0 {
+            return Err(DspStretchError::InvalidArgument);
+        }
+        latency_from_raw(unsafe {
+            ffi::sonalloy_stretch_output_seek_length(self.handle.as_ptr(), playback_rate)
+        })
+    }
+
+    /// Align the next processed output with the first frame of the supplied input.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the backend is not prepared, the input shape is invalid, a sample
+    /// is non-finite, or native processing fails.
+    pub fn output_seek(&mut self, input: &[&[f32]]) -> Result<(), DspStretchError> {
+        if !self.prepared {
+            return Err(DspStretchError::NotPrepared);
+        }
+        if input.len() != self.channels {
             return Err(DspStretchError::InvalidArgument);
         }
         let input_frames = input.first().map_or(0, |channel| channel.len());
@@ -179,11 +280,10 @@ impl DspStretch {
         let input_frames =
             u32::try_from(input_frames).map_err(|_| DspStretchError::InvalidArgument)?;
         let code = unsafe {
-            ffi::sonalloy_stretch_seek(
+            ffi::sonalloy_stretch_output_seek(
                 self.handle.as_ptr(),
                 input_pointers.as_ptr(),
                 input_frames,
-                playback_rate,
             )
         };
         result_from_code(code)
@@ -264,7 +364,11 @@ impl DspStretch {
     /// # Errors
     ///
     /// Returns an error when the output shape exceeds prepared capacity or native flushing fails.
-    pub fn flush(&mut self, output: &mut [&mut [f32]]) -> Result<(), DspStretchError> {
+    pub fn flush(
+        &mut self,
+        output: &mut [&mut [f32]],
+        playback_rate: f32,
+    ) -> Result<(), DspStretchError> {
         if !self.prepared {
             clear_output(output);
             return Err(DspStretchError::NotPrepared);
@@ -276,6 +380,8 @@ impl DspStretch {
         let output_frames = output.first().map_or(0, |channel| channel.len());
         if output.iter().any(|channel| channel.len() != output_frames)
             || output_frames > self.max_output_frames
+            || !playback_rate.is_finite()
+            || playback_rate < 0.0
         {
             clear_output(output);
             return Err(DspStretchError::InvalidArgument);
@@ -293,6 +399,7 @@ impl DspStretch {
                 self.handle.as_ptr(),
                 output_pointers.as_mut_ptr(),
                 output_frames,
+                playback_rate,
             )
         };
         let result = result_from_code(code);
@@ -367,7 +474,7 @@ pub fn backend_version() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{DspStretch, DspStretchError};
+    use super::{DspStretch, DspStretchError, StretchPreset};
     use crate::ffi;
 
     #[cfg(sonalloy_test_hooks)]
@@ -375,35 +482,44 @@ mod tests {
         fn sonalloy_dsp_test_arm_stretch_process_exception(handle: *mut ffi::DspStretch);
     }
 
-    #[test]
-    fn stretch_reports_latency_after_preparation() {
+    fn prepared(preset: StretchPreset) -> DspStretch {
         let mut stretch = DspStretch::new().expect("stretch allocation");
-        assert_eq!(stretch.reset(), Err(DspStretchError::NotPrepared));
         stretch
-            .prepare(2, 48_000.0, 512, 257)
+            .prepare(2, 48_000.0, preset, 8_192, 8_192)
             .expect("stretch preparation");
-        assert!(stretch.input_latency().expect("input latency") > 0);
-        assert!(stretch.output_latency().expect("output latency") > 0);
-        assert!(stretch.interval_samples().expect("interval") > 0);
+        stretch
     }
 
     #[test]
-    fn seek_and_flush_complete_a_prepared_lifecycle() {
-        let mut stretch = DspStretch::new().expect("stretch allocation");
-        stretch
-            .prepare(2, 48_000.0, 8_192, 8_192)
-            .expect("stretch preparation");
-        let input_latency = stretch.input_latency().expect("input latency");
-        let output_latency = stretch.output_latency().expect("output latency");
-        let mut seek_left = vec![0.0; input_latency];
-        let mut seek_right = vec![0.0; input_latency];
+    fn stretch_reports_latency_for_every_preset() {
+        for preset in [
+            StretchPreset::Default,
+            StretchPreset::Percussive,
+            StretchPreset::Pad,
+        ] {
+            let stretch = prepared(preset);
+            assert!(stretch.input_latency().expect("input latency") > 0);
+            assert!(stretch.output_latency().expect("output latency") > 0);
+            assert!(stretch.interval_samples().expect("interval") > 0);
+        }
+        let pad = prepared(StretchPreset::Pad);
+        let percussive = prepared(StretchPreset::Percussive);
+        assert!(pad.interval_samples().unwrap() > percussive.interval_samples().unwrap());
+    }
+
+    #[test]
+    fn output_seek_and_flush_complete_a_prepared_lifecycle() {
+        let mut stretch = prepared(StretchPreset::Default);
+        let seek_length = stretch.output_seek_length(1.0).expect("seek length");
+        let mut seek_left = vec![0.0; seek_length];
+        let mut seek_right = vec![0.0; seek_length];
         seek_left[0] = 1.0;
         seek_right[0] = -1.0;
         let input: [&[f32]; 2] = [&seek_left, &seek_right];
-        stretch.seek(&input, 1.0).expect("stretch seek");
+        stretch.output_seek(&input).expect("stretch output seek");
         stretch
-            .set_pitch_semitones(0.0)
-            .expect("pitch configuration");
+            .set_transpose_factor(1.0, 0.0)
+            .expect("transpose configuration");
 
         let empty_left: [f32; 0] = [];
         let empty_right: [f32; 0] = [];
@@ -416,10 +532,13 @@ mod tests {
             .expect("stretch process after seek");
         assert!(process_left.iter().all(|sample| sample.is_finite()));
 
+        let output_latency = stretch.output_latency().expect("output latency");
         let mut flush_left = vec![0.0; output_latency];
         let mut flush_right = vec![0.0; output_latency];
         let mut flush_output: [&mut [f32]; 2] = [&mut flush_left, &mut flush_right];
-        stretch.flush(&mut flush_output).expect("stretch flush");
+        stretch
+            .flush(&mut flush_output, 1.0)
+            .expect("stretch flush");
         assert!(flush_left.iter().all(|sample| sample.is_finite()));
         assert!(flush_right.iter().all(|sample| sample.is_finite()));
     }
@@ -429,32 +548,29 @@ mod tests {
         let mut stretch = DspStretch::new().expect("stretch allocation");
 
         assert_eq!(
-            stretch.prepare(3, 48_000.0, 512, 257),
+            stretch.prepare(3, 48_000.0, StretchPreset::Default, 512, 257),
             Err(DspStretchError::InvalidArgument)
         );
         assert_eq!(
-            stretch.prepare(2, 0.0, 512, 257),
+            stretch.prepare(2, 0.0, StretchPreset::Default, 512, 257),
             Err(DspStretchError::InvalidArgument)
         );
         assert_eq!(
-            stretch.prepare(2, 48_000.0, 0, 257),
+            stretch.prepare(2, 48_000.0, StretchPreset::Default, 0, 257),
             Err(DspStretchError::InvalidArgument)
         );
     }
 
     #[test]
     fn failed_preparation_invalidates_the_previous_lifecycle_state() {
-        let mut stretch = DspStretch::new().expect("stretch allocation");
-        stretch
-            .prepare(2, 48_000.0, 512, 257)
-            .expect("stretch preparation");
+        let mut stretch = prepared(StretchPreset::Default);
         assert_eq!(
-            stretch.prepare(3, 48_000.0, 512, 257),
+            stretch.prepare(3, 48_000.0, StretchPreset::Default, 512, 257),
             Err(DspStretchError::InvalidArgument)
         );
         assert_eq!(stretch.reset(), Err(DspStretchError::NotPrepared));
         assert_eq!(
-            stretch.set_pitch_semitones(0.0),
+            stretch.set_transpose_factor(1.0, 0.0),
             Err(DspStretchError::NotPrepared)
         );
         assert_eq!(stretch.input_latency(), Err(DspStretchError::NotPrepared));
@@ -462,17 +578,44 @@ mod tests {
     }
 
     #[test]
+    fn invalid_parameter_values_are_rejected() {
+        let mut stretch = prepared(StretchPreset::Default);
+        assert_eq!(
+            stretch.set_transpose_factor(0.0, 0.0),
+            Err(DspStretchError::InvalidArgument)
+        );
+        assert_eq!(
+            stretch.set_formant_semitones(30.0, false),
+            Err(DspStretchError::InvalidArgument)
+        );
+        assert_eq!(
+            stretch.set_formant_base(-1.0),
+            Err(DspStretchError::InvalidArgument)
+        );
+        assert_eq!(
+            stretch.output_seek_length(0.0),
+            Err(DspStretchError::InvalidArgument)
+        );
+    }
+
+    #[test]
     fn conversion_failure_invalidates_the_previous_preparation() {
         let mut stretch = DspStretch::new().expect("stretch allocation");
         stretch
-            .prepare(2, 48_000.0, 512, 257)
+            .prepare(2, 48_000.0, StretchPreset::Default, 512, 257)
             .expect("stretch preparation");
 
         let too_many_channels = usize::try_from(i32::MAX)
             .expect("i32 fits in usize")
             .saturating_add(1);
         assert_eq!(
-            stretch.prepare(too_many_channels, 48_000.0, 512, 257),
+            stretch.prepare(
+                too_many_channels,
+                48_000.0,
+                StretchPreset::Default,
+                512,
+                257
+            ),
             Err(DspStretchError::InvalidArgument)
         );
         assert_eq!(stretch.reset(), Err(DspStretchError::NotPrepared));
@@ -482,7 +625,7 @@ mod tests {
     fn mono_process_preserves_finite_output() {
         let mut stretch = DspStretch::new().expect("stretch allocation");
         stretch
-            .prepare(1, 48_000.0, 512, 257)
+            .prepare(1, 48_000.0, StretchPreset::Percussive, 512, 257)
             .expect("stretch preparation");
         let input = [0.25_f32; 128];
         let input: [&[f32]; 1] = [&input];
@@ -497,13 +640,16 @@ mod tests {
 
     #[test]
     fn stereo_process_preserves_finite_planar_output() {
-        let mut stretch = DspStretch::new().expect("stretch allocation");
+        let mut stretch = prepared(StretchPreset::Pad);
         stretch
-            .prepare(2, 48_000.0, 512, 257)
-            .expect("stretch preparation");
+            .set_transpose_factor(2.0, 4_000.0)
+            .expect("transpose configuration");
         stretch
-            .set_pitch_semitones(12.0)
-            .expect("pitch configuration");
+            .set_formant_semitones(-3.0, true)
+            .expect("formant configuration");
+        stretch
+            .set_formant_base(220.0)
+            .expect("formant base configuration");
         let input_left = vec![0.25_f32; 128];
         let input_right = vec![-0.25_f32; 128];
         let input: [&[f32]; 2] = [&input_left, &input_right];
@@ -519,10 +665,7 @@ mod tests {
 
     #[test]
     fn zero_input_frames_produce_a_finite_output() {
-        let mut stretch = DspStretch::new().expect("stretch allocation");
-        stretch
-            .prepare(2, 48_000.0, 512, 257)
-            .expect("stretch preparation");
+        let mut stretch = prepared(StretchPreset::Default);
         let input_left: [f32; 0] = [];
         let input_right: [f32; 0] = [];
         let input: [&[f32]; 2] = [&input_left, &input_right];
@@ -539,10 +682,7 @@ mod tests {
 
     #[test]
     fn invalid_process_input_clears_output() {
-        let mut stretch = DspStretch::new().expect("stretch allocation");
-        stretch
-            .prepare(2, 48_000.0, 512, 257)
-            .expect("stretch preparation");
+        let mut stretch = prepared(StretchPreset::Default);
         let input = [[f32::NAN]; 2];
         let input: [&[f32]; 2] = [&input[0], &input[1]];
         let mut left = [1.0_f32; 4];
@@ -558,10 +698,7 @@ mod tests {
 
     #[test]
     fn mismatched_process_buffers_are_rejected_and_cleared() {
-        let mut stretch = DspStretch::new().expect("stretch allocation");
-        stretch
-            .prepare(2, 48_000.0, 512, 257)
-            .expect("stretch preparation");
+        let mut stretch = prepared(StretchPreset::Default);
         let input_left = [0.25_f32; 8];
         let input_right = [0.25_f32; 7];
         let input: [&[f32]; 2] = [&input_left, &input_right];
@@ -580,7 +717,7 @@ mod tests {
     #[test]
     fn native_null_handle_is_rejected() {
         let code =
-            unsafe { ffi::sonalloy_stretch_prepare(std::ptr::null_mut(), 2, 48_000.0, 8, 8) };
+            unsafe { ffi::sonalloy_stretch_prepare(std::ptr::null_mut(), 2, 48_000.0, 0, 8, 8) };
         assert_eq!(code, ffi::STRETCH_NULL_HANDLE);
         let code = unsafe { ffi::sonalloy_stretch_reset(std::ptr::null_mut()) };
         assert_eq!(code, ffi::STRETCH_NULL_HANDLE);
@@ -592,7 +729,7 @@ mod tests {
     fn native_exception_is_caught_and_output_is_cleared() {
         let mut stretch = DspStretch::new().expect("stretch allocation");
         stretch
-            .prepare(2, 48_000.0, 128, 64)
+            .prepare(2, 48_000.0, StretchPreset::Default, 128, 64)
             .expect("stretch preparation");
         unsafe { sonalloy_dsp_test_arm_stretch_process_exception(stretch.handle.as_ptr()) };
         let input_left = [0.25_f32; 32];

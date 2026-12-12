@@ -148,9 +148,9 @@ impl GeneratorRuntime {
             CompiledGenerator::Sample(compiled) => Ok(Self::Sample {
                 sample: SampleRuntime::prepared(compiled, spec)?,
             }),
-            CompiledGenerator::Granular(compiled) => {
-                Ok(Self::Granular(Box::new(GranularRuntime::new(compiled)?)))
-            }
+            CompiledGenerator::Granular(compiled) => Ok(Self::Granular(Box::new(
+                GranularRuntime::new(compiled, spec.sample_rate)?,
+            ))),
             CompiledGenerator::WaveSequence(compiled) => {
                 Ok(Self::WaveSequence(WaveSequenceRuntime::new(compiled)?))
             }
@@ -170,6 +170,7 @@ impl GeneratorRuntime {
         &mut self,
         note_id: NoteId,
         layer_index: usize,
+        velocity: f32,
         sample_zone: Option<usize>,
         compiled: &CompiledGenerator,
     ) -> Result<(), ProcessError> {
@@ -180,10 +181,10 @@ impl GeneratorRuntime {
                 Ok(())
             }
             Self::PhysicalString(string) => {
-                string.start(note_id);
+                string.start(note_id, velocity);
                 Ok(())
             }
-            Self::Modal(modal) => modal.start(note_id),
+            Self::Modal(modal) => modal.start(note_id, velocity),
             Self::Additive(additive) => {
                 additive.start(note_id, layer_index);
                 Ok(())
@@ -244,8 +245,7 @@ impl GeneratorRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(crate) fn render(
         &mut self,
         frames: usize,
@@ -306,6 +306,8 @@ impl GeneratorRuntime {
                     sample_rate,
                     targets,
                     mono,
+                    left,
+                    right,
                 )?;
                 Ok(false)
             }
@@ -318,6 +320,8 @@ impl GeneratorRuntime {
                     sample_rate,
                     targets,
                     mono,
+                    left,
+                    right,
                 )?;
                 Ok(false)
             }
@@ -436,7 +440,7 @@ impl GeneratorRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::cast_precision_loss, clippy::too_many_arguments)]
     fn render_sample(
         sample: &mut SampleRuntime,
         frames: usize,
@@ -493,13 +497,12 @@ impl GeneratorRuntime {
                     .zip(&mut left[..frames])
                     .zip(&mut right[..frames])
                 {
-                    let (sample_left, sample_right) = sample.next_frame_with_ratio(start_ratio);
+                    let (sample_left, sample_right) = sample.next_frame_with_ratio(start_ratio)?;
                     *mono = f32::midpoint(sample_left, sample_right);
                     *left = sample_left;
                     *right = sample_right;
                 }
             } else {
-                #[allow(clippy::cast_precision_loss)]
                 let ratio_step = (end_ratio / start_ratio).powf(1.0 / frames as f64);
                 let mut ratio = start_ratio;
                 for ((mono, left), right) in mono[..frames]
@@ -507,7 +510,7 @@ impl GeneratorRuntime {
                     .zip(&mut left[..frames])
                     .zip(&mut right[..frames])
                 {
-                    let (sample_left, sample_right) = sample.next_frame_with_ratio(ratio);
+                    let (sample_left, sample_right) = sample.next_frame_with_ratio(ratio)?;
                     *mono = f32::midpoint(sample_left, sample_right);
                     *left = sample_left;
                     *right = sample_right;

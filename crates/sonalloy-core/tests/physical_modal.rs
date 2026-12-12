@@ -55,6 +55,9 @@ fn physical_modal_definition() -> InstrumentDefinition {
             decay_seconds: 1.5,
             brightness: 0.6,
             stiffness: 0.35,
+            pick_position: 0.2,
+            coupling: 0.25,
+            body_resonance: 0.0,
         });
     let mut modal = definition.layers[0].clone();
     "modal".clone_into(&mut modal.id);
@@ -64,6 +67,8 @@ fn physical_modal_definition() -> InstrumentDefinition {
         structure: 0.5,
         brightness: 0.65,
         decay: 0.7,
+        position: 0.15,
+        stereo_width: 0.6,
     });
     definition.layers.push(modal);
     definition
@@ -143,6 +148,11 @@ fn process_runtime(
         })
         .expect("runtime process succeeds");
     [left, right]
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn rms_of(samples: &[f32]) -> f32 {
+    (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt()
 }
 
 fn max_abs_and_rms_difference(left: &[f32], right: &[f32]) -> (f32, f32) {
@@ -239,7 +249,9 @@ fn modal_mode_count_changes_resonance_density() {
         max_abs_and_rms_difference(&twelve_modes.channels[0], &twenty_four_modes.channels[0]);
     assert!(
         max_abs > 1.0e-3 && rms > 1.0e-4,
-        "mode count difference is too small: max {max_abs}, rms {rms}"
+        "mode count difference is too small: max {max_abs}, rms {rms} rms12 {} rms24 {}",
+        rms_of(&twelve_modes.channels[0]),
+        rms_of(&twenty_four_modes.channels[0])
     );
 }
 
@@ -966,6 +978,8 @@ fn note_off_trigger_starts_a_modal_exciter() {
         structure: 0.5,
         brightness: 0.65,
         decay: 0.7,
+        position: 0.15,
+        stereo_width: 0.6,
     });
     let instrument = compile(&definition, 48_000.0, 257);
     let audio = render_instrument(

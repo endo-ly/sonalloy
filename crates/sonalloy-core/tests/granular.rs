@@ -83,6 +83,7 @@ fn definition(asset_path: String) -> InstrumentDefinition {
         pitch: 0.0,
         randomness: 0.0,
         pan_spread: 1.0,
+        window: sonalloy_core::GranularWindow::Hann,
         seed: 8128,
     });
     definition.modulation = None;

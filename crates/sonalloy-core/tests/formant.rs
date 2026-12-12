@@ -64,6 +64,7 @@ fn formant_definition(profiles: Vec<FormantProfileDefinition>) -> InstrumentDefi
         formant_shift_cents: 0.0,
         throat: 0.5,
         spectral_tilt_db_per_octave: 0.0,
+        aspiration: 0.0,
         profiles,
     });
     definition
@@ -451,6 +452,33 @@ fn formant_validation_rejects_profile_band_and_parameter_contract_errors() {
 }
 
 #[test]
+fn formant_aspiration_adds_breath_noise_between_harmonics() {
+    let render_aspiration = |aspiration: f32| {
+        let mut definition = formant_definition(vec![profile("a", 800.0)]);
+        let GeneratorDefinition::Formant(formant) = &mut definition.layers[0].generator else {
+            panic!("fixture must use Formant");
+        };
+        formant.aspiration = aspiration;
+        let compiled = compile(&definition, 48_000.0, 257);
+        render(compiled, 48_000.0, 257, 16_384, &[note_on(1, 60)])
+    };
+    let dry = render_aspiration(0.0);
+    let breathy = render_aspiration(0.5);
+    let difference = breathy.channels[0]
+        .iter()
+        .zip(&dry.channels[0])
+        .map(|(breathy, dry)| breathy - dry)
+        .collect::<Vec<_>>();
+    let breath = &difference[4_096..12_288];
+    let center = frequency_energy(breath, 48_000.0, 2_200.0);
+    let low = frequency_energy(breath, 48_000.0, 500.0);
+    assert!(
+        center > low * 4.0,
+        "aspiration energy at 2.2 kHz {center}, at 500 Hz {low}"
+    );
+}
+
+#[test]
 fn formant_renders_harmonic_pitch_and_profile_morph() {
     let definition = formant_definition(vec![profile("a", 250.0), profile("i", 400.0)]);
     let compiled = compile(&definition, 48_000.0, 257);
@@ -522,11 +550,15 @@ fn formant_shift_throat_and_tilt_change_the_spectrum_without_changing_note_pitch
         ) > 0.001
     );
     let analysis = &shifted.channels[0][4_096..12_288];
-    let fundamental_energy = frequency_energy(analysis, 48_000.0, 261.625_58);
-    let second_harmonic_energy = frequency_energy(analysis, 48_000.0, 523.251_16);
+    let harmonic_energy: f32 = [1.0_f32, 2.0, 3.0, 4.0]
+        .into_iter()
+        .map(|harmonic| frequency_energy(analysis, 48_000.0, 261.625_58 * harmonic))
+        .sum();
+    let between_harmonics = frequency_energy(analysis, 48_000.0, 261.625_58 * 1.5);
+    let shifted_pitch = frequency_energy(analysis, 48_000.0, 261.625_58 * 1.03);
     assert!(
-        fundamental_energy > second_harmonic_energy * 10.0,
-        "shift must retain the fundamental frequency"
+        harmonic_energy > (between_harmonics + shifted_pitch) * 10.0,
+        "shift must retain the harmonic series of the played note"
     );
 
     let events = [

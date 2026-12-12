@@ -1847,8 +1847,10 @@ fn sample_pitch_tracking_note_off_and_zone_gain_follow_the_selected_zone() {
     let GeneratorDefinition::Sample(sample) = &mut fixed_stretched.layers[0].generator else {
         unreachable!();
     };
-    sample.zones[0].playback.time =
-        sonalloy_core::SampleTimeDefinition::FixedStretch { ratio: 1.0 };
+    sample.zones[0].playback.time = sonalloy_core::SampleTimeDefinition::FixedStretch {
+        ratio: 1.0,
+        stretch: sonalloy_core::SampleStretchOptions::default(),
+    };
     let stretched_root = render(&fixed_stretched, 60, None, 32_000);
     let stretched_octave = render(&fixed_stretched, 72, None, 32_000);
     assert!(

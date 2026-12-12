@@ -839,6 +839,12 @@ fn brown_noise_coefficient(sample_rate: f64) -> f32 {
     coefficient.clamp(0.0, 1.0)
 }
 
+#[allow(clippy::cast_possible_truncation)]
+fn brown_noise_gain(brown_coefficient: f32) -> f32 {
+    let coefficient = f64::from(brown_coefficient);
+    ((1.0 + coefficient) / (1.0 - coefficient)).sqrt() as f32
+}
+
 fn asset_diagnostic(error: &AssetError) -> (DiagnosticCode, &'static str) {
     match error {
         AssetError::NotFound(_) => (DiagnosticCode::AssetNotFound, "asset is unavailable"),

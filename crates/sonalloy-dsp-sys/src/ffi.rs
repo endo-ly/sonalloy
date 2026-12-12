@@ -133,16 +133,22 @@ unsafe extern "C" {
     pub(crate) fn sonalloy_dsp_modal_resonator_reset(handle: *mut DspModalResonator) -> c_int;
     pub(crate) fn sonalloy_dsp_modal_resonator_process_ramp(
         handle: *mut DspModalResonator,
-        start_frequency_hz: c_float,
-        end_frequency_hz: c_float,
-        start_structure: c_float,
-        end_structure: c_float,
-        start_brightness: c_float,
-        end_brightness: c_float,
-        start_decay: c_float,
-        end_decay: c_float,
-        buffer: *mut c_float,
+        input: *const c_float,
+        output_left: *mut c_float,
+        output_right: *mut c_float,
         frames: c_uint,
+        frequency_start: c_float,
+        frequency_end: c_float,
+        structure_start: c_float,
+        structure_end: c_float,
+        brightness_start: c_float,
+        brightness_end: c_float,
+        decay_start: c_float,
+        decay_end: c_float,
+        position_start: c_float,
+        position_end: c_float,
+        stereo_width_start: c_float,
+        stereo_width_end: c_float,
     ) -> c_int;
 
     pub(crate) fn sonalloy_stretch_backend_version() -> *const c_char;
@@ -152,17 +158,33 @@ unsafe extern "C" {
         handle: *mut DspStretch,
         channels: c_int,
         sample_rate: c_double,
+        preset: c_int,
         max_input_frames: c_uint,
         max_output_frames: c_uint,
     ) -> c_int;
     pub(crate) fn sonalloy_stretch_reset(handle: *mut DspStretch) -> c_int;
-    pub(crate) fn sonalloy_stretch_set_pitch(handle: *mut DspStretch, semitones: c_double)
-    -> c_int;
-    pub(crate) fn sonalloy_stretch_seek(
+    pub(crate) fn sonalloy_stretch_set_transpose_factor(
+        handle: *mut DspStretch,
+        multiplier: c_float,
+        tonality_limit_hz: c_float,
+    ) -> c_int;
+    pub(crate) fn sonalloy_stretch_set_formant_semitones(
+        handle: *mut DspStretch,
+        semitones: c_float,
+        compensate_pitch: bool,
+    ) -> c_int;
+    pub(crate) fn sonalloy_stretch_set_formant_base(
+        handle: *mut DspStretch,
+        base_freq_hz: c_float,
+    ) -> c_int;
+    pub(crate) fn sonalloy_stretch_output_seek_length(
+        handle: *const DspStretch,
+        playback_rate: c_float,
+    ) -> c_int;
+    pub(crate) fn sonalloy_stretch_output_seek(
         handle: *mut DspStretch,
         input_buffers: *const *const c_float,
         input_frames: c_uint,
-        playback_rate: c_double,
     ) -> c_int;
     pub(crate) fn sonalloy_stretch_process(
         handle: *mut DspStretch,
@@ -175,6 +197,7 @@ unsafe extern "C" {
         handle: *mut DspStretch,
         output_buffers: *mut *mut c_float,
         output_frames: c_uint,
+        playback_rate: c_float,
     ) -> c_int;
     pub(crate) fn sonalloy_stretch_input_latency(handle: *const DspStretch) -> c_int;
     pub(crate) fn sonalloy_stretch_output_latency(handle: *const DspStretch) -> c_int;

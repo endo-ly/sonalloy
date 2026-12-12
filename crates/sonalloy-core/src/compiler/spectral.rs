@@ -40,7 +40,9 @@ pub struct PreparedSpectralAsset {
     pub phases: Arc<[f32]>,
     /// Contiguous channel-major instantaneous-frequency storage.
     pub instantaneous_frequencies_hz: Arc<[f32]>,
-    /// Bytes occupied by the three spectral arrays.
+    /// Per-frame transient onset flag (1 = reset analysis phase, 0 = normal).
+    pub transient_flags: Arc<[u8]>,
+    /// Bytes occupied by the four spectral arrays.
     pub prepared_bytes: usize,
 }
 
@@ -71,6 +73,7 @@ impl PreparedSpectralAsset {
             && self.magnitudes.len() == cell_count
             && self.phases.len() == cell_count
             && self.instantaneous_frequencies_hz.len() == cell_count
+            && self.transient_flags.len() == self.spectral_frame_count
             && self.magnitudes.iter().all(|value| value.is_finite())
             && self.phases.iter().all(|value| value.is_finite())
             && self
@@ -215,6 +218,7 @@ pub(crate) fn prepare_spectral_asset(
     let prepared_bytes = cell_count
         .checked_mul(3)
         .and_then(|value| value.checked_mul(std::mem::size_of::<f32>()))
+        .and_then(|value| value.checked_add(cell_count / bin_count))
         .ok_or(SpectralPreparationError::ResourceLimit(usize::MAX))?;
     if prepared_bytes > MAX_PREPARED_SPECTRAL_BYTES_PER_ASSET {
         return Err(SpectralPreparationError::ResourceLimit(prepared_bytes));
@@ -264,6 +268,14 @@ pub(crate) fn prepare_spectral_asset(
             )?;
         }
     }
+    let transient_flags = detect_transients(
+        &magnitudes,
+        channels,
+        spectral_frame_count,
+        bin_count,
+        hop_size,
+        audio.sample_rate,
+    );
     let prepared = PreparedSpectralAsset {
         sample_rate: audio.sample_rate,
         channels,
@@ -277,6 +289,7 @@ pub(crate) fn prepare_spectral_asset(
         magnitudes: Arc::from(magnitudes.into_boxed_slice()),
         phases: Arc::from(phases.into_boxed_slice()),
         instantaneous_frequencies_hz: Arc::from(instantaneous_frequencies_hz.into_boxed_slice()),
+        transient_flags: Arc::from(transient_flags.into_boxed_slice()),
         prepared_bytes,
     };
     if prepared.check_layout() {
@@ -288,7 +301,11 @@ pub(crate) fn prepare_spectral_asset(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::too_many_arguments
+)]
 fn append_channel_spectrum(
     samples: &[f32],
     sample_rate: f64,
@@ -344,19 +361,13 @@ fn append_channel_spectrum(
         for (bin, value) in spectrum.iter().enumerate() {
             let magnitude = value.norm();
             let phase = value.im.atan2(value.re);
-            #[allow(clippy::cast_precision_loss)]
             let nominal_frequency = bin as f64 * sample_rate / fft_size as f64;
             let frequency = if frame == 0 {
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    nominal_frequency as f32
-                }
+                nominal_frequency as f32
             } else {
-                #[allow(clippy::cast_precision_loss)]
                 let expected_phase_advance = TAU * bin as f32 * hop_size as f32 / fft_size as f32;
                 let phase_delta = wrap_phase(phase - previous_phases[bin] - expected_phase_advance);
                 let true_phase_advance = expected_phase_advance + phase_delta;
-                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
                 {
                     (f64::from(true_phase_advance) * sample_rate
                         / (f64::from(TAU) * hop_size as f64)) as f32
@@ -376,6 +387,65 @@ fn append_channel_spectrum(
     Ok(())
 }
 
+/// Detect per-frame transient onsets from the channel-averaged spectral flux.
+#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn detect_transients(
+    magnitudes: &[f32],
+    channels: usize,
+    frame_count: usize,
+    bin_count: usize,
+    hop_size: usize,
+    sample_rate: f64,
+) -> Vec<u8> {
+    let mut flags = vec![0_u8; frame_count];
+    if frame_count == 0 || channels == 0 || bin_count < 2 {
+        return flags;
+    }
+    let mean_magnitude = |frame: usize, bin: usize| {
+        let mut sum = 0.0_f64;
+        for channel in 0..channels {
+            let index = (channel * frame_count + frame) * bin_count + bin;
+            sum += f64::from(magnitudes[index]);
+        }
+        let divisor = channels as f64;
+        sum / divisor
+    };
+    let mut flux = vec![0.0_f64; frame_count];
+    for (frame, value) in flux.iter_mut().enumerate().skip(1) {
+        let mut sum = 0.0_f64;
+        for bin in 1..bin_count {
+            let difference = mean_magnitude(frame, bin) - mean_magnitude(frame - 1, bin);
+            sum += difference.max(0.0);
+        }
+        *value = sum;
+    }
+    let maximum = flux.iter().copied().fold(0.0_f64, f64::max);
+    let floor = 0.02 * maximum + 1.0e-5;
+    let minimum_distance = ((0.030 * sample_rate / hop_size as f64).ceil() as usize).max(1);
+    flags[0] = 1;
+    let mut last_flag = 0_usize;
+    for frame in 1..frame_count {
+        let start = frame.saturating_sub(8);
+        let end = (frame + 8).min(frame_count - 1);
+        let window = &flux[start..=end];
+        if window.is_empty() {
+            continue;
+        }
+        let local_mean = window.iter().sum::<f64>() / window.len() as f64;
+        let local_maximum = flux[frame] >= flux[frame - 1]
+            && (frame + 1 >= frame_count || flux[frame] >= flux[frame + 1]);
+        if flux[frame] > 2.5 * local_mean + floor
+            && frame >= last_flag + minimum_distance
+            && local_maximum
+        {
+            flags[frame] = 1;
+            last_flag = frame;
+        }
+    }
+    flags
+}
+
 pub(crate) fn spectral_hop_size(fft_size: usize) -> Result<usize, SpectralPreparationError> {
     if !SPECTRAL_FFT_SIZES.contains(&fft_size) {
         return Err(SpectralPreparationError::InvalidFftSize(fft_size));
@@ -383,8 +453,8 @@ pub(crate) fn spectral_hop_size(fft_size: usize) -> Result<usize, SpectralPrepar
     Ok(fft_size / 4)
 }
 
+#[allow(clippy::cast_precision_loss)]
 pub(crate) fn build_analysis_window(fft_size: usize) -> Vec<f32> {
-    #[allow(clippy::cast_precision_loss)]
     (0..fft_size)
         .map(|index| 0.5 - 0.5 * (TAU * index as f32 / fft_size as f32).cos())
         .collect()
@@ -460,30 +530,29 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn instantaneous_frequency_tracks_a_non_bin_center_tone() {
         let sample_rate = 48_000.0;
         let fft_size = 2048;
         let hop_size = fft_size / 4;
         let samples = (0..(fft_size * 4))
             .map(|index| {
-                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
                 let time = index as f32 / sample_rate as f32;
                 (TAU * 440.0 * time).sin()
             })
             .collect::<Vec<_>>();
-        let audio = PreparedAudio {
+        let audio = PreparedAudio::new(
             sample_rate,
-            frames: samples.len(),
-            source_metadata: SampleMetadata {
+            SampleMetadata {
                 source_sample_rate: 48_000,
                 source_channels: 1,
                 bits_per_sample: Some(32),
                 source_frames: samples.len(),
             },
-            channels: PreparedAudioChannels::Mono {
+            PreparedAudioChannels::Mono {
                 samples: Arc::from(samples.into_boxed_slice()),
             },
-        };
+        );
         let prepared = prepare_spectral_asset(&audio, fft_size).expect("spectral preparation");
         let frame = prepared.spectral_frame_count / 2;
         let index = prepared.index(0, frame, 19).expect("bin index");
@@ -493,6 +562,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_precision_loss)]
     fn real_fft_roundtrip_preserves_an_impulse_index() {
         let fft_size = 1024;
         let impulse_index = 123;
@@ -513,7 +583,6 @@ mod tests {
             .process_with_scratch(&mut spectrum, &mut output, &mut inverse_scratch)
             .expect("inverse transform");
         for sample in &mut output {
-            #[allow(clippy::cast_precision_loss)]
             {
                 *sample /= fft_size as f32;
             }
