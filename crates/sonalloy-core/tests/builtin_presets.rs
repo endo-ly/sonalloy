@@ -146,12 +146,7 @@ fn every_builtin_preset_has_valid_library_metadata() {
             .voice_processors
             .iter()
             .chain(&definition.global_processors)
-            .chain(
-                definition
-                    .layers
-                    .iter()
-                    .flat_map(|layer| &layer.processors),
-            )
+            .chain(definition.layers.iter().flat_map(|layer| &layer.processors))
         {
             if let ProcessorDefinition::Limiter(limiter) = processor {
                 assert!(

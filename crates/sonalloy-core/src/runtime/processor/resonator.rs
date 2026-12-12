@@ -188,9 +188,8 @@ fn compensated_delay(
     damping_coefficient: f64,
 ) -> Result<f64, ProcessError> {
     let omega = std::f64::consts::TAU * frequency / sample_rate;
-    let phase_delay = (damping_coefficient * omega.sin())
-        .atan2(1.0 - damping_coefficient * omega.cos())
-        / omega;
+    let phase_delay =
+        (damping_coefficient * omega.sin()).atan2(1.0 - damping_coefficient * omega.cos()) / omega;
     let dc_delay = -channel.dc_blocker.phase_lead_rad(omega) / omega;
     let target = sample_rate / frequency - phase_delay - dc_delay;
     let mut delay = target;

@@ -1010,7 +1010,10 @@ impl VoiceRuntime {
             .any(|layer| layer.active || layer.armed || layer.delay.has_pending())
     }
 
-    pub(crate) fn carry_over_free_run_phases(&mut self, previous: &Self) -> Result<(), ProcessError> {
+    pub(crate) fn carry_over_free_run_phases(
+        &mut self,
+        previous: &Self,
+    ) -> Result<(), ProcessError> {
         for (layer, previous_layer) in self.layers.iter_mut().zip(&previous.layers) {
             layer
                 .generator

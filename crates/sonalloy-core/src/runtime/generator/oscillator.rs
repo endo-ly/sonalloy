@@ -324,10 +324,20 @@ impl OscillatorRuntime {
             )?;
             if matches!(self.nonlinear_scope, NonlinearScopeDefinition::PerVoice) {
                 if let Some(amount) = waveshape {
-                    apply_nonlinear_voice(&mut self.waveshaper, index, amount, &mut mono[..frames])?;
+                    apply_nonlinear_voice(
+                        &mut self.waveshaper,
+                        index,
+                        amount,
+                        &mut mono[..frames],
+                    )?;
                 }
                 if let Some(amount) = wavefold {
-                    apply_nonlinear_voice(&mut self.wavefolder, index, amount, &mut mono[..frames])?;
+                    apply_nonlinear_voice(
+                        &mut self.wavefolder,
+                        index,
+                        amount,
+                        &mut mono[..frames],
+                    )?;
                 }
             }
             mix_component(
@@ -592,7 +602,10 @@ impl OscillatorRuntime {
         }
     }
 
-    pub(super) fn carry_over_free_run_phases(&mut self, previous: &Self) -> Result<(), ProcessError> {
+    pub(super) fn carry_over_free_run_phases(
+        &mut self,
+        previous: &Self,
+    ) -> Result<(), ProcessError> {
         if self.phase_mode != PhaseMode::FreeRun {
             return Ok(());
         }
@@ -749,7 +762,11 @@ fn apply_nonlinear_voice<S: NonlinearStage>(
 }
 
 impl<S: NonlinearStage> NonlinearScopeRuntime<S> {
-    fn new(voices: usize, scope: NonlinearScopeDefinition, mut make_stage: impl FnMut() -> S) -> Self {
+    fn new(
+        voices: usize,
+        scope: NonlinearScopeDefinition,
+        mut make_stage: impl FnMut() -> S,
+    ) -> Self {
         match scope {
             NonlinearScopeDefinition::PostMix => Self::PostMix {
                 left: make_stage(),

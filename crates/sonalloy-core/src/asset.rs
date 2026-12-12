@@ -1409,7 +1409,13 @@ mod tests {
     }
 
     fn sine(frames: usize, frequency: f64, amplitude: f32, sample_rate: f64) -> Vec<f32> {
-        crate::runtime::processor::test_support::sine(frequency, frames, sample_rate, amplitude, 0.0)
+        crate::runtime::processor::test_support::sine(
+            frequency,
+            frames,
+            sample_rate,
+            amplitude,
+            0.0,
+        )
     }
 
     #[allow(clippy::cast_precision_loss)]
