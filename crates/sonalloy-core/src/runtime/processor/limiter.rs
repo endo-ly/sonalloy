@@ -98,12 +98,8 @@ impl LimiterRuntime {
             let smoothed_db = self.push_smoothed();
             let gain = db_to_linear(-smoothed_db);
             let (delayed_left, delayed_right) = self.delay.process(pre_left, pre_right);
-            let ceiling_linear = db_to_linear(ceiling);
-            left[index] = (delayed_left * gain).clamp(-ceiling_linear, ceiling_linear);
-            right[index] = (delayed_right * gain).clamp(-ceiling_linear, ceiling_linear);
-            if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(ProcessError::non_finite());
-            }
+            left[index] = ProcessError::finite(delayed_left * gain)?;
+            right[index] = ProcessError::finite(delayed_right * gain)?;
         }
         Ok(())
     }
