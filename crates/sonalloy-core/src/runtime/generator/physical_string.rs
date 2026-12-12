@@ -5,7 +5,7 @@ use crate::parameter::generator::{
 };
 use crate::process::{NoteId, ProcessError, ProcessSpec};
 
-use super::super::dsp::{DcBlocker, SvfCoefficients, SvfFilter, SvfMode};
+use super::super::dsp::{DcBlocker, SvfCoefficients, SvfFilter, SvfMode, db_to_linear};
 use super::super::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader, thiran1_phase_delay,
 };
@@ -466,7 +466,7 @@ fn evaluate_coefficients(
         return Err(invalid_state());
     }
 
-    let loop_gain = 10.0_f32.powf(-3.0 / (frequency * decay_seconds));
+    let loop_gain = db_to_linear(-60.0 / (frequency * decay_seconds));
     let cos_omega = cos as f32;
     let lowpass_magnitude = (1.0 - lowpass_coefficient)
         / (1.0 - 2.0 * lowpass_coefficient * cos_omega + lowpass_coefficient * lowpass_coefficient)

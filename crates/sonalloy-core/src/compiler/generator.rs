@@ -18,7 +18,7 @@ use crate::asset::{
     AssetError, PreparedAsset, PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps,
     measure_audio_region, resolved_asset_path,
 };
-use crate::runtime::dsp::db_to_linear;
+use crate::runtime::dsp::{db_to_linear, level_to_db};
 
 use crate::definition::{
     AdditiveDefinition, AdsrCurve, AssetReference, FormantDefinition, GeneratorDefinition,
@@ -2313,7 +2313,8 @@ fn normalization_gain_db(
 ) -> Option<f32> {
     let measured = measure_audio_region(source, playback.start_frame, playback.end_frame, measure)?;
     #[allow(clippy::cast_possible_truncation)]
-    let measured_db = (20.0 * measured.log10()) as f32;
+    #[allow(clippy::cast_possible_truncation)]
+    let measured_db = level_to_db(measured as f32);
     let gain_db = target_db - measured_db;
     let linear = db_to_linear(gain_db);
     (gain_db.is_finite() && linear.is_finite() && linear > 0.0).then_some(gain_db)

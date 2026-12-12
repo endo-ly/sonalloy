@@ -10,6 +10,7 @@ use crate::parameter::generator::{
 };
 use crate::process::{NoteId, ProcessError, ProcessSpec};
 
+use super::super::dsp::one_pole;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::{deterministic_phase, ensure_finite, invalid_state, validate_generator_span};
 
@@ -425,10 +426,13 @@ impl SpectralRuntime {
             let (left_magnitude, right_magnitude) = if initialize_blur || blur_seconds <= 0.0 {
                 (left_values.magnitude, right_values.magnitude)
             } else {
-                let smooth = |current: f32, target: f32| current + blur_alpha * (target - current);
                 (
-                    smooth(self.left_magnitudes[bin], left_values.magnitude),
-                    smooth(self.right_magnitudes[bin], right_values.magnitude),
+                    one_pole(self.left_magnitudes[bin], left_values.magnitude, blur_alpha),
+                    one_pole(
+                        self.right_magnitudes[bin],
+                        right_values.magnitude,
+                        blur_alpha,
+                    ),
                 )
             };
             self.left_magnitudes[bin] = left_magnitude;

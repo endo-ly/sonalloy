@@ -342,6 +342,7 @@ mod bandlimit_tests {
     use super::{
         AudioChannel, PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps, SampleMetadata,
     };
+    use crate::runtime::dsp::level_to_db;
 
     const FRAMES: usize = 48_000;
 
@@ -391,7 +392,8 @@ mod bandlimit_tests {
             .collect::<Vec<_>>();
         let signal = magnitude(&rendered, 8_000.0);
         let alias = magnitude(&rendered, 16_000.0);
-        let ratio_db = 20.0 * (alias / signal).log10();
+        #[allow(clippy::cast_possible_truncation)]
+        let ratio_db = level_to_db((alias / signal) as f32);
         assert!(signal > 0.0);
         assert!(ratio_db < -65.0, "alias ratio is {ratio_db} dB");
     }
@@ -1233,6 +1235,7 @@ mod tests {
     #[cfg(windows)]
     use super::{load_audio, resolve_path};
     use crate::definition::{AssetReference, MonoChannelMode, SampleNormalizationMeasure};
+    use crate::runtime::dsp::db_to_linear;
 
     fn write_pcm16_wav(path: &Path, channels: u16, sample_rate: u32, samples: &[i16]) {
         let payload_len = u32::try_from(samples.len() * 2).expect("test WAV fits RIFF");
@@ -1568,10 +1571,7 @@ mod tests {
         let mut half_silent = sine(48_000, 440.0, 0.5, 48_000.0);
         half_silent[24_000..].fill(0.0);
         let half_silent = mono_audio(48_000.0, half_silent);
-        let quiet = mono_audio(
-            48_000.0,
-            sine(48_000, 440.0, 10.0_f32.powf(-85.0 / 20.0), 48_000.0),
-        );
+        let quiet = mono_audio(48_000.0, sine(48_000, 440.0, db_to_linear(-85.0), 48_000.0));
 
         let spiked_rms =
             measure_audio_region(&spiked, 0, 48_000, SampleNormalizationMeasure::RmsActive)

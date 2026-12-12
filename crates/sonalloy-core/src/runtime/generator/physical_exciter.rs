@@ -1,7 +1,7 @@
 use crate::compiler::{CompiledPhysicalExciter, PHYSICAL_FREQUENCY_LIMIT_RATIO};
 use crate::process::{ProcessError, ProcessorFailureKind};
 
-use super::super::dsp::DcBlocker;
+use super::super::dsp::{DcBlocker, db_to_linear};
 use super::super::random::{bipolar_f32, splitmix64_finalizer};
 
 const STREAM_PHYSICAL_EXCITER: u64 = 0x7068_7973_6963_0001;
@@ -108,7 +108,9 @@ impl PhysicalExciterRuntime {
         let envelope_coefficient = if excitation_frames <= 1 {
             1.0
         } else {
-            10.0_f32.powf(-3.0 / excitation_frames as f32)
+            #[allow(clippy::cast_precision_loss)]
+            let duration_frames = excitation_frames as f32;
+            db_to_linear(-60.0 / duration_frames)
         };
         self.excitation_frames = excitation_frames;
         self.envelope_coefficient = envelope_coefficient;

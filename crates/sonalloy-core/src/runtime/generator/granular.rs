@@ -8,6 +8,7 @@ use crate::parameter::generator::{
 };
 use crate::process::ProcessError;
 
+use super::super::dsp::one_pole;
 use super::super::mix::{constant_power_pan, stereo_combined_pan};
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::super::random::{bipolar_f32, splitmix64_finalizer};
@@ -221,8 +222,11 @@ impl GranularRuntime {
             f64::from(density) * f64::from(grain_size_seconds) * self.window.power_constant();
         let target = (1.0 / expected_overlap.max(1.0).sqrt()) as f32;
         if self.normalization_initialized {
-            self.smoothed_normalization +=
-                self.normalization_alpha * (target - self.smoothed_normalization);
+            self.smoothed_normalization = one_pole(
+                self.smoothed_normalization,
+                target,
+                self.normalization_alpha,
+            );
         } else {
             self.smoothed_normalization = target;
             self.normalization_initialized = true;

@@ -79,7 +79,7 @@ C / C++ Application ────────→ Public C ABI ─→ Core
 | `spectral` | STFTによるSpectral Assetの準備 |
 | `wavetable` | Wavetable AssetのFrame分割、2048 Sample Zero-padding、1/2 Octave Band Table生成 |
 | `runtime` | Voice、Source、Route、ADSR、Layer、各Generator、Processor Chain |
-| `runtime/dsp` | 共通DSP基盤（ハーフバンドOversampler、ADAA、DC Blocker、Cytomic SVF、Smoothstep） |
+| `runtime/dsp` | 共通DSP基盤（ハーフバンドOversampler、ADAA、DC Blocker、Cytomic SVF、Smoothstep、One-pole、dB変換、RMS/Attack-Release） |
 | `runtime/external_audio` | 外部AudioのRead-only Block、入力遅延補償、Envelope Followerの状態 |
 | `render` | オフラインレンダリングループ、Event、Tempo Mapの供給 |
 | `diagnostics` | 表示に依存しないエラーコード、重要度、メッセージ |

@@ -1,10 +1,11 @@
-use crate::compiler::{CompiledFormant, CompiledFormantBand, CompiledFormantProfile, db_to_linear};
+use crate::compiler::{CompiledFormant, CompiledFormantBand, CompiledFormantProfile};
 use crate::definition::{MAX_PARTIALS, PhaseMode};
 use crate::parameter::generator::{
     FORMANT_ASPIRATION, FORMANT_SHIFT, FORMANT_SPECTRAL_TILT, FORMANT_THROAT,
     FORMANT_VOWEL_POSITION,
 };
 use crate::process::{NoteId, ProcessError, ProcessSpec};
+use crate::runtime::dsp::db_to_linear;
 use crate::runtime::formant::{geometric_lerp, profile_pair};
 
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
@@ -219,8 +220,8 @@ impl FormantRuntime {
                 return Err(ProcessError::InvalidFrequency);
             }
             let frequency_hz = frequency as f32;
-            let gain = cascade_envelope(&bands, frequency_hz)
-                * 10.0_f32.powf(spectral_tilt * ratio.log2() / 20.0);
+            let gain =
+                cascade_envelope(&bands, frequency_hz) * db_to_linear(spectral_tilt * ratio.log2());
             let gain = gain * alias_fade(frequency, sample_rate);
             if !gain.is_finite() {
                 return Err(super::non_finite());
@@ -272,6 +273,7 @@ fn schroeder_phases() -> [f32; MAX_PARTIALS] {
 mod tests {
     use super::{FORMANT_COUNT, cascade_envelope, geometric_lerp, profile_pair, schroeder_phases};
     use crate::compiler::{CompiledFormantBand, CompiledFormantProfile};
+    use crate::runtime::dsp::db_to_linear;
 
     #[test]
     fn profile_position_uses_adjacent_profiles_and_clamps_only_the_final_segment() {
@@ -308,7 +310,7 @@ mod tests {
     #[test]
     fn profile_interpolation_uses_log_frequency_and_linear_gain() {
         assert!((geometric_lerp(100.0, 400.0, 0.5) - 200.0).abs() < 1.0e-4);
-        assert!((10.0_f32.powf(-6.0 / 20.0)).is_finite());
+        assert!(db_to_linear(-6.0).is_finite());
     }
 
     #[test]

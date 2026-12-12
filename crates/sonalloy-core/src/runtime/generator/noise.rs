@@ -199,6 +199,7 @@ mod tests {
     use crate::compiler::CompiledNoise;
     use crate::definition::NoiseColor;
     use crate::parameter::ParameterHandle;
+    use crate::runtime::dsp::level_to_db;
     use crate::runtime::modulation::ValueSpan;
     use crate::runtime::processor::test_support::rms;
 
@@ -259,7 +260,7 @@ mod tests {
         }
         let window_rms = rms(&window);
         let steady_rms = rms(&steady[steady.len() / 2..]);
-        let deviation_db: f32 = 20.0 * (window_rms / steady_rms).log10();
+        let deviation_db = level_to_db(window_rms / steady_rms);
         assert!(
             deviation_db.abs() < 3.0,
             "warm start deviates {deviation_db} dB"
