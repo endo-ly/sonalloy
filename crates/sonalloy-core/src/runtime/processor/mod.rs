@@ -208,7 +208,7 @@ impl LayerProcessorChain {
                         value,
                         spec,
                         output_mode,
-                    )?)));
+                    ))));
                 }
                 CompiledProcessorKind::Eq(value) => {
                     #[allow(clippy::cast_possible_truncation)]
@@ -794,7 +794,7 @@ impl StereoProcessorChain {
                         value,
                         spec,
                         GeneratorOutputMode::Stereo,
-                    )?)));
+                    ))));
                 }
                 CompiledProcessorKind::Eq(value) => {
                     #[allow(clippy::cast_possible_truncation)]
@@ -1182,11 +1182,10 @@ mod tests {
                     },
                     ProcessSpec::new(48_000.0, 64, 0, 2).expect("valid process spec"),
                     GeneratorOutputMode::Mono,
-                )
-                .expect("drive prepares");
+                );
                 for buffer in [left, right] {
                     runtime
-                        .process_mono(span(0.0), span(1.0), buffer)
+                        .process_mono(span(1.0), span(0.0), buffer)
                         .expect("drive processes");
                 }
             }),
