@@ -398,6 +398,7 @@ impl LayerRuntime {
         self.generator.start(
             note.note_id,
             compiled.definition_index,
+            f32::from(note.velocity) / 127.0,
             sample_zone,
             &compiled.generator,
         )?;
@@ -471,6 +472,7 @@ impl LayerRuntime {
         self.generator.start(
             note.note_id,
             compiled.definition_index,
+            f32::from(note.velocity) / 127.0,
             sample_zone,
             &compiled.generator,
         )?;
@@ -1302,6 +1304,16 @@ impl VoiceRuntime {
                             value.parameters.stiffness,
                             shared,
                         )?,
+                        coupling: self.evaluate_target(
+                            compiled,
+                            value.parameters.coupling,
+                            shared,
+                        )?,
+                        body_resonance: self.evaluate_target(
+                            compiled,
+                            value.parameters.body_resonance,
+                            shared,
+                        )?,
                     }
                 }
                 CompiledGenerator::Modal(value) => LayerGeneratorTargetSpan::Modal {
@@ -1316,6 +1328,12 @@ impl VoiceRuntime {
                         shared,
                     )?,
                     decay: self.evaluate_target(compiled, value.parameters.decay, shared)?,
+                    position: self.evaluate_target(compiled, value.parameters.position, shared)?,
+                    stereo_width: self.evaluate_target(
+                        compiled,
+                        value.parameters.stereo_width,
+                        shared,
+                    )?,
                 },
                 CompiledGenerator::Additive(value) => LayerGeneratorTargetSpan::Additive {
                     morph: self.evaluate_target(compiled, value.parameters.morph, shared)?,
@@ -1552,6 +1570,7 @@ impl VoiceRuntime {
                 formant.parameters.spectral_tilt,
                 shared,
             )?,
+            aspiration: self.evaluate_target(compiled, formant.parameters.aspiration, shared)?,
         })
     }
 

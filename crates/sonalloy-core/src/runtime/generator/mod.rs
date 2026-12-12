@@ -148,9 +148,9 @@ impl GeneratorRuntime {
             CompiledGenerator::Sample(compiled) => Ok(Self::Sample {
                 sample: SampleRuntime::prepared(compiled, spec)?,
             }),
-            CompiledGenerator::Granular(compiled) => {
-                Ok(Self::Granular(Box::new(GranularRuntime::new(compiled)?)))
-            }
+            CompiledGenerator::Granular(compiled) => Ok(Self::Granular(Box::new(
+                GranularRuntime::new(compiled, spec.sample_rate)?,
+            ))),
             CompiledGenerator::WaveSequence(compiled) => {
                 Ok(Self::WaveSequence(WaveSequenceRuntime::new(compiled)?))
             }
@@ -170,6 +170,7 @@ impl GeneratorRuntime {
         &mut self,
         note_id: NoteId,
         layer_index: usize,
+        velocity: f32,
         sample_zone: Option<usize>,
         compiled: &CompiledGenerator,
     ) -> Result<(), ProcessError> {
@@ -180,10 +181,10 @@ impl GeneratorRuntime {
                 Ok(())
             }
             Self::PhysicalString(string) => {
-                string.start(note_id);
+                string.start(note_id, velocity);
                 Ok(())
             }
-            Self::Modal(modal) => modal.start(note_id),
+            Self::Modal(modal) => modal.start(note_id, velocity),
             Self::Additive(additive) => {
                 additive.start(note_id, layer_index);
                 Ok(())
@@ -306,6 +307,8 @@ impl GeneratorRuntime {
                     sample_rate,
                     targets,
                     mono,
+                    left,
+                    right,
                 )?;
                 Ok(false)
             }
@@ -318,6 +321,8 @@ impl GeneratorRuntime {
                     sample_rate,
                     targets,
                     mono,
+                    left,
+                    right,
                 )?;
                 Ok(false)
             }

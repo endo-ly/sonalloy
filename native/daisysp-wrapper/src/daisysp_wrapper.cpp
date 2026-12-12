@@ -1,7 +1,6 @@
 #include "sonalloy_dsp.h"
 
 #include "Synthesis/oscillator.h"
-#include "PhysicalModeling/resonator.h"
 
 #include <cmath>
 #include <cstdint>
@@ -38,10 +37,32 @@ struct sonalloy_dsp_variable_oscillator {
 #endif
 };
 
+constexpr int32_t kModalMaxModes = 24;
+constexpr uint32_t kModalControlFrames = 16;
+constexpr double kPi = 3.14159265358979323846;
+
+struct ModalSvfState {
+    double ic1eq = 0.0;
+    double ic2eq = 0.0;
+};
+
+struct ModalMode {
+    double frequency = 0.0;
+    double damping = 1.0;
+    double g = 0.0;
+    double a1 = 0.0;
+    double a2 = 0.0;
+    double a3 = 0.0;
+    double gain_left = 0.0;
+    double gain_right = 0.0;
+};
+
 struct sonalloy_dsp_modal_resonator {
-    daisysp::Resonator resonator;
-    float sample_rate = 0.0f;
+    double sample_rate = 0.0;
     int32_t mode_count = 0;
+    ModalSvfState states[kModalMaxModes][2];
+    ModalMode modes[kModalMaxModes];
+    uint32_t control_phase = 0;
     bool prepared = false;
 #ifdef SONALLOY_DSP_TEST_HOOKS
     bool throw_on_process = false;
@@ -73,9 +94,9 @@ bool valid_modal_mode_count(int32_t mode_count) {
            mode_count == 16 || mode_count == 20 || mode_count == 24;
 }
 
-bool valid_modal_frequency(float frequency_hz, float sample_rate) {
+bool valid_modal_frequency(float frequency_hz, double sample_rate) {
     return std::isfinite(frequency_hz) && frequency_hz > 0.0f &&
-           frequency_hz <= sample_rate * 0.45f;
+           static_cast<double>(frequency_hz) <= sample_rate * 0.45;
 }
 
 bool valid_modal_parameter(float value) {
@@ -97,6 +118,127 @@ bool valid_buffer_input(const float* buffer, uint32_t frames) {
         }
     }
     return true;
+}
+
+constexpr double kModalMinQ = 4.0;
+constexpr double kModalMaxQ = 2000.0;
+constexpr double kModalFrequencyCeiling = 0.45;
+constexpr double kModalPositionFloor = 0.08;
+
+double lerp(float start, float end, double progress) {
+    return static_cast<double>(start) +
+           (static_cast<double>(end) - static_cast<double>(start)) * progress;
+}
+
+void clear_modal_states(sonalloy_dsp_modal_resonator* handle) {
+    for (auto& modes : handle->states) {
+        for (auto& channel : modes) {
+            channel.ic1eq = 0.0;
+            channel.ic2eq = 0.0;
+        }
+    }
+    handle->control_phase = 0;
+}
+
+void clear_modal_outputs(float* output_left, float* output_right, uint32_t frames) {
+    if (output_left != nullptr) {
+        for (uint32_t index = 0; index < frames; ++index) {
+            output_left[index] = 0.0f;
+        }
+    }
+    if (output_right != nullptr) {
+        for (uint32_t index = 0; index < frames; ++index) {
+            output_right[index] = 0.0f;
+        }
+    }
+}
+
+double modal_position_weight(int32_t mode, double position) {
+    const double clamped = std::min(std::max(position, 0.01), 0.99);
+    const double weight = std::sin(kPi * static_cast<double>(mode + 1) * clamped);
+    return std::max(std::fabs(weight), kModalPositionFloor);
+}
+
+void build_modal_modes(
+    ModalMode* modes,
+    int32_t mode_count,
+    double sample_rate,
+    double frequency_hz,
+    double structure,
+    double brightness,
+    double decay,
+    double position,
+    double stereo_width
+) {
+    const double inharmonicity = 0.25 * structure * structure;
+    const double base_q = kModalMinQ + (1.0 - decay) * (kModalMaxQ - kModalMinQ);
+    const double brightness_q = 0.35 + 0.65 * brightness;
+    const double last_mode = mode_count > 1 ? static_cast<double>(mode_count - 1) : 1.0;
+    for (int32_t mode = 0; mode < mode_count; ++mode) {
+        const double order = static_cast<double>(mode) / last_mode;
+        const double ratio =
+            static_cast<double>(mode + 1) * std::sqrt(1.0 + inharmonicity * static_cast<double>(mode) * static_cast<double>(mode));
+        const double mode_frequency = frequency_hz * ratio;
+        const double q = std::min(std::max(base_q * std::pow(brightness_q, order), kModalMinQ), kModalMaxQ);
+        ModalMode& current = modes[mode];
+        current.frequency = mode_frequency;
+        current.damping = 1.0 / q;
+        current.g = std::tan(kPi * mode_frequency / sample_rate);
+        const double a1 = 1.0 / (1.0 + current.g * (current.g + current.damping));
+        current.a1 = a1;
+        current.a2 = current.g * a1;
+        current.a3 = current.g * current.a2;
+        const double spread = std::min(0.35 + 0.65 * order, 1.0);
+        const double pan = mode == 0
+            ? 0.0
+            : (mode % 2 == 1 ? -1.0 : 1.0) * stereo_width * spread;
+        const double angle = 0.25 * kPi * (pan + 1.0);
+        const double weight = modal_position_weight(mode, position);
+        // The unity-peak band-pass responds to a single-sample excitation with `k` gain,
+        // so normalize the mode impulse response back to unity amplitude.
+        const double impulse_gain = 1.0 / current.damping;
+        current.gain_left = impulse_gain * weight * std::cos(angle);
+        current.gain_right = impulse_gain * weight * std::sin(angle);
+    }
+}
+
+void render_modal_chunk(
+    sonalloy_dsp_modal_resonator* handle,
+    const float* input,
+    float* output_left,
+    float* output_right,
+    uint32_t input_offset,
+    uint32_t frames,
+    uint32_t output_offset
+) {
+    const ModalMode* modes = handle->modes;
+    const double normalization = 1.0 / std::sqrt(static_cast<double>(handle->mode_count));
+    const double ceiling = handle->sample_rate * kModalFrequencyCeiling;
+    for (uint32_t frame = 0; frame < frames; ++frame) {
+        const double sample = static_cast<double>(input[input_offset + frame]);
+        double left = 0.0;
+        double right = 0.0;
+        for (int32_t mode = 0; mode < handle->mode_count; ++mode) {
+            const ModalMode& current = modes[mode];
+            if (!(current.frequency > 0.0) || current.frequency > ceiling) {
+                continue;
+            }
+            double filtered[2];
+            for (int32_t channel = 0; channel < 2; ++channel) {
+                ModalSvfState& state = handle->states[mode][channel];
+                const double v3 = sample - state.ic2eq;
+                const double v1 = current.a1 * state.ic1eq + current.a2 * v3;
+                const double v2 = state.ic2eq + current.a2 * state.ic1eq + current.a3 * v3;
+                state.ic1eq = 2.0 * v1 - state.ic1eq;
+                state.ic2eq = 2.0 * v2 - state.ic2eq;
+                filtered[channel] = current.damping * v1;
+            }
+            left += filtered[0] * current.gain_left;
+            right += filtered[1] * current.gain_right;
+        }
+        output_left[output_offset + frame] = static_cast<float>(left * normalization);
+        output_right[output_offset + frame] = static_cast<float>(right * normalization);
+    }
 }
 
 }  // namespace
@@ -974,9 +1116,9 @@ extern "C" int32_t sonalloy_dsp_modal_resonator_prepare(
         return SONALLOY_DSP_INVALID_ARGUMENT;
     }
     try {
-        handle->sample_rate = static_cast<float>(sample_rate);
+        handle->sample_rate = sample_rate;
         handle->mode_count = mode_count;
-        handle->resonator.Init(0.015f, mode_count, handle->sample_rate);
+        clear_modal_states(handle);
         handle->prepared = true;
         return SONALLOY_DSP_OK;
     } catch (...) {
@@ -995,7 +1137,7 @@ extern "C" int32_t sonalloy_dsp_modal_resonator_reset(
         return SONALLOY_DSP_NOT_PREPARED;
     }
     try {
-        handle->resonator.Init(0.015f, handle->mode_count, handle->sample_rate);
+        clear_modal_states(handle);
         return SONALLOY_DSP_OK;
     } catch (...) {
         return SONALLOY_DSP_NATIVE_EXCEPTION;
@@ -1004,6 +1146,10 @@ extern "C" int32_t sonalloy_dsp_modal_resonator_reset(
 
 extern "C" int32_t sonalloy_dsp_modal_resonator_process_ramp(
     sonalloy_dsp_modal_resonator* handle,
+    const float* input,
+    float* output_left,
+    float* output_right,
+    uint32_t frames,
     float start_frequency_hz,
     float end_frequency_hz,
     float start_structure,
@@ -1012,17 +1158,20 @@ extern "C" int32_t sonalloy_dsp_modal_resonator_process_ramp(
     float end_brightness,
     float start_decay,
     float end_decay,
-    float* buffer,
-    uint32_t frames
+    float start_position,
+    float end_position,
+    float start_stereo_width,
+    float end_stereo_width
 ) {
     if (handle == nullptr) {
         return SONALLOY_DSP_NULL_HANDLE;
     }
-    if (frames > 0u && buffer == nullptr) {
+    if (frames > 0u &&
+        (input == nullptr || output_left == nullptr || output_right == nullptr)) {
         return SONALLOY_DSP_INVALID_ARGUMENT;
     }
     if (!handle->prepared) {
-        clear_variable_output(buffer, frames);
+        clear_modal_outputs(output_left, output_right, frames);
         return SONALLOY_DSP_NOT_PREPARED;
     }
     if (!valid_modal_frequency(start_frequency_hz, handle->sample_rate) ||
@@ -1033,8 +1182,12 @@ extern "C" int32_t sonalloy_dsp_modal_resonator_process_ramp(
         !valid_modal_parameter(end_brightness) ||
         !valid_modal_parameter(start_decay) ||
         !valid_modal_parameter(end_decay) ||
-        !valid_buffer_input(buffer, frames)) {
-        clear_variable_output(buffer, frames);
+        !valid_modal_parameter(start_position) ||
+        !valid_modal_parameter(end_position) ||
+        !valid_modal_parameter(start_stereo_width) ||
+        !valid_modal_parameter(end_stereo_width) ||
+        !valid_buffer_input(input, frames)) {
+        clear_modal_outputs(output_left, output_right, frames);
         return SONALLOY_DSP_INVALID_ARGUMENT;
     }
 
@@ -1045,31 +1198,53 @@ extern "C" int32_t sonalloy_dsp_modal_resonator_process_ramp(
             throw std::runtime_error("native modal process test exception");
         }
 #endif
+        if (frames == 0u) {
+            return SONALLOY_DSP_OK;
+        }
+        const auto update_modes = [&](uint32_t offset) {
+            const double linear_progress = static_cast<double>(offset) /
+                                           static_cast<double>(frames);
+            const double frequency_progress = frames > 1u
+                ? static_cast<double>(offset) / static_cast<double>(frames - 1u)
+                : 0.0;
+            const double frame_frequency = static_cast<double>(start_frequency_hz) *
+                std::pow(static_cast<double>(end_frequency_hz) /
+                             static_cast<double>(start_frequency_hz),
+                         frequency_progress);
+            build_modal_modes(
+                handle->modes,
+                handle->mode_count,
+                handle->sample_rate,
+                frame_frequency,
+                lerp(start_structure, end_structure, linear_progress),
+                lerp(start_brightness, end_brightness, linear_progress),
+                lerp(start_decay, end_decay, linear_progress),
+                lerp(start_position, end_position, linear_progress),
+                lerp(start_stereo_width, end_stereo_width, linear_progress));
+        };
+        if (handle->control_phase == 0) {
+            update_modes(0u);
+        }
+        uint32_t offset = 0;
+        while (offset < frames) {
+            if (offset > 0u && handle->control_phase == 0) {
+                update_modes(offset);
+            }
+            const uint32_t chunk = std::min(kModalControlFrames - handle->control_phase,
+                                            frames - offset);
+            render_modal_chunk(handle, input, output_left, output_right, offset, chunk, offset);
+            offset += chunk;
+            handle->control_phase = (handle->control_phase + chunk) % kModalControlFrames;
+        }
         for (uint32_t index = 0; index < frames; ++index) {
-            const float position = frames <= 1u
-                ? 0.0f
-                : static_cast<float>(index) / static_cast<float>(frames);
-            const float frequency_hz = start_frequency_hz +
-                (end_frequency_hz - start_frequency_hz) * position;
-            const float structure = start_structure +
-                (end_structure - start_structure) * position;
-            const float brightness = start_brightness +
-                (end_brightness - start_brightness) * position;
-            const float decay = start_decay +
-                (end_decay - start_decay) * position;
-            handle->resonator.SetFreq(frequency_hz);
-            handle->resonator.SetStructure(structure);
-            handle->resonator.SetBrightness(brightness);
-            handle->resonator.SetDamping(decay);
-            buffer[index] = handle->resonator.Process(buffer[index]);
-            if (!std::isfinite(buffer[index])) {
-                clear_variable_output(buffer, frames);
+            if (!std::isfinite(output_left[index]) || !std::isfinite(output_right[index])) {
+                clear_modal_outputs(output_left, output_right, frames);
                 return SONALLOY_DSP_NON_FINITE;
             }
         }
         return SONALLOY_DSP_OK;
     } catch (...) {
-        clear_variable_output(buffer, frames);
+        clear_modal_outputs(output_left, output_right, frames);
         return SONALLOY_DSP_NATIVE_EXCEPTION;
     }
 }

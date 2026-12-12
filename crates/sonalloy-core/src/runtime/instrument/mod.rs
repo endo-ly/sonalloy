@@ -1879,7 +1879,10 @@ pub(crate) mod tests {
                         },
                         direction: crate::definition::SamplePlaybackDirection::Forward,
                         r#loop: None,
-                        time: crate::definition::SampleTimeDefinition::FixedStretch { ratio: 1.0 },
+                        time: crate::definition::SampleTimeDefinition::FixedStretch {
+                            ratio: 1.0,
+                            stretch: crate::definition::SampleStretchOptions::default(),
+                        },
                     },
                 }],
             });
@@ -2318,6 +2321,7 @@ pub(crate) mod tests {
                 position: 0.0,
                 phase_mode: crate::definition::PhaseMode::Reset,
                 phase: 0.0,
+                frame_phase_mode: crate::definition::WavetableFramePhaseMode::Preserve,
                 unison: None,
             },
         );
@@ -2591,6 +2595,7 @@ pub(crate) mod tests {
                 formant_shift_cents: 0.0,
                 throat: 0.5,
                 spectral_tilt_db_per_octave: -6.0,
+                aspiration: 0.0,
                 profiles: vec![
                     crate::definition::FormantProfileDefinition {
                         id: "a".to_owned(),

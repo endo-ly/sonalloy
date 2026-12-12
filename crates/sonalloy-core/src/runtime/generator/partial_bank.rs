@@ -3,26 +3,29 @@ use std::sync::Arc;
 use crate::definition::MAX_PARTIALS;
 use crate::process::{ProcessError, ProcessorFailureKind};
 
+use super::{invalid_state, non_finite};
+
 const ALIAS_FADE_START_RATIO: f64 = 0.40;
 const ALIAS_FADE_END_RATIO: f64 = 0.45;
 
 pub(super) fn alias_fade(frequency: f64, sample_rate: f64) -> f32 {
     let normalized = frequency / sample_rate;
     if normalized <= ALIAS_FADE_START_RATIO {
-        1.0
-    } else if normalized >= ALIAS_FADE_END_RATIO {
-        0.0
-    } else {
-        #[allow(clippy::cast_possible_truncation)]
-        {
-            ((ALIAS_FADE_END_RATIO - normalized) / (ALIAS_FADE_END_RATIO - ALIAS_FADE_START_RATIO))
-                as f32
-        }
+        return 1.0;
+    }
+    if normalized >= ALIAS_FADE_END_RATIO {
+        return 0.0;
+    }
+    let transition =
+        (normalized - ALIAS_FADE_START_RATIO) / (ALIAS_FADE_END_RATIO - ALIAS_FADE_START_RATIO);
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        f64::midpoint(1.0, (std::f64::consts::PI * transition).cos()) as f32
     }
 }
 
 pub(super) struct PartialBankRuntime {
-    phases: [f32; MAX_PARTIALS],
+    phases: [f64; MAX_PARTIALS],
     initial_phases: [f32; MAX_PARTIALS],
     gains: [f32; MAX_PARTIALS],
     gain_steps: [f32; MAX_PARTIALS],
@@ -54,7 +57,7 @@ impl PartialBankRuntime {
             return Err(invalid_state());
         }
         Ok(Self {
-            phases: initial_phases,
+            phases: std::array::from_fn(|index| f64::from(initial_phases[index])),
             initial_phases,
             gains: [0.0; MAX_PARTIALS],
             gain_steps: [0.0; MAX_PARTIALS],
@@ -77,7 +80,9 @@ impl PartialBankRuntime {
     }
 
     pub(super) fn set_phases(&mut self, phases: &[f32; MAX_PARTIALS]) {
-        self.phases = *phases;
+        for (phase, value) in self.phases.iter_mut().zip(phases) {
+            *phase = f64::from(*value);
+        }
     }
 
     pub(super) fn reset(&mut self) {
@@ -134,8 +139,9 @@ impl PartialBankRuntime {
             if !envelope.is_finite() {
                 return Err(non_finite());
             }
-            let value =
-                lookup_sine(&self.sine_table, self.phases[index]) * self.gains[index] * envelope;
+            #[allow(clippy::cast_possible_truncation)]
+            let phase = self.phases[index] as f32;
+            let value = lookup_sine(&self.sine_table, phase) * self.gains[index] * envelope;
             if !value.is_finite() {
                 return Err(non_finite());
             }
@@ -148,11 +154,9 @@ impl PartialBankRuntime {
             if !increment.is_finite() {
                 return Err(ProcessError::InvalidFrequency);
             }
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                self.phases[index] =
-                    (f64::from(self.phases[index]) + increment).rem_euclid(1.0) as f32;
-            }
+            let mut phase = self.phases[index] + increment;
+            phase -= phase.floor();
+            self.phases[index] = phase;
         }
         if !output.is_finite() {
             return Err(non_finite());
@@ -169,7 +173,9 @@ impl PartialBankRuntime {
     }
 
     fn reset_phases(&mut self) {
-        self.phases = self.initial_phases;
+        for (phase, value) in self.phases.iter_mut().zip(&self.initial_phases) {
+            *phase = f64::from(*value);
+        }
     }
 
     fn reset_controls(&mut self) {
@@ -208,21 +214,9 @@ fn spectral_control_interval(sample_rate: f64) -> usize {
     frames.max(1)
 }
 
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
 fn invalid_input() -> ProcessError {
     ProcessError::ProcessorFailure {
         kind: ProcessorFailureKind::InvalidInput,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 
@@ -230,7 +224,7 @@ fn non_finite() -> ProcessError {
 mod tests {
     use std::sync::Arc;
 
-    use super::{PartialBankRuntime, lookup_sine, spectral_control_interval};
+    use super::{PartialBankRuntime, alias_fade, lookup_sine, spectral_control_interval};
     use crate::definition::MAX_PARTIALS;
 
     const TEST_SINE_TABLE_LENGTH: usize = 4096;
@@ -243,6 +237,30 @@ mod tests {
             table.push((std::f32::consts::TAU * phase).sin());
         }
         Arc::from(table.into_boxed_slice())
+    }
+
+    #[test]
+    fn alias_fade_is_c1_continuous_and_monotonic() {
+        let sample_rate = 48_000.0;
+        let mut previous = alias_fade(0.30 * sample_rate, sample_rate);
+        let mut previous_derivative = 0.0_f32;
+        for step in 1..=2_000 {
+            #[allow(clippy::cast_precision_loss)]
+            let frequency = (0.30 + 0.20 * f64::from(step) / 2_000.0) * sample_rate;
+            let value = alias_fade(frequency, sample_rate);
+            assert!(value <= previous + 1.0e-6);
+            #[allow(clippy::cast_possible_truncation)]
+            let rate = 0.20 * sample_rate as f32;
+            let derivative = (value - previous) * 2_000.0 / rate;
+            assert!(
+                (derivative - previous_derivative).abs() < 0.02,
+                "derivative jumps at step {step}"
+            );
+            previous = value;
+            previous_derivative = derivative;
+        }
+        assert_eq!(alias_fade(0.40 * sample_rate, sample_rate), 1.0);
+        assert_eq!(alias_fade(0.45 * sample_rate, sample_rate), 0.0);
     }
 
     #[test]
@@ -288,12 +306,12 @@ mod tests {
             .expect("initial sample is finite");
         let continued_phase = bank.phases[0];
         assert!(initial_sample.abs() > 0.9);
-        assert!(continued_phase > initial_phases[0]);
+        assert!(continued_phase > f64::from(initial_phases[0]));
 
         bank.start(false);
-        assert!((bank.phases[0] - continued_phase).abs() < f32::EPSILON);
+        assert!((bank.phases[0] - continued_phase).abs() < f64::EPSILON);
         bank.start(true);
-        assert!((bank.phases[0] - initial_phases[0]).abs() < f32::EPSILON);
+        assert!((bank.phases[0] - f64::from(initial_phases[0])).abs() < f64::EPSILON);
 
         gains[0] = 1.0;
         bank.update_targets(&gains, &ratios)

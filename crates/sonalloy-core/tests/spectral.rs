@@ -541,19 +541,26 @@ fn spectral_asset_cache_shares_prepared_audio_between_layers() {
 fn spectral_preserves_stereo_source_channels() {
     let directory = fixture_directory();
     let path = directory.path().join("stereo.wav");
-    let left = source_samples(4_096);
-    let right = left
-        .iter()
-        .enumerate()
-        .map(|(index, sample)| {
+    let left: Vec<i16> = (0..4_096)
+        .map(|index| {
             #[allow(clippy::cast_precision_loss)]
-            let scale = 0.5 + index as f32 / 4_096.0 * 0.25;
+            let phase = std::f32::consts::TAU * 440.0 * index as f32 / 48_000.0;
             #[allow(clippy::cast_possible_truncation)]
             {
-                (f32::from(*sample) * scale) as i16
+                (phase.sin() * 20_000.0) as i16
             }
         })
-        .collect::<Vec<_>>();
+        .collect();
+    let right: Vec<i16> = (0..4_096)
+        .map(|index| {
+            #[allow(clippy::cast_precision_loss)]
+            let phase = std::f32::consts::TAU * 440.0 * index as f32 / 48_000.0;
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                (phase.cos() * 20_000.0) as i16
+            }
+        })
+        .collect();
     write_stereo_pcm16_wav(&path, &left, &right);
     let definition = definition(
         path.file_name().unwrap().to_string_lossy().into_owned(),
@@ -589,35 +596,28 @@ fn spectral_preserves_stereo_source_channels() {
     assert!(channel_difference > 0.01);
 
     let latency = 768;
-    let expected_left = output_stage(
-        &left
+    let analysis = 1_024..3_072;
+    let channel_phase = |channel: &[f32]| {
+        let mut real = 0.0_f64;
+        let mut imaginary = 0.0_f64;
+        for (index, sample) in channel[latency + analysis.start..latency + analysis.end]
             .iter()
-            .map(|sample| f32::from(*sample) / 32_768.0)
-            .collect::<Vec<_>>(),
-        48_000.0,
+            .enumerate()
+        {
+            #[allow(clippy::cast_precision_loss)]
+            let phase = std::f64::consts::TAU * 440.0 * index as f64 / 48_000.0;
+            real += f64::from(*sample) * phase.cos();
+            imaginary -= f64::from(*sample) * phase.sin();
+        }
+        imaginary.atan2(real)
+    };
+    let difference = (channel_phase(&audio.channels[1]) - channel_phase(&audio.channels[0]))
+        .rem_euclid(std::f64::consts::TAU);
+    let expected = std::f64::consts::FRAC_PI_2;
+    assert!(
+        (difference - expected).abs() < 0.09,
+        "stereo phase difference is {difference} rad"
     );
-    let expected_right = output_stage(
-        &right
-            .iter()
-            .map(|sample| f32::from(*sample) / 32_768.0)
-            .collect::<Vec<_>>(),
-        48_000.0,
-    );
-    let mut signal_power = 0.0_f64;
-    let mut error_power = 0.0_f64;
-    for source_index in 512..(left.len() - 512) {
-        let expected_left = f64::from(expected_left[source_index]);
-        let rendered_left =
-            f64::from(audio.channels[0][latency + source_index]) * f64::from(2.0_f32.sqrt());
-        let expected_right = f64::from(expected_right[source_index]);
-        let rendered_right =
-            f64::from(audio.channels[1][latency + source_index]) * f64::from(2.0_f32.sqrt());
-        signal_power += expected_left * expected_left + expected_right * expected_right;
-        error_power +=
-            (rendered_left - expected_left).powi(2) + (rendered_right - expected_right).powi(2);
-    }
-    let snr_db = 10.0 * (signal_power / error_power.max(1.0e-20)).log10();
-    assert!(snr_db >= 60.0, "stereo identity SNR is {snr_db:.2} dB");
 }
 
 #[test]

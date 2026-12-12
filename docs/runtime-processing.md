@@ -306,29 +306,29 @@ Note番号とTuningから周波数を決め、基本波形（Sine / Saw / Square
 
 ### Noise
 
-White / Pink / Brownを決定的乱数で生成します。Stereo Correlationで左右の相関を制御し、常にStereo出力します。
+White / Pink / Brownを決定的乱数で生成します。Stereo Correlationで左右の相関を制御し、常にStereo出力します。Pinkは16 RowのVoss-McCartneyで生成し、発音開始時に各行を乱数で埋めて定常Spectrumへ即座に入ります。White・Pink・Brownの定常RMSは同じ値になるよう正規化します。
 
 ### Physical String
 
-Mono Generatorです。Note開始時にDelay Line、Loop Filter、Dispersion All-pass、ExciterをResetし、Layer Hash・Note ID・定義のSeedから決まるExciterを1回だけ発生させます。Sustain中に自動で再励振することはありません。
+Stereo Generatorです。Note開始時にDelay Line、Loop Filter、Dispersion All-pass、ExciterをResetし、Layer Hash・Note ID・定義のSeedから決まるExciterを1回だけ発生させます。Sustain中に自動で再励振することはありません。
 
 ```text
-Exciter + Feedback
-↓
-Fractional Delay → Loop Low-pass → Dispersion All-pass → Feedback Gain
-↓
-Mono Output（Delayed Signal + Direct Exciter）
+Exciter → Low-pass → DC Blocker → Pick Comb
+   ├── x0.85 → Waveguide A（水平偏波）
+   └── x0.52 → Waveguide B（鉛直偏波、+1.8 cent）
+                     ↓
+         Givens Coupling → Stereo Mix → 3-Band Body Resonator
 ```
 
-各SampleでNote FrequencyからFractional Delayの周期を求めます。`decay_seconds`は周波数ごとのFeedback GainへのT60変換、`brightness`はLoop Low-passの明るさ、`stiffness`は高次成分の遅れとして効きます。TuningとGenerator Targetは同じSpan位置式で補間するため、Block Sizeを変えても同じ時間軸をたどります。
+各導波管はThiran 1次All-passのFractional Delay、1次Low-pass、4段Dispersion All-pass、Loop内DC Blockerで構成します。Note Frequencyと`brightness`・`stiffness`から各Filterの基本波位相遅延を求め、Delay長を補正して±1 cent以内のPitchに保ちます。`decay_seconds`は周波数ごとのFeedback GainへのT60変換、`pick_position`はNote On時に確定するExciterのコムFilter、`coupling`は偏波間のGivens回転、`body_resonance`は110 Hz / 240 Hz / 480 Hzの固定Peak EQのDry/Wetです。TuningとGenerator Targetは同じSpan位置式で補間するため、Block Sizeを変えても同じ時間軸をたどります。
 
 Delay BufferとScratch BufferはPrepare時に確保し、Process中に拡張しません。Note OffではGeneratorを止めず、Layer ADSRのReleaseだけを後段で適用します。
 
 ### Modal
 
-Mono Generatorです。Note開始時に共通ExciterとNative ResonatorのStateをResetし、Exciterの出力をRender Spanにつき1回Native側へ渡します。Native側はSpanのStart / Endから各SampleのFrequency・Structure・Brightness・Decayを補間し、固定Mode数で共鳴を計算します。
+Stereo Generatorです。Note開始時に共通ExciterとNative SVF BankのStateをResetし、Exciterの出力をRender Spanにつき1回Native側へ渡します。Native側はSpanのStart / Endを16 frameの制御グリッドで補間し、グリッド間は係数を保持して、固定Mode数のStereo Cytomic SVF Band-pass Bankで共鳴を計算します。
 
-`structure`はMode間隔、`brightness`は高次Modeの残留、`decay`は共鳴のDampingを制御します。`mode_count`はCompile時に決まり、Render中に変わらず、Resetでは同じMode数・Sample Rateで初期化し直します。Native Errorや非有限出力時はBufferを無音化してErrorにします。
+`structure`は非調和Mode間隔、`brightness`は高次Modeの残留、`decay`は共鳴のDamping、`position`は打撃位置のMode重み、`stereo_width`は偶数次・奇数次ModeのL/R定位を制御します。`mode_count`はCompile時に決まり、Render中に変わらず、Resetでは同じMode数・Sample Rateで初期化し直します。Native Errorや非有限出力時はBufferを無音化してErrorにします。
 
 ### Additive
 
@@ -352,6 +352,9 @@ Mono Generatorです。Note開始時に共通ExciterとNative ResonatorのState�
 | Vowel Position | 隣接Profileを補間（周波数・帯域幅は幾何平均、GainはdB線形） |
 | Formant Shift | Bandの中心周波数と帯域幅だけを移動（基音Pitchは不変） |
 | Throat | 帯域幅を拡大・縮小 |
+| 包絡 | 5本のBandをカスケード2極共振器のAll-pole声道包絡として合成し、Band Gainを帯域重みとして適用 |
+| Aspiration | 2.2 kHz / Q 1.2のBand-pass Noiseを加算 |
+| 初期位相 | Schroeder位相で倍音のOnsetを分散 |
 | ADSR | Formant固有のものはなく、Layer ADSRをPartial合計の後に適用 |
 
 ### Wavetable
@@ -361,7 +364,10 @@ Compile時にWAVをFrame分割して帯域別Tableを作り、全Voiceで共有�
 | 項目 | 振る舞い |
 |---|---|
 | Voiceごとの状態 | Unison Component分の位相だけ |
-| Position | Frame間を補間し、周波数帯に応じたTableを選んで帯域境界でCrossfade |
+| Table | Frameを2048 Sample以上へZero-paddingし、1/2 Octave刻みのHarmonic Band TableをCompile時に生成 |
+| Position | Frame間を補間し、周波数帯に応じたTableを選ぶ |
+| Crossfade | 選択Bandの境界から1.5半音幅だけで隣接する安全BandとCrossfade |
+| 位相正規化 | `preserve` / `align_fundamental`（基本波をSineのZero-crossingへ）/ `minimum_phase`（実Cepstrum） |
 | Sample Rate | SourceのSample RateはPitchに使わない |
 | 無効化 | Asset準備に失敗したLayerは発音候補から除外 |
 
@@ -371,7 +377,8 @@ Compile時にSTFT解析でMagnitude・絶対位相・瞬時周波数を準備し
 
 | 項目 | 振る舞い |
 |---|---|
-| 再構成 | 位相を累積してFrameを再構成し、Position・Freeze・Pitch・Shiftを適用して逆FFT・窓・Overlap-addで出力 |
+| 再構成 | Mid振幅からPeakを検出し、Peak基準のIdentity Phase LockingでL/R位相を再構成する。Transient Frameは解析位相へReset |
+| 位相差 | Stereoは優勢Channelの位相へLockし、従属Channelは解析時の位相差を保持 |
 | Morph / Blur | A/B Morphと時間方向のBlur。Mono / Stereoを保持 |
 | Latency | `fft_size - hop_size`分を報告し、他Layerへ補償される |
 | 無効化 | A/B Channel不一致はCompile Error。Bの準備失敗はLayer無効化（Aだけへはフォールバックしない） |
@@ -395,21 +402,27 @@ Compile時にZoneごとのRegion・方向・Loop・Time Modeを確定し、同�
 | 項目 | 振る舞い |
 |---|---|
 | Zone選択 | NoteとVelocityで選び、同一条件のRound Robin GroupはDefinition順に交代 |
-| Cursor | 4点補間で進み、Region外を参照しない |
+| Cursor | Octave MipmapからPlayback Ratioに応じた帯域制限Levelを選び、4点補間で進む。Region外を参照しない |
 | Loop | Region内に置き、Crossfadeで境界を滑らかに |
 | Time Mode | `resample`（Pitchと連動）、`fixed_stretch` / `tempo_sync`（Pitchを保ってDurationだけ変える） |
+| Stretch Preset | `default` / `percussive` / `pad`ごとに解析窓長を固定し、Runtimeでは再Prepareしない |
+| Stretch 制御 | Formant Shift / Base、Tonality Limit、Output Seekによる先頭整列、Playback Rateを保ったFlush |
 | Latency | Time StretchのLatencyは他Layerへ補償。Reverseとは併用不可 |
 
 ### Granular
 
-64 Slot固定のGrain PoolをVoiceごとに持ち、Sampleと同じPrepared AudioからGrainを生成します。
+アクティブ64 Slotと予備8 SlotのGrain PoolをVoiceごとに持ち、Sampleと同じPrepared AudioからGrainを生成します。
 
 | 項目 | 振る舞い |
 |---|---|
-| Scheduler | 絶対Sampleタイムラインで動作し、Block Sizeに依存しない |
+| Scheduler | 絶対Sampleタイムラインで動作し、Spawn位置にSchedulerの端数を使う。Block Sizeに依存しない |
 | Parameter | Position・Grain Size・Density・Pitch・Randomness・Pan SpreadはGrain開始時に確定させ、発音中のGrainへは後から適用しない |
-| Window | Grainの出入りやDensity変更でも音量の段差が生じないよう、境界を連続的に正規化する |
+| Window | Hann / Tukey / Gaussian。Grainの境界で0になる |
+| 正規化 | DensityとGrain Sizeから期待Overlap Energyを求め、20 msの一次平滑でGainを更新する |
+| Pool枯渇 | 最古のGrainを4 msでFade-outし、予備Slotへ新規Grainを置く |
 | 乱数 | 定義のSeed・Layer・Note・Grain番号から決定的に算出し、Voice処理順に依存しない |
+| Position反射 | RandomnessによるずれはRegion端で鏡面反射する |
+| 帯域制限 | Playback Ratioに応じたOctave Mipmapを4点補間で読む |
 | Pan | Mono AssetはGrainごとに定電力PanでStereo配置 |
 | Note Off | Grainを破棄せずLayer ADSRのReleaseへ進む。Positionを固定すればFreeze、LFO等で動かせばScrubになる |
 
@@ -422,6 +435,9 @@ Compile時に各StepのAsset・Region・Duration・方向・Pitch・Gainを確�
 | Direction | Forward / Reverse / Ping Pong。Loop有効時だけ終端から先頭へ戻る |
 | Duration | Seconds（Sample Rate基準）またはBeats（Tempo基準）。再生はOne-shotとLoopを選べる |
 | Crossfade | 隣接Stepを定電力で混合 |
+| One-shot終端 | 3 msのCosine Fadeで終端Clickを防ぐ |
+| Loop境界 | 終端5 msでLoop先頭と等振幅Crossfadeする |
+| 帯域制限 | Playback Ratioに応じたOctave Mipmapを4点補間で読む |
 | 利用できないStep | 削除せず、Durationを保持した無音Stepとして進行（後続Stepの時間を変えない） |
 | 終了 | 最後のOne-shot Stepを終えてLoop無しならGeneratorを終了。Note Off後は通常のLayer Lifecycleに従う |
 

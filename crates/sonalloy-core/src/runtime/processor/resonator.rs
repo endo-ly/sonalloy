@@ -3,7 +3,7 @@ use crate::process::{ProcessError, ProcessorFailureKind};
 
 use super::super::dsp::DcBlocker;
 use super::super::fractional_delay::{
-    DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
+    DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader, thiran1_phase_delay,
 };
 use super::ValueSpan;
 
@@ -164,7 +164,7 @@ fn process_channel(
             f64::from(sample_rate),
             f64::from(frequency),
             f64::from(damping),
-        )
+        )?
         .clamp(1.0, f64::from(max_delay));
         #[allow(clippy::cast_possible_truncation)]
         let delayed = channel
@@ -193,25 +193,19 @@ fn compensated_delay(
     sample_rate: f64,
     frequency: f64,
     damping: f64,
-) -> f64 {
+) -> Result<f64, ProcessError> {
     let omega = std::f64::consts::TAU * frequency / sample_rate;
-    if omega <= 0.0 {
-        return 1.0;
-    }
     let coefficient = damping.clamp(0.0, 1.0) * 0.85;
     let phase_delay = (coefficient * omega.sin()).atan2(1.0 - coefficient * omega.cos()) / omega;
     let dc_delay = -channel.dc_blocker.phase_lead_rad(omega) / omega;
     let target = sample_rate / frequency - phase_delay - dc_delay;
-    #[allow(clippy::cast_possible_truncation)]
     let mut delay = target;
     for _ in 0..3 {
         #[allow(clippy::cast_possible_truncation)]
-        let Some(effective) = channel.reader.phase_delay(delay as f32, omega) else {
-            break;
-        };
+        let effective = thiran1_phase_delay(delay as f32, omega)?;
         delay += target - effective;
     }
-    delay
+    Ok(delay)
 }
 
 fn soft_limit(value: f32) -> f32 {

@@ -100,11 +100,13 @@ White / Pink / Brown Noiseを生成します。常にStereo出力します。
 | `seed` | 整数 | No | 決定的Noise StreamのSeed |
 | `stereo_correlation` | 0〜1 | Yes | 左右の相関。0で左右独立、1で左右同一 |
 
+PinkはVoss-McCartney、Brownは一次Low-passで生成し、White・Pink・Brownの定常RMSが同じになるよう正規化します。Pinkは発音直後から定常SpectrumになるようWarm Startします。
+
 Dynamic Parameter：`noise_correlation`
 
 ## Physical String
 
-Deterministic ExciterをFractional DelayのFeedback Loopへ入力し、弦や硬質な振動体の撥弦・金属的な振動を作ります。出力はMonoです。特定の楽器を再現するModelではなく、Layer Processorや他のGeneratorと組み合わせるための固定Topologyです。`decay_seconds`はLoopの高域Lossを含まないNominal T60、`brightness`はLoopの高域Loss、`stiffness`はDispersionを表します。
+Deterministic Exciterを2本のFractional Delay Feedback Loopへ入力し、弦や硬質な振動体の撥弦・金属的な振動を作ります。出力はStereoです。特定の楽器を再現するModelではなく、Layer Processorや他のGeneratorと組み合わせるための固定Topologyです。`decay_seconds`はLoopの高域Lossを含まないNominal T60、`brightness`はLoopの高域Loss、`stiffness`はDispersionを表します。
 
 ```json
 "generator": {
@@ -117,20 +119,27 @@ Deterministic ExciterをFractional DelayのFeedback Loopへ入力し、弦や硬
     },
     "decay_seconds": 2.4,
     "brightness": 0.68,
-    "stiffness": 0.18
+    "stiffness": 0.18,
+    "pick_position": 0.20,
+    "coupling": 0.25,
+    "body_resonance": 0.0
   }
 }
 ```
 
 | Field | Range | Dynamic | 意味 |
 |---|---|---|---|
-| `exciter.type` | `impulse` / `noise_burst` | No | Note On時の励振方式 |
-| `exciter.duration_seconds` | 0.0005〜0.100秒 | No | Noise Burstの励振長。最後は指数Envelopeで-60 dB相当まで下がる |
+| `exciter.type` | `impulse` / `noise_burst` / `hammer` | No | Note On時の励振方式 |
+| `exciter.duration_seconds` | `noise_burst`: 0.0005〜0.100秒 / `hammer`: 0.0005〜0.05秒 | No | 励振長。Noise Burstは指数Envelopeで-60 dB相当まで下がり、Hammerは非対称Raised-cosine Pulseになる |
 | `exciter.brightness` | 0〜1 | No | Exciter Low-passの明るさ。対数目盛で、0が最も暗く1で上限まで開く |
-| `exciter.seed` | 整数 | No | Note IDとLayer IDへ結び付いた決定的Noise Seed |
+| `exciter.seed` | 整数 | No | Noise BurstのNote IDとLayer IDへ結び付いた決定的Noise Seed |
+| `exciter.asymmetry` | 0.1〜0.9 | No | HammerのPeak到達比率。小さいほど立ち上がりが速い |
 | `decay_seconds` | 0.05〜20秒 | Yes | Feedback LoopのNominal T60。Loopの高域損失により高域の実測Decayは短くなる |
 | `brightness` | 0〜1 | Yes | Loop Low-passの明るさ。0は暗く、1は高域を残す |
-| `stiffness` | 0〜1 | Yes | First-order All-passによるDispersion。高いほど高次成分の遅れが増える |
+| `stiffness` | 0〜1 | Yes | 4段All-passによるDispersion。高いほど高次成分の遅れが増える |
+| `pick_position` | 0.05〜0.50 | No | 撥弦位置。Note On時にコムフィルタの遅延を決め、節に当たる倍音を弱める |
+| `coupling` | 0〜1 | Yes | 2偏波間の弱結合。0で独立、大きいほどL/Rの干渉と厚みが増える |
+| `body_resonance` | 0〜1 | Yes | 110 Hz / 240 Hz / 480 Hzの固定Body共鳴のDry/Wet |
 
 - ExciterとLoopのLow-pass Cutoffには、処理Sample Rateから決まる共通の上限があり、`brightness`はその上限までの対数位置として扱われます
 - Fundamentalは4 Hz以上、処理Sample Rateの0.45倍以下で、Layer Tuningを含めてこの範囲を外れる場合はRender Errorになります
@@ -139,11 +148,11 @@ Deterministic ExciterをFractional DelayのFeedback Loopへ入力し、弦や硬
 
 Note OffではGenerator固有のEnvelopeを追加せず、Layer ADSRのReleaseを適用します。
 
-Dynamic Parameter：`physical_string_decay_seconds`、`physical_string_brightness`、`physical_string_stiffness`。Modulation DepthのUnitは`decay_seconds`だけ`octaves`で、ほかは`normalized`です。Parameter ID例：`layer.string.generator.physical_string_decay_seconds`
+Dynamic Parameter：`physical_string_decay_seconds`、`physical_string_brightness`、`physical_string_stiffness`、`physical_string_coupling`、`physical_string_body_resonance`。Modulation DepthのUnitは`decay_seconds`だけ`octaves`で、ほかは`normalized`です。Parameter ID例：`layer.string.generator.physical_string_decay_seconds`
 
 ## Modal
 
-Deterministic Exciterを複数Modeの共鳴処理へ入力し、棒・板・ベル・金属・木質・ガラス的なBodyを作ります。出力はMonoです。
+Deterministic Exciterを複数Modeの共鳴処理へ入力し、棒・板・ベル・金属・木質・ガラス的なBodyを作ります。出力はStereoです。各ModeはCytomic SVFのBand-passで計算し、偶数次・奇数次Modeを左右へ振り分けます。
 
 ```json
 "generator": {
@@ -157,7 +166,9 @@ Deterministic Exciterを複数Modeの共鳴処理へ入力し、棒・板・ベ�
     "mode_count": 24,
     "structure": 0.72,
     "brightness": 0.76,
-    "decay": 0.66
+    "decay": 0.66,
+    "position": 0.15,
+    "stereo_width": 0.60
   }
 }
 ```
@@ -169,12 +180,14 @@ Deterministic Exciterを複数Modeの共鳴処理へ入力し、棒・板・ベ�
 | `structure` | 0〜1 | Yes | Mode間隔の硬さ。値の領域に応じて、高次Modeの間隔が圧縮・ほぼ整数比・引き伸ばしに変わる |
 | `brightness` | 0〜1 | Yes | 高次Modeの強さと高域Loss |
 | `decay` | 0〜1 | Yes | 共鳴のDecay。0が短く、1が長い。秒単位のT60ではない |
+| `position` | 0〜1 | Yes | 打撃位置。節に当たるModeが弱まる |
+| `stereo_width` | 0〜1 | Yes | ModeごとのL/R定位の広がり |
 
 - `structure`は単純な明るさではなくMode配置を変える値です。`decay`は共鳴の減衰量ですが、周波数・Structure・Brightnessと相互作用があるため、一定秒数のDecayとして解釈しません
 - Fundamentalの安全周波数範囲とNote Off時のLayer ADSRはPhysical Stringと同じです
 - 実在する楽器名をGeneratorのModel名のように扱わず、Layer・Processor・Modulationの組み合わせで目指す音色を作ります
 
-Dynamic Parameter：`modal_structure`、`modal_brightness`、`modal_decay`。`mode_count`とExciterのStatic FieldはParameter Catalogへ登録されません。Parameter ID例：`layer.body.generator.modal_structure`
+Dynamic Parameter：`modal_structure`、`modal_brightness`、`modal_decay`、`modal_position`、`modal_stereo_width`。`mode_count`とExciterのStatic FieldはParameter Catalogへ登録されません。Parameter ID例：`layer.body.generator.modal_structure`
 
 ## Additive
 
@@ -228,6 +241,7 @@ Dynamic Parameter：`additive_morph`、`additive_spectrum_tilt`、`additive_inha
     "formant_shift_cents": 0.0,
     "throat": 0.5,
     "spectral_tilt_db_per_octave": -6.0,
+    "aspiration": 0.0,
     "profiles": [
       { "id": "a", "formants": [
         { "frequency_hz": 800.0, "bandwidth_hz": 80.0, "gain_db": 0.0 },
@@ -248,6 +262,7 @@ Dynamic Parameter：`additive_morph`、`additive_spectrum_tilt`、`additive_inha
 | `formant_shift_cents` | 有限値（cents） | Yes | Bandの中心周波数と帯域幅を移動（基音Pitchは不変）。移動後の周波数・帯域幅が有限かつ正であること |
 | `throat` | 0〜1 | Yes | 帯域幅の拡大・縮小。`0.5`が等倍で、端に向かって約0.5倍〜2倍へ変わる |
 | `spectral_tilt_db_per_octave` | -24〜12 dB/octave | Yes | 高域Partialの減衰傾き |
+| `aspiration` | 0〜1 | Yes | 2.2 kHz付近のBand-pass Noiseを加える息成分の量 |
 | `profiles` | 1〜8個 | No | Definition順のProfile |
 | `profiles[].id` | 空でない一意な文字列 | No | Profile識別子 |
 | `profiles[].formants` | 5個固定 | No | 周波数昇順のBand |
@@ -256,9 +271,11 @@ Dynamic Parameter：`additive_morph`、`additive_spectrum_tilt`、`additive_inha
 | Band `gain_db` | -60〜12 dB | No | Bandの相対強度 |
 
 - 隣接Profileの補間は、周波数・帯域幅が幾何平均、GainがdB線形です
+- 5本のBandはカスケード2極共振器のAll-pole声道包絡として合成し、Band Gainは帯域別の重みとして作用します
+- 倍音の初期位相はSchroeder位相で分散し、`phase_mode: "reset"`時のPeakを抑えます
 - Formant固有ADSRはなく、Layer ADSRをPartial合計の後に適用します
 
-Dynamic Parameter：`formant_vowel_position`、`formant_shift`、`formant_throat`、`formant_spectral_tilt`
+Dynamic Parameter：`formant_vowel_position`、`formant_shift`、`formant_throat`、`formant_spectral_tilt`、`formant_aspiration`
 
 ## Wavetable
 
@@ -272,6 +289,7 @@ Dynamic Parameter：`formant_vowel_position`、`formant_shift`、`formant_throat
     "channel_mode": "mid",
     "position": 0.25,
     "phase_mode": "reset", "phase": 0.0,
+    "frame_phase_mode": "preserve",
     "unison": { "voices": 5, "detune_cents": 14.0, "detune_curve": "super_saw", "stereo_spread": 0.75, "phase_spread": 0.5 }
   }
 }
@@ -284,9 +302,12 @@ Dynamic Parameter：`formant_vowel_position`、`formant_shift`、`formant_throat
 | `channel_mode` | `mid` / `left` / `right` | No | Stereo WAVからMonoを取り出す方法。`mid`は`(L + R) / 2`で、`mid`の相関が-0.5未満なら`ASSET_PHASE_CANCELLATION` Warningを出す |
 | `position` | 0〜1 | Yes | 最初のFrameから最後のFrameへの位置 |
 | `phase_mode` / `phase` | — | No | Oscillatorと同じ |
+| `frame_phase_mode` | `preserve` / `align_fundamental` / `minimum_phase` | No | Compile時のFrame位相正規化。`align_fundamental`は基本波をSineのZero-crossingへ、`minimum_phase`は実Cepstrumで最小位相化する |
 | `unison` | — | 一部Yes | Oscillatorと同じ |
 
 - WAV全体のSample数は`frame_length`で割り切れ、Frame数が1〜256である必要があります
+- FrameはCompile時に2048 Sample以上へZero-paddingし、1/2 Octave刻みのHarmonic Band Tableを作ります
+- 再生時はBand境界の1.5半音幅だけで隣接BandとCrossfadeし、それ以外は安全な単一Bandを読みます
 - Unison 1はMono、2 Voice以上はStereoです
 
 Dynamic Parameter：`wavetable_position`、`unison_detune` / `unison_spread`（Unison指定時）
@@ -482,7 +503,26 @@ Dynamic Parameter：`layer.<layer_id>.generator.`に続く`operator.<1-4>.ratio`
 | `fixed_stretch` | `ratio`（0.5〜2.0）でDurationだけを変える | Pitch不変。Reverseとは併用不可 |
 | `tempo_sync` | `source_bpm`とProcess TempoからDuration比を決める | Pitch不変。Reverseとは併用不可 |
 
-`fixed_stretch`と`tempo_sync`のDuration比が0.5〜2.0の範囲外だとProcess Errorです。
+`fixed_stretch`と`tempo_sync`は`time.stretch`に共通のStretch Optionを持ちます。省略時は`default`で、Formant Shiftなし・Tonality Limitなしです。
+
+```json
+"time": {
+  "mode": "fixed_stretch",
+  "ratio": 1.0,
+  "stretch": { "preset": "pad", "formant_semitones": -2.0, "formant_compensate_pitch": true }
+}
+```
+
+| Field | Range | 意味 |
+|---|---|---|
+| `stretch.preset` | `default` / `percussive` / `pad` | Stretchの解析窓。`percussive`は短い窓、`pad`は長い窓 |
+| `stretch.formant_semitones` | -24〜24 | FormantだけをShiftする量 |
+| `stretch.formant_compensate_pitch` | Boolean | Pitch ShiftにFormantを追従させる |
+| `stretch.formant_base_hz` | 0（自動）または20〜4000 | Formant解析の基準周波数 |
+| `stretch.tonality_limit_hz` | 0（無効）または200〜20000 | Tonal成分として扱う上限周波数 |
+
+- Stretch再生はSource先頭へ出力を整列し、終端は再生速度を保ったままFlushします
+- `fixed_stretch`と`tempo_sync`のDuration比が0.5〜2.0の範囲外だとProcess Errorです。
 
 Note Offで発音するSample Layerを作る場合は、Layerの`trigger.event`を`note_off`にします。
 
@@ -502,6 +542,7 @@ Sampleと同じAssetをGrainへ分解して再構成します。Mono Assetでも
     "pitch": 0.0,
     "randomness": 0.35,
     "pan_spread": 0.75,
+    "window": "hann",
     "seed": 8128
   }
 }
@@ -518,9 +559,10 @@ Sampleと同じAssetをGrainへ分解して再構成します。Mono Assetでも
 | `pitch` | 有限値（cents） | Yes | Note PitchとLayer Tuningへ加算。有限で正のPitch比率が必要 |
 | `randomness` | 0〜1 | Yes | Positionの分散幅 |
 | `pan_spread` | 0〜1 | Yes | GrainごとのStereo配置幅 |
+| `window` | `hann` / `tukey` / `gaussian` | No | Grain振幅窓 |
 | `seed` | 整数 | No | Position・Panの決定的Seed |
 
-Note OffではGrainを破棄せずLayer EnvelopeがReleaseへ進み、Voice StealingまたはReset時だけPoolを初期化します。
+同時発音は64 Grainまでで、それを超えると最も古いGrainを4 msでFade-outして新規Grainへ枠を譲ります。音量はGrain密度と長さから求めた期待Overlapで平滑化し、Positionのランダム化はRegion端で反射します。Note OffではGrainを破棄せずLayer EnvelopeがReleaseへ進み、Voice StealingまたはReset時だけPoolを初期化します。
 
 Dynamic Parameter：`granular_position`、`grain_size`、`grain_density`、`grain_pitch`、`grain_randomness`、`grain_pan_spread`
 

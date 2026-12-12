@@ -74,6 +74,15 @@ pub(crate) const FORMANT_SPECTRAL_TILT: GeneratorParameterSpec = GeneratorParame
     smoothing_seconds: 0.010,
 };
 
+pub(crate) const FORMANT_ASPIRATION: GeneratorParameterSpec = GeneratorParameterSpec {
+    suffix: "formant_aspiration",
+    unit: ParameterUnit::Normalized,
+    scale: ParameterScale::Linear,
+    min: 0.0,
+    max: 1.0,
+    smoothing_seconds: 0.010,
+};
+
 pub(crate) const PULSE_WIDTH: GeneratorParameterSpec = GeneratorParameterSpec {
     suffix: "pulse_width",
     unit: ParameterUnit::Normalized,
@@ -236,6 +245,24 @@ pub(crate) const PHYSICAL_STRING_STIFFNESS: GeneratorParameterSpec = GeneratorPa
     smoothing_seconds: 0.010,
 };
 
+pub(crate) const PHYSICAL_STRING_COUPLING: GeneratorParameterSpec = GeneratorParameterSpec {
+    suffix: "physical_string_coupling",
+    unit: ParameterUnit::Normalized,
+    scale: ParameterScale::Linear,
+    min: 0.0,
+    max: 1.0,
+    smoothing_seconds: 0.010,
+};
+
+pub(crate) const PHYSICAL_STRING_BODY_RESONANCE: GeneratorParameterSpec = GeneratorParameterSpec {
+    suffix: "physical_string_body_resonance",
+    unit: ParameterUnit::Normalized,
+    scale: ParameterScale::Linear,
+    min: 0.0,
+    max: 1.0,
+    smoothing_seconds: 0.010,
+};
+
 pub(crate) const MODAL_STRUCTURE: GeneratorParameterSpec = GeneratorParameterSpec {
     suffix: "modal_structure",
     unit: ParameterUnit::Normalized,
@@ -256,6 +283,24 @@ pub(crate) const MODAL_BRIGHTNESS: GeneratorParameterSpec = GeneratorParameterSp
 
 pub(crate) const MODAL_DECAY: GeneratorParameterSpec = GeneratorParameterSpec {
     suffix: "modal_decay",
+    unit: ParameterUnit::Normalized,
+    scale: ParameterScale::Linear,
+    min: 0.0,
+    max: 1.0,
+    smoothing_seconds: 0.010,
+};
+
+pub(crate) const MODAL_POSITION: GeneratorParameterSpec = GeneratorParameterSpec {
+    suffix: "modal_position",
+    unit: ParameterUnit::Normalized,
+    scale: ParameterScale::Linear,
+    min: 0.0,
+    max: 1.0,
+    smoothing_seconds: 0.005,
+};
+
+pub(crate) const MODAL_STEREO_WIDTH: GeneratorParameterSpec = GeneratorParameterSpec {
+    suffix: "modal_stereo_width",
     unit: ParameterUnit::Normalized,
     scale: ParameterScale::Linear,
     min: 0.0,
@@ -342,9 +387,13 @@ pub(crate) fn is_suffix(value: &str) -> bool {
         PHYSICAL_STRING_DECAY_SECONDS,
         PHYSICAL_STRING_BRIGHTNESS,
         PHYSICAL_STRING_STIFFNESS,
+        PHYSICAL_STRING_COUPLING,
+        PHYSICAL_STRING_BODY_RESONANCE,
         MODAL_STRUCTURE,
         MODAL_BRIGHTNESS,
         MODAL_DECAY,
+        MODAL_POSITION,
+        MODAL_STEREO_WIDTH,
         ADDITIVE_MORPH,
         ADDITIVE_SPECTRUM_TILT,
         ADDITIVE_INHARMONICITY,
@@ -352,6 +401,7 @@ pub(crate) fn is_suffix(value: &str) -> bool {
         FORMANT_SHIFT,
         FORMANT_THROAT,
         FORMANT_SPECTRAL_TILT,
+        FORMANT_ASPIRATION,
         SPECTRAL_POSITION,
         SPECTRAL_FREEZE,
         SPECTRAL_BLUR,

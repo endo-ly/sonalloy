@@ -5,6 +5,7 @@ use crate::definition::PhaseMode;
 use crate::parameter::generator::{UNISON_DETUNE, UNISON_SPREAD, WAVETABLE_POSITION};
 use crate::process::{NoteId, ProcessError, ProcessSpec};
 
+use super::super::dsp::{OCTAVE_CROSSFADE_WIDTH, octave_crossfade};
 use super::super::interpolation::cubic_interpolate;
 use super::super::mix::mix_component;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
@@ -276,99 +277,35 @@ fn select_band(
     frequency: f32,
     max_frequency: f32,
 ) -> Result<(usize, usize, f32), ProcessError> {
-    let last_index = prepared
-        .bands
-        .len()
-        .checked_sub(1)
-        .ok_or_else(invalid_state)?;
-    let harmonic_budget = (f64::from(max_frequency) / f64::from(frequency)).max(1.0);
-    let allowed_harmonic = harmonic_budget.floor().max(1.0);
-
-    let mut safe_index = None;
-    for (index, band) in prepared.bands.iter().enumerate() {
-        let limit = u32::try_from(band.max_harmonic)
-            .map_err(|_| invalid_state())
-            .map(f64::from)?;
-        if limit <= allowed_harmonic {
-            safe_index = Some(index);
-            break;
-        }
-    }
-    let safe_index = if let Some(index) = safe_index {
-        index
-    } else {
-        let last_limit = u32::try_from(
-            prepared
-                .bands
-                .get(last_index)
-                .ok_or_else(invalid_state)?
-                .max_harmonic,
-        )
-        .map_err(|_| invalid_state())
-        .map(f64::from)?;
-        if last_limit > allowed_harmonic {
-            return Err(invalid_state());
-        }
-        last_index
-    };
-    if safe_index == last_index {
-        return Ok((last_index, last_index, 0.0));
-    }
-
-    let safe_limit = u32::try_from(
-        prepared
-            .bands
-            .get(safe_index)
-            .ok_or_else(invalid_state)?
-            .max_harmonic,
-    )
-    .map_err(|_| invalid_state())
-    .map(f64::from)?;
-    let transition_upper = if safe_index == 0 {
-        let next_limit = u32::try_from(
-            prepared
-                .bands
-                .get(safe_index + 1)
-                .ok_or_else(invalid_state)?
-                .max_harmonic,
-        )
-        .map_err(|_| invalid_state())
-        .map(f64::from)?;
-        if next_limit <= 0.0 {
-            return Err(invalid_state());
-        }
-        safe_limit * (safe_limit / next_limit)
-    } else {
-        u32::try_from(
-            prepared
-                .bands
-                .get(safe_index - 1)
-                .ok_or_else(invalid_state)?
-                .max_harmonic,
-        )
-        .map_err(|_| invalid_state())
-        .map(f64::from)?
-    };
-    if !safe_limit.is_finite()
-        || safe_limit <= 0.0
-        || !transition_upper.is_finite()
-        || transition_upper <= safe_limit
-    {
+    if prepared.bands.is_empty() {
         return Err(invalid_state());
     }
-    if harmonic_budget >= transition_upper {
+    let budget = f64::from(max_frequency) / f64::from(frequency).max(1.0);
+    let mut safe_index = 0;
+    for (index, band) in prepared.bands.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let limit = band.max_harmonic as f64;
+        if limit <= budget {
+            safe_index = index;
+        }
+    }
+    if safe_index == 0 {
+        return Ok((0, 0, 0.0));
+    }
+    let safe_limit = prepared
+        .bands
+        .get(safe_index)
+        .ok_or_else(invalid_state)?
+        .max_harmonic;
+    if safe_limit == 0 {
+        return Err(invalid_state());
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let margin = (budget / safe_limit as f64).max(1.0).log2();
+    if margin >= OCTAVE_CROSSFADE_WIDTH {
         return Ok((safe_index, safe_index, 0.0));
     }
-    if harmonic_budget <= safe_limit {
-        return Ok((safe_index + 1, safe_index + 1, 0.0));
-    }
-
-    let position = harmonic_budget.log2();
-    let upper_position = transition_upper.log2();
-    let safe_position = safe_limit.log2();
-    #[allow(clippy::cast_possible_truncation)]
-    let fraction = ((upper_position - position) / (upper_position - safe_position)) as f32;
-    Ok((safe_index, safe_index + 1, fraction.clamp(0.0, 1.0)))
+    Ok((safe_index - 1, safe_index, octave_crossfade(margin)))
 }
 
 fn select_frame(
@@ -470,11 +407,11 @@ mod tests {
     }
 
     #[test]
-    fn band_selection_crossfades_only_between_safe_bands() {
+    fn band_selection_crossfades_only_near_a_safe_band_boundary() {
         let prepared = PreparedWavetable {
             frame_length: 64,
             frame_count: 1,
-            bands: [32, 16, 8]
+            bands: [8_usize, 16, 32]
                 .into_iter()
                 .map(|max_harmonic| crate::compiler::PreparedWavetableBand {
                     max_harmonic,
@@ -490,31 +427,23 @@ mod tests {
             },
         };
         let max_frequency = 48_000.0_f32 * 0.45;
-        let geometric_mean = (64.0_f64 * 32.0).sqrt();
-        #[allow(clippy::cast_possible_truncation)]
-        let pair = select_band(
-            &prepared,
-            (f64::from(max_frequency) / geometric_mean) as f32,
-            max_frequency,
-        )
-        .expect("band pair");
-        assert_eq!(pair.0, 0);
-        assert_eq!(pair.1, 1);
-        assert!((pair.2 - 0.5).abs() < 1.0e-6);
-        let lower_budget = 24.0_f64;
-        #[allow(clippy::cast_possible_truncation)]
-        let safe_pair = select_band(
-            &prepared,
-            (f64::from(max_frequency) / lower_budget) as f32,
-            max_frequency,
-        )
-        .expect("safe band pair");
-        assert_eq!(safe_pair.0, 1);
-        assert_eq!(safe_pair.1, 2);
-        assert!(prepared.bands[safe_pair.0].max_harmonic <= 24);
-        assert!(prepared.bands[safe_pair.1].max_harmonic <= 24);
+        let safe_boundary = max_frequency / 16.0;
         assert_eq!(
-            select_band(&prepared, max_frequency / 16.0, max_frequency).expect("band boundary"),
+            select_band(&prepared, safe_boundary, max_frequency).expect("safe boundary"),
+            (0, 1, 0.0)
+        );
+        let half_step_higher = safe_boundary / 2.0_f32.powf(0.75 / 12.0);
+        let (primary, secondary, mix) =
+            select_band(&prepared, half_step_higher, max_frequency).expect("crossfade");
+        assert_eq!((primary, secondary), (0, 1));
+        assert!((mix - 0.5).abs() < 0.01, "mix was {mix}");
+        let band_center = max_frequency / 24.0;
+        assert_eq!(
+            select_band(&prepared, band_center, max_frequency).expect("band center"),
+            (1, 1, 0.0)
+        );
+        assert_eq!(
+            select_band(&prepared, max_frequency / 40.0, max_frequency).expect("wide band"),
             (2, 2, 0.0)
         );
     }

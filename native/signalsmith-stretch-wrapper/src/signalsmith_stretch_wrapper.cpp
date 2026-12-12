@@ -2,6 +2,7 @@
 
 #include "signalsmith-stretch.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -11,6 +12,7 @@
 struct sonalloy_stretch {
     signalsmith::stretch::SignalsmithStretch<float> processor{0};
     int32_t channels = 0;
+    double sample_rate = 0.0;
     uint32_t max_input_frames = 0;
     uint32_t max_output_frames = 0;
     bool prepared = false;
@@ -33,6 +35,20 @@ bool valid_frame_limit(uint32_t frames) {
 bool valid_playback_rate(double playback_rate) {
     return std::isfinite(playback_rate) && playback_rate > 0.0 &&
            playback_rate <= static_cast<double>(std::numeric_limits<float>::max());
+}
+
+bool valid_preset(sonalloy_stretch_preset_t preset) {
+    return preset == SONALLOY_STRETCH_PRESET_DEFAULT ||
+           preset == SONALLOY_STRETCH_PRESET_PERCUSSIVE ||
+           preset == SONALLOY_STRETCH_PRESET_PAD;
+}
+
+bool valid_tonality_limit(float tonality_limit_hz) {
+    return std::isfinite(tonality_limit_hz) && tonality_limit_hz >= 0.0f;
+}
+
+bool valid_formant_semitones(float semitones) {
+    return std::isfinite(semitones) && semitones >= -24.0f && semitones <= 24.0f;
 }
 
 template <typename Callback>
@@ -70,6 +86,7 @@ extern "C" int32_t sonalloy_stretch_prepare(
     sonalloy_stretch* handle,
     int32_t channels,
     double sample_rate,
+    sonalloy_stretch_preset_t preset,
     uint32_t max_input_frames,
     uint32_t max_output_frames
 ) {
@@ -78,12 +95,33 @@ extern "C" int32_t sonalloy_stretch_prepare(
     }
     handle->prepared = false;
     if ((channels != 1 && channels != 2) || !valid_sample_rate(sample_rate) ||
-        !valid_frame_limit(max_input_frames) || !valid_frame_limit(max_output_frames)) {
+        !valid_preset(preset) || !valid_frame_limit(max_input_frames) ||
+        !valid_frame_limit(max_output_frames)) {
         return SONALLOY_STRETCH_INVALID_ARGUMENT;
     }
     const auto status = invoke([&] {
-        handle->processor.presetDefault(channels, static_cast<float>(sample_rate), true);
+        const auto rate = static_cast<float>(sample_rate);
+        switch (preset) {
+            case SONALLOY_STRETCH_PRESET_DEFAULT:
+                handle->processor.presetDefault(channels, rate, false);
+                break;
+            case SONALLOY_STRETCH_PRESET_PERCUSSIVE:
+                handle->processor.configure(
+                    channels,
+                    std::max(64, static_cast<int>(std::lround(sample_rate * 0.04))),
+                    std::max(16, static_cast<int>(std::lround(sample_rate * 0.01))),
+                    false);
+                break;
+            case SONALLOY_STRETCH_PRESET_PAD:
+                handle->processor.configure(
+                    channels,
+                    std::max(64, static_cast<int>(std::lround(sample_rate * 0.24))),
+                    std::max(16, static_cast<int>(std::lround(sample_rate * 0.06))),
+                    false);
+                break;
+        }
         handle->channels = channels;
+        handle->sample_rate = sample_rate;
         handle->max_input_frames = max_input_frames;
         handle->max_output_frames = max_output_frames;
         handle->prepared = true;
@@ -104,24 +142,10 @@ extern "C" int32_t sonalloy_stretch_reset(sonalloy_stretch* handle) {
     return invoke([&] { handle->processor.reset(); });
 }
 
-extern "C" int32_t sonalloy_stretch_set_pitch(sonalloy_stretch* handle, double semitones) {
-    if (handle == nullptr) {
-        return SONALLOY_STRETCH_NULL_HANDLE;
-    }
-    if (!handle->prepared) {
-        return SONALLOY_STRETCH_NOT_PREPARED;
-    }
-    if (!std::isfinite(semitones)) {
-        return SONALLOY_STRETCH_INVALID_ARGUMENT;
-    }
-    return invoke([&] { handle->processor.setTransposeSemitones(static_cast<float>(semitones)); });
-}
-
-extern "C" int32_t sonalloy_stretch_seek(
+extern "C" int32_t sonalloy_stretch_set_transpose_factor(
     sonalloy_stretch* handle,
-    const float* const* input_buffers,
-    uint32_t input_frames,
-    double playback_rate
+    float multiplier,
+    float tonality_limit_hz
 ) {
     if (handle == nullptr) {
         return SONALLOY_STRETCH_NULL_HANDLE;
@@ -129,8 +153,75 @@ extern "C" int32_t sonalloy_stretch_seek(
     if (!handle->prepared) {
         return SONALLOY_STRETCH_NOT_PREPARED;
     }
-    if (input_buffers == nullptr || input_frames > handle->max_input_frames ||
-        !valid_playback_rate(playback_rate)) {
+    if (!std::isfinite(multiplier) || multiplier <= 0.0f || !valid_tonality_limit(tonality_limit_hz)) {
+        return SONALLOY_STRETCH_INVALID_ARGUMENT;
+    }
+    return invoke([&] {
+        const float limit_ratio = tonality_limit_hz == 0.0f
+            ? 0.0f
+            : std::clamp(static_cast<float>(tonality_limit_hz / handle->sample_rate), 0.0f, 0.5f);
+        handle->processor.setTransposeFactor(multiplier, limit_ratio);
+    });
+}
+
+extern "C" int32_t sonalloy_stretch_set_formant_semitones(
+    sonalloy_stretch* handle,
+    float semitones,
+    bool compensate_pitch
+) {
+    if (handle == nullptr) {
+        return SONALLOY_STRETCH_NULL_HANDLE;
+    }
+    if (!handle->prepared) {
+        return SONALLOY_STRETCH_NOT_PREPARED;
+    }
+    if (!valid_formant_semitones(semitones)) {
+        return SONALLOY_STRETCH_INVALID_ARGUMENT;
+    }
+    return invoke([&] { handle->processor.setFormantSemitones(semitones, compensate_pitch); });
+}
+
+extern "C" int32_t sonalloy_stretch_set_formant_base(
+    sonalloy_stretch* handle,
+    float base_freq_hz
+) {
+    if (handle == nullptr) {
+        return SONALLOY_STRETCH_NULL_HANDLE;
+    }
+    if (!handle->prepared) {
+        return SONALLOY_STRETCH_NOT_PREPARED;
+    }
+    if (!std::isfinite(base_freq_hz) || base_freq_hz < 0.0f) {
+        return SONALLOY_STRETCH_INVALID_ARGUMENT;
+    }
+    return invoke([&] { handle->processor.setFormantBase(base_freq_hz); });
+}
+
+extern "C" int32_t sonalloy_stretch_output_seek_length(
+    const sonalloy_stretch* handle,
+    float playback_rate
+) {
+    if (handle == nullptr || !handle->prepared) {
+        return -1;
+    }
+    if (!std::isfinite(playback_rate) || playback_rate <= 0.0f) {
+        return -1;
+    }
+    return handle->processor.outputSeekLength(playback_rate);
+}
+
+extern "C" int32_t sonalloy_stretch_output_seek(
+    sonalloy_stretch* handle,
+    const float* const* input_buffers,
+    uint32_t input_frames
+) {
+    if (handle == nullptr) {
+        return SONALLOY_STRETCH_NULL_HANDLE;
+    }
+    if (!handle->prepared) {
+        return SONALLOY_STRETCH_NOT_PREPARED;
+    }
+    if (input_buffers == nullptr || input_frames > handle->max_input_frames) {
         return SONALLOY_STRETCH_INVALID_ARGUMENT;
     }
     for (int32_t channel = 0; channel < handle->channels; ++channel) {
@@ -143,14 +234,9 @@ extern "C" int32_t sonalloy_stretch_seek(
             }
         }
     }
-    const auto status = invoke([&] {
-        handle->processor.seek(
-            input_buffers,
-            static_cast<int>(input_frames),
-            static_cast<float>(playback_rate)
-        );
+    return invoke([&] {
+        handle->processor.outputSeek(input_buffers, static_cast<int>(input_frames));
     });
-    return status;
 }
 
 extern "C" int32_t sonalloy_stretch_process(
@@ -214,7 +300,8 @@ extern "C" int32_t sonalloy_stretch_process(
 extern "C" int32_t sonalloy_stretch_flush(
     sonalloy_stretch* handle,
     float* const* output_buffers,
-    uint32_t output_frames
+    uint32_t output_frames,
+    float playback_rate
 ) {
     if (handle == nullptr) {
         return SONALLOY_STRETCH_NULL_HANDLE;
@@ -222,7 +309,8 @@ extern "C" int32_t sonalloy_stretch_flush(
     if (!handle->prepared) {
         return SONALLOY_STRETCH_NOT_PREPARED;
     }
-    if (output_buffers == nullptr || output_frames > handle->max_output_frames) {
+    if (output_buffers == nullptr || output_frames > handle->max_output_frames ||
+        !std::isfinite(playback_rate) || playback_rate < 0.0f) {
         return SONALLOY_STRETCH_INVALID_ARGUMENT;
     }
     for (int32_t channel = 0; channel < handle->channels; ++channel) {
@@ -231,7 +319,7 @@ extern "C" int32_t sonalloy_stretch_flush(
         }
     }
     const auto status = invoke([&] {
-        handle->processor.flush(output_buffers, static_cast<int>(output_frames));
+        handle->processor.flush(output_buffers, static_cast<int>(output_frames), playback_rate);
     });
     if (status != SONALLOY_STRETCH_OK) {
         for (int32_t channel = 0; channel < handle->channels; ++channel) {

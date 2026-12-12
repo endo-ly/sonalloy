@@ -59,10 +59,9 @@ fn audio(frames: usize, left: f32, right: f32) -> PreparedAudio {
 }
 
 fn audio_at(sample_rate: f64, frames: usize, left: f32, right: f32) -> PreparedAudio {
-    PreparedAudio {
+    PreparedAudio::new(
         sample_rate,
-        frames,
-        source_metadata: SampleMetadata {
+        SampleMetadata {
             source_sample_rate: match sample_rate {
                 44_100.0 => 44_100,
                 48_000.0 => 48_000,
@@ -73,11 +72,11 @@ fn audio_at(sample_rate: f64, frames: usize, left: f32, right: f32) -> PreparedA
             bits_per_sample: Some(32),
             source_frames: frames,
         },
-        channels: PreparedAudioChannels::Stereo {
+        PreparedAudioChannels::Stereo {
             left: vec![left; frames].into(),
             right: vec![right; frames].into(),
         },
-    }
+    )
 }
 
 fn burst_audio(frames: usize, start: usize, length: usize) -> PreparedAudio {
@@ -106,20 +105,19 @@ fn pulse_audio(frames: usize, frame: usize) -> PreparedAudio {
     let mut right = vec![0.0; frames];
     left[frame] = 1.0;
     right[frame] = 1.0;
-    PreparedAudio {
-        sample_rate: 48_000.0,
-        frames,
-        source_metadata: SampleMetadata {
+    PreparedAudio::new(
+        48_000.0,
+        SampleMetadata {
             source_sample_rate: 48_000,
             source_channels: 2,
             bits_per_sample: Some(32),
             source_frames: frames,
         },
-        channels: PreparedAudioChannels::Stereo {
+        PreparedAudioChannels::Stereo {
             left: left.into(),
             right: right.into(),
         },
-    }
+    )
 }
 
 fn request(frames: u64) -> RenderRequest {

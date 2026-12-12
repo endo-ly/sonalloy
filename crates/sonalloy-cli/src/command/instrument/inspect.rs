@@ -99,6 +99,22 @@ fn phase_mode_name(mode: sonalloy_core::PhaseMode) -> &'static str {
     }
 }
 
+fn stretch_preset_name(preset: sonalloy_core::SampleStretchPreset) -> &'static str {
+    match preset {
+        sonalloy_core::SampleStretchPreset::Default => "default",
+        sonalloy_core::SampleStretchPreset::Percussive => "percussive",
+        sonalloy_core::SampleStretchPreset::Pad => "pad",
+    }
+}
+
+fn frame_phase_mode_name(mode: sonalloy_core::WavetableFramePhaseMode) -> &'static str {
+    match mode {
+        sonalloy_core::WavetableFramePhaseMode::Preserve => "preserve",
+        sonalloy_core::WavetableFramePhaseMode::AlignFundamental => "align_fundamental",
+        sonalloy_core::WavetableFramePhaseMode::MinimumPhase => "minimum_phase",
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum InspectGenerator {
@@ -248,6 +264,7 @@ enum InspectGenerator {
         position_parameter: String,
         phase_mode: &'static str,
         phase: f32,
+        frame_phase_mode: &'static str,
         unison_voices: usize,
         unison_detune_parameter: Option<String>,
         unison_spread_parameter: Option<String>,
@@ -313,6 +330,7 @@ struct InspectPhysicalExciter {
     duration_seconds: Option<f32>,
     brightness: Option<f32>,
     seed: Option<u64>,
+    asymmetry: Option<f32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -380,9 +398,19 @@ struct InspectSampleZone {
     time_mode: &'static str,
     duration_ratio: Option<f64>,
     source_bpm: Option<f64>,
+    stretch: Option<InspectStretchOptions>,
     source_sample_rate: Option<u32>,
     source_channels: Option<usize>,
     prepared_frames: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+struct InspectStretchOptions {
+    preset: &'static str,
+    formant_semitones: f32,
+    formant_compensate_pitch: bool,
+    formant_base_hz: f32,
+    tonality_limit_hz: f32,
 }
 
 #[derive(Debug, Serialize)]
@@ -1637,7 +1665,7 @@ fn inspect_modulation(descriptor: &sonalloy_core::ParameterDescriptor) -> Inspec
 fn inspect_sample_zones(
     sample: &sonalloy_core::compiler::CompiledSample,
 ) -> (Vec<InspectSampleZone>, usize) {
-    let mut unique_sources: Vec<Arc<sonalloy_core::PreparedAudio>> = Vec::new();
+    let mut unique_sources: Vec<Arc<sonalloy_core::PreparedAudioSource>> = Vec::new();
     let zones = sample
         .zones
         .iter()
@@ -1649,7 +1677,7 @@ fn inspect_sample_zones(
                 {
                     unique_sources.push(Arc::clone(source));
                 }
-                &source.source_metadata
+                &source.audio().source_metadata
             });
             let playback_type = if zone.playback.loop_region.is_some() {
                 "loop"
@@ -1662,13 +1690,25 @@ fn inspect_sample_zones(
             };
             let (time_mode, duration_ratio, source_bpm) = match zone.playback.time {
                 sonalloy_core::compiler::CompiledSampleTime::Resample => ("resample", None, None),
-                sonalloy_core::compiler::CompiledSampleTime::FixedStretch { duration_ratio } => {
-                    ("fixed_stretch", Some(duration_ratio), None)
-                }
-                sonalloy_core::compiler::CompiledSampleTime::TempoSync { source_bpm } => {
+                sonalloy_core::compiler::CompiledSampleTime::FixedStretch {
+                    duration_ratio,
+                    ..
+                } => ("fixed_stretch", Some(duration_ratio), None),
+                sonalloy_core::compiler::CompiledSampleTime::TempoSync { source_bpm, .. } => {
                     ("tempo_sync", None, Some(source_bpm))
                 }
             };
+            let stretch =
+                zone.playback
+                    .time
+                    .stretch_options()
+                    .map(|options| InspectStretchOptions {
+                        preset: stretch_preset_name(options.preset),
+                        formant_semitones: options.formant_semitones,
+                        formant_compensate_pitch: options.formant_compensate_pitch,
+                        formant_base_hz: options.formant_base_hz,
+                        tonality_limit_hz: options.tonality_limit_hz,
+                    });
             InspectSampleZone {
                 id: zone.id.clone(),
                 enabled: zone.is_enabled(),
@@ -1699,9 +1739,10 @@ fn inspect_sample_zones(
                 time_mode,
                 duration_ratio,
                 source_bpm,
+                stretch,
                 source_sample_rate: metadata.map(|value| value.source_sample_rate),
                 source_channels: metadata.map(|value| value.source_channels),
-                prepared_frames: zone.source.as_ref().map(|source| source.frames),
+                prepared_frames: zone.source.as_ref().map(|source| source.audio().frames),
             }
         })
         .collect();
@@ -1832,6 +1873,7 @@ fn inspect_physical_exciter(
             duration_seconds: None,
             brightness: None,
             seed: None,
+            asymmetry: None,
         },
         sonalloy_core::compiler::CompiledPhysicalExciter::NoiseBurst {
             duration_seconds,
@@ -1842,6 +1884,18 @@ fn inspect_physical_exciter(
             duration_seconds: Some(duration_seconds),
             brightness: Some(brightness),
             seed: Some(seed),
+            asymmetry: None,
+        },
+        sonalloy_core::compiler::CompiledPhysicalExciter::Hammer {
+            duration_seconds,
+            brightness,
+            asymmetry,
+        } => InspectPhysicalExciter {
+            kind: "hammer",
+            duration_seconds: Some(duration_seconds),
+            brightness: Some(brightness),
+            seed: None,
+            asymmetry: Some(asymmetry),
         },
     }
 }
@@ -1930,7 +1984,7 @@ fn inspect_granular_generator(
     let metadata = granular
         .source
         .as_ref()
-        .map(|source| &source.source_metadata);
+        .map(|source| &source.audio().source_metadata);
     (
         InspectGenerator::Granular {
             output_mode: output_mode_name(generator.output_mode()),
@@ -1938,7 +1992,7 @@ fn inspect_granular_generator(
             asset_sha256_specified: granular.asset_sha256_specified,
             prepared: granular.source.is_some(),
             source_channels: metadata.map(|value| value.source_channels),
-            prepared_frames: granular.source.as_ref().map(|source| source.frames),
+            prepared_frames: granular.source.as_ref().map(|source| source.audio().frames),
             region_start_frame: granular.start_frame,
             region_end_frame: granular.end_frame,
             root_note: granular.root_note,
@@ -1973,7 +2027,10 @@ fn inspect_wave_sequence_generator(
         .steps
         .iter()
         .map(|step| {
-            let metadata = step.source.as_ref().map(|source| &source.source_metadata);
+            let metadata = step
+                .source
+                .as_ref()
+                .map(|source| &source.audio().source_metadata);
             let (duration_type, duration) = match step.duration {
                 sonalloy_core::compiler::CompiledWaveSequenceDuration::Seconds(value) => {
                     ("seconds", value)
@@ -2004,7 +2061,7 @@ fn inspect_wave_sequence_generator(
                 gain_linear: step.gain,
                 pitch_cents: step.pitch_cents,
                 source_channels: metadata.map(|value| value.source_channels),
-                prepared_frames: step.source.as_ref().map(|source| source.frames),
+                prepared_frames: step.source.as_ref().map(|source| source.audio().frames),
             }
         })
         .collect::<Vec<_>>();
@@ -2141,6 +2198,7 @@ fn inspect_wavetable_generator(
             position_parameter: parameter_descriptor_id(compiled, wavetable.parameters.position),
             phase_mode: phase_mode_name(wavetable.phase_mode),
             phase: wavetable.phase,
+            frame_phase_mode: frame_phase_mode_name(wavetable.frame_phase_mode),
             unison_voices: wavetable.unison.detune_distribution.len(),
             unison_detune_parameter: wavetable
                 .parameters
@@ -3011,6 +3069,16 @@ fn print_generator(layer_id: &str, generator: &InspectGenerator) {
                 if let Some(ratio) = zone.duration_ratio {
                     println!("    duration ratio: {ratio:.6}");
                 }
+                if let Some(stretch) = &zone.stretch {
+                    println!(
+                        "    stretch preset: {} formant_semitones: {:.3} formant_compensate_pitch: {} formant_base_hz: {:.3} tonality_limit_hz: {:.3}",
+                        stretch.preset,
+                        stretch.formant_semitones,
+                        stretch.formant_compensate_pitch,
+                        stretch.formant_base_hz,
+                        stretch.tonality_limit_hz
+                    );
+                }
                 if let Some(source_bpm) = zone.source_bpm {
                     println!("    source tempo: {source_bpm:.3} bpm");
                 }
@@ -3046,8 +3114,8 @@ fn print_generator(layer_id: &str, generator: &InspectGenerator) {
 
 fn print_physical_exciter(exciter: &InspectPhysicalExciter) {
     println!(
-        "  exciter: {} duration_seconds: {:?} brightness: {:?} seed: {:?}",
-        exciter.kind, exciter.duration_seconds, exciter.brightness, exciter.seed
+        "  exciter: {} duration_seconds: {:?} brightness: {:?} seed: {:?} asymmetry: {:?}",
+        exciter.kind, exciter.duration_seconds, exciter.brightness, exciter.seed, exciter.asymmetry
     );
 }
 
@@ -3230,6 +3298,7 @@ fn print_wavetable_generator(layer_id: &str, generator: &InspectGenerator) {
         position_parameter,
         phase_mode,
         phase,
+        frame_phase_mode,
         unison_voices,
         unison_detune_parameter,
         unison_spread_parameter,
@@ -3252,7 +3321,7 @@ fn print_wavetable_generator(layer_id: &str, generator: &InspectGenerator) {
     );
     println!("  band_max_harmonics: {band_max_harmonics:?}");
     println!(
-        "  position: {position:.3} parameter: {position_parameter} phase_mode: {phase_mode} phase: {phase:.3}"
+        "  position: {position:.3} parameter: {position_parameter} phase_mode: {phase_mode} phase: {phase:.3} frame_phase_mode: {frame_phase_mode}"
     );
     println!("  unison_voices: {unison_voices}");
     print_parameter_reference("unison_detune", unison_detune_parameter.as_ref());

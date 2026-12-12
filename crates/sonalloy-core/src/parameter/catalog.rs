@@ -2,12 +2,13 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 use super::generator::{
-    ADDITIVE_INHARMONICITY, ADDITIVE_MORPH, ADDITIVE_SPECTRUM_TILT, FORMANT_SHIFT,
-    FORMANT_SPECTRAL_TILT, FORMANT_THROAT, FORMANT_VOWEL_POSITION, GRAIN_DENSITY, GRAIN_PAN_SPREAD,
-    GRAIN_PITCH, GRAIN_RANDOMNESS, GRAIN_SIZE, GRANULAR_POSITION, GeneratorParameterSpec,
-    MODAL_BRIGHTNESS, MODAL_DECAY, MODAL_STRUCTURE, NOISE_CORRELATION,
-    OPERATOR_PARAMETER_SMOOTHING_SECONDS, OSCILLATOR_FEEDBACK, PHASE_DISTORTION,
-    PHYSICAL_STRING_BRIGHTNESS, PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_STIFFNESS,
+    ADDITIVE_INHARMONICITY, ADDITIVE_MORPH, ADDITIVE_SPECTRUM_TILT, FORMANT_ASPIRATION,
+    FORMANT_SHIFT, FORMANT_SPECTRAL_TILT, FORMANT_THROAT, FORMANT_VOWEL_POSITION, GRAIN_DENSITY,
+    GRAIN_PAN_SPREAD, GRAIN_PITCH, GRAIN_RANDOMNESS, GRAIN_SIZE, GRANULAR_POSITION,
+    GeneratorParameterSpec, MODAL_BRIGHTNESS, MODAL_DECAY, MODAL_POSITION, MODAL_STEREO_WIDTH,
+    MODAL_STRUCTURE, NOISE_CORRELATION, OPERATOR_PARAMETER_SMOOTHING_SECONDS, OSCILLATOR_FEEDBACK,
+    PHASE_DISTORTION, PHYSICAL_STRING_BODY_RESONANCE, PHYSICAL_STRING_BRIGHTNESS,
+    PHYSICAL_STRING_COUPLING, PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_STIFFNESS,
     PULSE_WIDTH, SPECTRAL_BLUR, SPECTRAL_FREEZE, SPECTRAL_MORPH, SPECTRAL_POSITION, SPECTRAL_SHIFT,
     SYNC_RATIO, UNISON_DETUNE, UNISON_SPREAD, WAVEFOLD, WAVESHAPE, WAVETABLE_POSITION,
 };
@@ -410,6 +411,20 @@ fn push_generator_descriptors(
                 PHYSICAL_STRING_STIFFNESS,
                 physical_string.stiffness,
             );
+            push_generator_descriptor(
+                descriptors,
+                prefix,
+                owner,
+                PHYSICAL_STRING_COUPLING,
+                physical_string.coupling,
+            );
+            push_generator_descriptor(
+                descriptors,
+                prefix,
+                owner,
+                PHYSICAL_STRING_BODY_RESONANCE,
+                physical_string.body_resonance,
+            );
         }
         GeneratorDefinition::Modal(modal) => {
             push_generator_descriptor(descriptors, prefix, owner, MODAL_STRUCTURE, modal.structure);
@@ -421,6 +436,14 @@ fn push_generator_descriptors(
                 modal.brightness,
             );
             push_generator_descriptor(descriptors, prefix, owner, MODAL_DECAY, modal.decay);
+            push_generator_descriptor(descriptors, prefix, owner, MODAL_POSITION, modal.position);
+            push_generator_descriptor(
+                descriptors,
+                prefix,
+                owner,
+                MODAL_STEREO_WIDTH,
+                modal.stereo_width,
+            );
         }
         GeneratorDefinition::Additive(additive) => {
             push_generator_descriptor(descriptors, prefix, owner, ADDITIVE_MORPH, additive.morph);
@@ -461,6 +484,13 @@ fn push_generator_descriptors(
                 owner,
                 FORMANT_SPECTRAL_TILT,
                 formant.spectral_tilt_db_per_octave,
+            );
+            push_generator_descriptor(
+                descriptors,
+                prefix,
+                owner,
+                FORMANT_ASPIRATION,
+                formant.aspiration,
             );
         }
         GeneratorDefinition::Sample(_) | GeneratorDefinition::WaveSequence(_) => {}

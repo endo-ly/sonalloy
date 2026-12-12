@@ -16,8 +16,8 @@ pub use analysis::{
     TemporalSegmentAnalysis, analyze_rendered_audio,
 };
 pub use asset::{
-    AudioFileError, AudioFileMetadata, PreparedAudio, PreparedAudioChannels, SampleMetadata,
-    prepare_audio_file, read_audio_file, read_audio_file_metadata,
+    AudioFileError, AudioFileMetadata, PreparedAudio, PreparedAudioChannels, PreparedAudioSource,
+    SampleMetadata, prepare_audio_file, read_audio_file, read_audio_file_metadata,
 };
 pub use compiler::{
     CompileContext, CompileResult, CompiledAdditive, CompiledAdditiveParameters,
@@ -64,8 +64,8 @@ pub use definition::{
     FilterModeDefinition, FilterProcessorDefinition, FlangerProcessorDefinition,
     FormantBandDefinition, FormantDefinition, FormantProcessorDefinition, FormantProfileDefinition,
     FormantTopologyDefinition, FrequencyShifterProcessorDefinition, FrequencyShifterStereoMode,
-    GateProcessorDefinition, GeneratorDefinition, GranularDefinition, HardSyncDefinition,
-    InstrumentDefinition, InstrumentMetadata, InstrumentRecommendedRange,
+    GateProcessorDefinition, GeneratorDefinition, GranularDefinition, GranularWindow,
+    HardSyncDefinition, InstrumentDefinition, InstrumentMetadata, InstrumentRecommendedRange,
     LadderFilterProcessorDefinition, LayerDefinition, LayerTriggerDefinition, LayerTriggerEvent,
     LimiterProcessorDefinition, ModalDefinition, ModulationDepthControl, ModulationDepthDefinition,
     ModulationDurationDefinition, ModulationDurationUnit, ModulationRateDefinition,
@@ -79,12 +79,13 @@ pub use definition::{
     ReverbProcessorDefinition, ReverbTopology, SampleDefinition, SampleInterpolation,
     SampleLoopDefinition, SampleNormalizationDefinition, SampleNormalizationMeasure,
     SampleNormalizationScope, SampleNoteOffBehavior, SamplePlaybackDirection,
-    SampleRegionDefinition, SampleTimeDefinition, SampleZoneDefinition,
-    SampleZonePlaybackDefinition, SpectralDefinition, SpectralMorphProcessorDefinition,
-    TransientShaperProcessorDefinition, UnisonDefinition, UnisonDetuneCurve,
-    VocoderProcessorDefinition, VoiceStealingDefinition, WaveSequenceDefinition,
+    SampleRegionDefinition, SampleStretchOptions, SampleStretchPreset, SampleTimeDefinition,
+    SampleZoneDefinition, SampleZonePlaybackDefinition, SpectralDefinition,
+    SpectralMorphProcessorDefinition, TransientShaperProcessorDefinition, UnisonDefinition,
+    UnisonDetuneCurve, VocoderProcessorDefinition, VoiceStealingDefinition, WaveSequenceDefinition,
     WaveSequenceDirection, WaveSequenceDurationDefinition, WaveSequenceStepDefinition,
     WaveSequenceStepPlayback, WavefoldDefinition, WaveshapingDefinition, WavetableDefinition,
+    WavetableFramePhaseMode,
 };
 pub use definition::{
     LfoDefinition, LfoPhaseMode, LfoWaveform, MacroDefinition, ModEnvelopeDefinition,

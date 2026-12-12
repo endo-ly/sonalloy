@@ -40,7 +40,9 @@ pub struct PreparedSpectralAsset {
     pub phases: Arc<[f32]>,
     /// Contiguous channel-major instantaneous-frequency storage.
     pub instantaneous_frequencies_hz: Arc<[f32]>,
-    /// Bytes occupied by the three spectral arrays.
+    /// Per-frame transient onset flag (true = reset analysis phase).
+    pub transient_flags: Box<[bool]>,
+    /// Bytes occupied by the prepared spectral arrays.
     pub prepared_bytes: usize,
 }
 
@@ -71,6 +73,7 @@ impl PreparedSpectralAsset {
             && self.magnitudes.len() == cell_count
             && self.phases.len() == cell_count
             && self.instantaneous_frequencies_hz.len() == cell_count
+            && self.transient_flags.len() == self.spectral_frame_count
             && self.magnitudes.iter().all(|value| value.is_finite())
             && self.phases.iter().all(|value| value.is_finite())
             && self
@@ -215,6 +218,7 @@ pub(crate) fn prepare_spectral_asset(
     let prepared_bytes = cell_count
         .checked_mul(3)
         .and_then(|value| value.checked_mul(std::mem::size_of::<f32>()))
+        .and_then(|value| value.checked_add(spectral_frame_count))
         .ok_or(SpectralPreparationError::ResourceLimit(usize::MAX))?;
     if prepared_bytes > MAX_PREPARED_SPECTRAL_BYTES_PER_ASSET {
         return Err(SpectralPreparationError::ResourceLimit(prepared_bytes));
@@ -264,6 +268,14 @@ pub(crate) fn prepare_spectral_asset(
             )?;
         }
     }
+    let transient_flags = detect_transients(
+        &magnitudes,
+        channels,
+        spectral_frame_count,
+        bin_count,
+        hop_size,
+        audio.sample_rate,
+    );
     let prepared = PreparedSpectralAsset {
         sample_rate: audio.sample_rate,
         channels,
@@ -277,6 +289,7 @@ pub(crate) fn prepare_spectral_asset(
         magnitudes: Arc::from(magnitudes.into_boxed_slice()),
         phases: Arc::from(phases.into_boxed_slice()),
         instantaneous_frequencies_hz: Arc::from(instantaneous_frequencies_hz.into_boxed_slice()),
+        transient_flags: transient_flags.into_boxed_slice(),
         prepared_bytes,
     };
     if prepared.check_layout() {
@@ -374,6 +387,75 @@ fn append_channel_spectrum(
         }
     }
     Ok(())
+}
+
+/// Local spectral-flux window radius in frames.
+const TRANSIENT_RADIUS: usize = 8;
+/// Relative spectral-flux threshold above the local mean.
+const TRANSIENT_THRESHOLD: f64 = 2.5;
+/// Absolute spectral-flux floor as a fraction of the maximum flux.
+const TRANSIENT_FLOOR_RATIO: f64 = 0.02;
+/// Absolute spectral-flux floor in raw magnitude units.
+const TRANSIENT_FLOOR_OFFSET: f64 = 1.0e-5;
+/// Minimum spacing between transient resets in seconds.
+const TRANSIENT_MIN_INTERVAL_SECONDS: f64 = 0.030;
+
+/// Detect per-frame transient onsets from the channel-averaged spectral flux.
+fn detect_transients(
+    magnitudes: &[f32],
+    channels: usize,
+    frame_count: usize,
+    bin_count: usize,
+    hop_size: usize,
+    sample_rate: f64,
+) -> Vec<bool> {
+    let mut flags = vec![false; frame_count];
+    let mean_magnitude = |frame: usize, bin: usize| {
+        let mut sum = 0.0_f64;
+        for channel in 0..channels {
+            let index = (channel * frame_count + frame) * bin_count + bin;
+            sum += f64::from(magnitudes[index]);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let divisor = channels as f64;
+        sum / divisor
+    };
+    let mut flux = vec![0.0_f64; frame_count];
+    for (frame, value) in flux.iter_mut().enumerate().skip(1) {
+        let mut sum = 0.0_f64;
+        for bin in 1..bin_count {
+            let difference = mean_magnitude(frame, bin) - mean_magnitude(frame - 1, bin);
+            sum += difference.max(0.0);
+        }
+        *value = sum;
+    }
+    let maximum = flux.iter().copied().fold(0.0_f64, f64::max);
+    let floor = TRANSIENT_FLOOR_RATIO * maximum + TRANSIENT_FLOOR_OFFSET;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    let minimum_distance =
+        ((TRANSIENT_MIN_INTERVAL_SECONDS * sample_rate / hop_size as f64).ceil() as usize).max(1);
+    flags[0] = true;
+    let mut last_flag = 0_usize;
+    for frame in 1..frame_count {
+        let start = frame.saturating_sub(TRANSIENT_RADIUS);
+        let end = (frame + TRANSIENT_RADIUS).min(frame_count - 1);
+        #[allow(clippy::cast_precision_loss)]
+        let local_mean = flux[start..=end].iter().sum::<f64>() / (end - start + 1) as f64;
+        let local_maximum = flux[frame] >= flux[frame - 1]
+            && (frame + 1 >= frame_count || flux[frame] >= flux[frame + 1]);
+        if flux[frame] > TRANSIENT_THRESHOLD * local_mean + floor
+            && frame >= last_flag + minimum_distance
+            && local_maximum
+        {
+            flags[frame] = true;
+            last_flag = frame;
+        }
+    }
+    flags
 }
 
 pub(crate) fn spectral_hop_size(fft_size: usize) -> Result<usize, SpectralPreparationError> {

@@ -11,43 +11,45 @@ use super::wavetable::{
 };
 use super::{
     AssetCacheKey, BASIC_FREQUENCY_LIMIT_RATIO, PHYSICAL_FREQUENCY_LIMIT_RATIO, asset_diagnostic,
-    brown_noise_coefficient, compile_adsr, effective_max_frequency, prepare_cached_asset,
-    source_id_hash,
+    brown_noise_coefficient, brown_noise_gain, compile_adsr, effective_max_frequency,
+    prepare_cached_asset, source_id_hash,
 };
 use crate::asset::{
-    AssetError, PreparedAsset, PreparedAudio, PreparedAudioChannels, measure_audio_region,
-    resolved_asset_path,
+    AssetError, PreparedAsset, PreparedAudio, PreparedAudioChannels, PreparedAudioSource,
+    measure_audio_region, resolved_asset_path,
 };
-use crate::runtime::dsp::db_to_linear;
+use crate::runtime::dsp::{db_to_linear, level_to_db};
 
 use crate::definition::{
     AdditiveDefinition, AdsrCurve, AssetReference, FormantDefinition, GeneratorDefinition,
-    GranularDefinition, ModalDefinition, MonoChannelMode, NoiseColor, NonlinearScopeDefinition,
-    OperatorAlgorithm, OperatorModulationDefinition, OperatorModulationMode, OscillatorDefinition,
-    OscillatorWaveform, OversamplingModeDefinition, PhaseMode, PhysicalExciterDefinition,
-    PhysicalStringDefinition, SampleNormalizationDefinition, SampleNormalizationMeasure,
-    SampleNormalizationScope, SampleNoteOffBehavior, SamplePlaybackDirection, SampleTimeDefinition,
+    GranularDefinition, GranularWindow, ModalDefinition, MonoChannelMode, NoiseColor,
+    NonlinearScopeDefinition, OperatorAlgorithm, OperatorModulationDefinition,
+    OperatorModulationMode, OscillatorDefinition, OscillatorWaveform, OversamplingModeDefinition,
+    PhaseMode, PhysicalExciterDefinition, PhysicalStringDefinition, SampleNormalizationDefinition,
+    SampleNormalizationMeasure, SampleNormalizationScope, SampleNoteOffBehavior,
+    SamplePlaybackDirection, SampleStretchOptions, SampleStretchPreset, SampleTimeDefinition,
     SampleZoneDefinition, SpectralDefinition, UnisonDefinition, UnisonDetuneCurve,
     WaveSequenceDefinition, WaveSequenceDirection, WaveSequenceDurationDefinition,
-    WaveSequenceStepPlayback, WavetableDefinition,
+    WaveSequenceStepPlayback, WavetableDefinition, WavetableFramePhaseMode,
 };
 use crate::diagnostics::{Diagnostic, DiagnosticCode};
 use crate::parameter::generator::{
-    ADDITIVE_INHARMONICITY, ADDITIVE_MORPH, ADDITIVE_SPECTRUM_TILT, FORMANT_SHIFT,
-    FORMANT_SPECTRAL_TILT, FORMANT_THROAT, FORMANT_VOWEL_POSITION, GRAIN_DENSITY, GRAIN_PAN_SPREAD,
-    GRAIN_PITCH, GRAIN_RANDOMNESS, GRAIN_SIZE, GRANULAR_POSITION, GeneratorParameterSpec,
-    MODAL_BRIGHTNESS, MODAL_DECAY, MODAL_STRUCTURE, NOISE_CORRELATION, OSCILLATOR_FEEDBACK,
-    PHASE_DISTORTION, PHYSICAL_STRING_BRIGHTNESS, PHYSICAL_STRING_DECAY_SECONDS,
-    PHYSICAL_STRING_STIFFNESS, PULSE_WIDTH, SPECTRAL_BLUR, SPECTRAL_FREEZE, SPECTRAL_MORPH,
-    SPECTRAL_POSITION, SPECTRAL_SHIFT, SYNC_RATIO, UNISON_DETUNE, UNISON_SPREAD, WAVEFOLD,
-    WAVESHAPE, WAVETABLE_POSITION,
+    ADDITIVE_INHARMONICITY, ADDITIVE_MORPH, ADDITIVE_SPECTRUM_TILT, FORMANT_ASPIRATION,
+    FORMANT_SHIFT, FORMANT_SPECTRAL_TILT, FORMANT_THROAT, FORMANT_VOWEL_POSITION, GRAIN_DENSITY,
+    GRAIN_PAN_SPREAD, GRAIN_PITCH, GRAIN_RANDOMNESS, GRAIN_SIZE, GRANULAR_POSITION,
+    GeneratorParameterSpec, MODAL_BRIGHTNESS, MODAL_DECAY, MODAL_POSITION, MODAL_STEREO_WIDTH,
+    MODAL_STRUCTURE, NOISE_CORRELATION, OSCILLATOR_FEEDBACK, PHASE_DISTORTION,
+    PHYSICAL_STRING_BODY_RESONANCE, PHYSICAL_STRING_BRIGHTNESS, PHYSICAL_STRING_COUPLING,
+    PHYSICAL_STRING_DECAY_SECONDS, PHYSICAL_STRING_STIFFNESS, PULSE_WIDTH, SPECTRAL_BLUR,
+    SPECTRAL_FREEZE, SPECTRAL_MORPH, SPECTRAL_POSITION, SPECTRAL_SHIFT, SYNC_RATIO, UNISON_DETUNE,
+    UNISON_SPREAD, WAVEFOLD, WAVESHAPE, WAVETABLE_POSITION,
 };
 use crate::parameter::{ParameterCatalog, ParameterHandle, layer_generator_parameter_id};
 
 pub(crate) const GRANULAR_GRAIN_POOL_LIMIT: usize = 64;
 pub(crate) const PHASE_DOMAIN_FREQUENCY_LIMIT_RATIO: f64 = 0.24;
 
-fn build_sine_table() -> Arc<[f32]> {
+pub(crate) fn build_sine_table() -> Arc<[f32]> {
     const SINE_TABLE_LENGTH: usize = 4096;
     let mut table = Vec::with_capacity(SINE_TABLE_LENGTH + 1);
     #[allow(clippy::cast_precision_loss)]
@@ -68,7 +70,7 @@ pub enum CompiledGenerator {
     Noise(CompiledNoise),
     /// Fractional-delay feedback string generator.
     PhysicalString(CompiledPhysicalString),
-    /// `DaisySP` modal resonator generator.
+    /// Native modal resonator generator.
     Modal(CompiledModal),
     /// Directly specified sine partial generator.
     Additive(CompiledAdditive),
@@ -103,10 +105,10 @@ impl CompiledGenerator {
     pub fn output_mode(&self) -> GeneratorOutputMode {
         match self {
             Self::Oscillator(value) => value.unison.output_mode(),
-            Self::Noise(_) | Self::Granular(_) => GeneratorOutputMode::Stereo,
-            Self::Additive(_) | Self::Formant(_) | Self::PhysicalString(_) | Self::Modal(_) => {
-                GeneratorOutputMode::Mono
+            Self::Noise(_) | Self::Granular(_) | Self::PhysicalString(_) | Self::Modal(_) => {
+                GeneratorOutputMode::Stereo
             }
+            Self::Additive(_) | Self::Formant(_) => GeneratorOutputMode::Mono,
             Self::WaveSequence(value) => value.output_mode(),
             Self::Sample(value) => value.output_mode(),
             Self::Wavetable(value) => value.unison.output_mode(),
@@ -121,7 +123,7 @@ impl CompiledGenerator {
         match self {
             Self::Sample(value) => value
                 .stretch_latency
-                .map_or(0, |latency| latency.output_frames),
+                .map_or(0, CompiledStretchLatency::max_output_frames),
             Self::Spectral(value) => value.latency_frames,
             Self::Oscillator(_)
             | Self::Noise(_)
@@ -262,6 +264,8 @@ pub struct CompiledNoise {
     pub layer_hash: u64,
     /// Sample-rate-specific Brown noise coefficient.
     pub brown_coefficient: f32,
+    /// Sample-rate-specific Brown noise RMS normalization gain.
+    pub brown_gain: f32,
 }
 
 /// Compiled deterministic excitation shared by physical generators.
@@ -278,6 +282,15 @@ pub enum CompiledPhysicalExciter {
         /// Explicit deterministic seed.
         seed: u64,
     },
+    /// A single asymmetric raised-cosine hammer strike.
+    Hammer {
+        /// Pulse duration in seconds.
+        duration_seconds: f32,
+        /// Low-pass brightness.
+        brightness: f32,
+        /// Normalized time of the pulse peak.
+        asymmetry: f32,
+    },
 }
 
 /// Dynamic parameters owned by a physical string generator.
@@ -289,6 +302,10 @@ pub struct CompiledPhysicalStringParameters {
     pub brightness: ParameterHandle,
     /// Dispersion stiffness handle.
     pub stiffness: ParameterHandle,
+    /// Polarization coupling handle.
+    pub coupling: ParameterHandle,
+    /// Body resonance blend handle.
+    pub body_resonance: ParameterHandle,
 }
 
 /// Compiled fractional-delay feedback string generator.
@@ -298,6 +315,8 @@ pub struct CompiledPhysicalString {
     pub exciter: CompiledPhysicalExciter,
     /// Dynamic parameter bindings.
     pub parameters: CompiledPhysicalStringParameters,
+    /// Normalized pluck position along the string.
+    pub pick_position: f32,
     /// Stable hash of the owning layer identifier.
     pub layer_hash: u64,
     /// Process-rate-derived safe frequency limit.
@@ -313,9 +332,13 @@ pub struct CompiledModalParameters {
     pub brightness: ParameterHandle,
     /// Decay handle.
     pub decay: ParameterHandle,
+    /// Strike position handle.
+    pub position: ParameterHandle,
+    /// Stereo width handle.
+    pub stereo_width: ParameterHandle,
 }
 
-/// Compiled `DaisySP` modal resonator generator.
+/// Compiled native modal resonator generator.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompiledModal {
     /// Deterministic note-start excitation.
@@ -382,6 +405,8 @@ pub struct CompiledFormantParameters {
     pub throat: ParameterHandle,
     /// Spectral amplitude slope handle.
     pub spectral_tilt: ParameterHandle,
+    /// Breath-noise amount handle.
+    pub aspiration: ParameterHandle,
 }
 
 /// Compiled static settings for one formant band.
@@ -417,6 +442,8 @@ pub struct CompiledFormant {
     pub parameters: CompiledFormantParameters,
     /// Shared lookup table used by all voices of this generator.
     pub sine_table: Arc<[f32]>,
+    /// Stable hash of the owning layer identifier.
+    pub layer_hash: u64,
 }
 
 /// Compiled sample configuration and prepared zones.
@@ -442,7 +469,12 @@ impl CompiledSample {
             .zones
             .iter()
             .filter_map(|zone| zone.source.as_deref())
-            .any(|source| matches!(source.channels, PreparedAudioChannels::Stereo { .. }))
+            .any(|source| {
+                matches!(
+                    source.audio().channels,
+                    PreparedAudioChannels::Stereo { .. }
+                )
+            })
         {
             GeneratorOutputMode::Stereo
         } else {
@@ -471,8 +503,8 @@ pub struct CompiledGranularParameters {
 /// Compiled granular generator and its shared prepared source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledGranular {
-    /// Prepared source shared by all voices.
-    pub source: Option<Arc<PreparedAudio>>,
+    /// Prepared source and octave pyramid shared by all voices.
+    pub source: Option<Arc<PreparedAudioSource>>,
     /// Asset path as written in the Definition.
     pub asset_path: String,
     /// Whether the Definition supplied an asset hash.
@@ -485,6 +517,8 @@ pub struct CompiledGranular {
     pub end_frame: usize,
     /// Dynamic parameter bindings.
     pub parameters: CompiledGranularParameters,
+    /// Grain window shape.
+    pub window: GranularWindow,
     /// Explicit deterministic grain seed.
     pub seed: u64,
     /// Stable hash of the owning layer identifier.
@@ -516,8 +550,8 @@ pub enum CompiledWaveSequenceStepPlayback {
 pub struct CompiledWaveSequenceStep {
     /// Stable Definition identifier.
     pub id: String,
-    /// Prepared source, absent when the asset or region is unavailable.
-    pub source: Option<Arc<PreparedAudio>>,
+    /// Prepared source and octave pyramid, absent when the asset or region is unavailable.
+    pub source: Option<Arc<PreparedAudioSource>>,
     /// Asset path as written in the Definition.
     pub asset_path: String,
     /// Inclusive region start in prepared frames.
@@ -565,7 +599,10 @@ impl CompiledWaveSequence {
     pub fn output_mode(&self) -> GeneratorOutputMode {
         if self.steps.iter().any(|step| {
             step.source.as_deref().is_some_and(|source| {
-                matches!(source.channels, PreparedAudioChannels::Stereo { .. })
+                matches!(
+                    source.audio().channels,
+                    PreparedAudioChannels::Stereo { .. }
+                )
             })
         }) {
             GeneratorOutputMode::Stereo
@@ -580,8 +617,8 @@ impl CompiledWaveSequence {
 pub struct CompiledSampleZone {
     /// Stable Definition identifier.
     pub id: String,
-    /// Prepared mono or stereo source, absent when the asset could not be loaded.
-    pub source: Option<Arc<PreparedAudio>>,
+    /// Prepared mono or stereo source and octave pyramid, absent when the asset could not be loaded.
+    pub source: Option<Arc<PreparedAudioSource>>,
     /// MIDI note represented by the source recording.
     pub root_note: u8,
     /// Whether MIDI note changes alter the sample playback pitch.
@@ -674,6 +711,8 @@ pub struct CompiledWavetable {
     pub phase_mode: PhaseMode,
     /// Initial phase.
     pub phase: f32,
+    /// Compile-time frame phase normalization.
+    pub frame_phase_mode: WavetableFramePhaseMode,
     /// Process-rate-derived frequency limit used for band selection.
     pub effective_max_frequency: f32,
     /// Generator parameter bindings.
@@ -859,11 +898,15 @@ pub enum CompiledSampleTime {
     FixedStretch {
         /// Output duration divided by source duration.
         duration_ratio: f64,
+        /// Shared formant and spectral controls.
+        options: SampleStretchOptions,
     },
     /// Derive the output ratio from the process tempo.
     TempoSync {
         /// Source tempo in beats per minute.
         source_bpm: f64,
+        /// Shared formant and spectral controls.
+        options: SampleStretchOptions,
     },
 }
 
@@ -873,15 +916,60 @@ impl CompiledSampleTime {
     pub const fn uses_stretch(self) -> bool {
         !matches!(self, Self::Resample)
     }
+
+    /// Return the shared stretch controls for stretched modes.
+    #[must_use]
+    pub const fn stretch_options(self) -> Option<SampleStretchOptions> {
+        match self {
+            Self::Resample => None,
+            Self::FixedStretch { options, .. } | Self::TempoSync { options, .. } => Some(options),
+        }
+    }
 }
 
-/// Latency reported by one prepared stretch backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CompiledStretchLatency {
+/// Latency reported by one prepared stretch preset.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CompiledStretchPresetLatency {
     /// Input-side latency in frames.
     pub input_frames: usize,
     /// Output-side latency in frames.
     pub output_frames: usize,
+}
+
+/// Latency reported by the stretch presets prepared for a Sample Generator.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompiledStretchLatency {
+    /// Per-preset measurements ordered Default, Percussive, Pad.
+    pub(crate) presets: [Option<CompiledStretchPresetLatency>; 3],
+}
+
+impl CompiledStretchLatency {
+    /// Return the measurement for one preset, or `None` when it is unused.
+    #[must_use]
+    pub(crate) fn for_preset(
+        self,
+        preset: SampleStretchPreset,
+    ) -> Option<CompiledStretchPresetLatency> {
+        self.presets[preset.index()]
+    }
+
+    /// Return the largest prepared input latency.
+    #[must_use]
+    pub(crate) fn max_input_frames(self) -> usize {
+        self.presets
+            .iter()
+            .flatten()
+            .fold(0, |maximum, latency| maximum.max(latency.input_frames))
+    }
+
+    /// Return the largest prepared output latency.
+    #[must_use]
+    pub(crate) fn max_output_frames(self) -> usize {
+        self.presets
+            .iter()
+            .flatten()
+            .fold(0, |maximum, latency| maximum.max(latency.output_frames))
+    }
 }
 
 /// Compiled Round Robin group.
@@ -1000,13 +1088,17 @@ pub(super) fn compile_generator(
                 unison: Arc::new(unison),
             })
         }
-        GeneratorDefinition::Noise(noise) => CompiledGenerator::Noise(CompiledNoise {
-            color: noise.color,
-            seed: noise.seed,
-            correlation: generator_parameter_handle(catalog, layer_id, NOISE_CORRELATION),
-            layer_hash: source_id_hash(layer_id),
-            brown_coefficient: brown_noise_coefficient(sample_rate),
-        }),
+        GeneratorDefinition::Noise(noise) => {
+            let brown_coefficient = brown_noise_coefficient(sample_rate);
+            CompiledGenerator::Noise(CompiledNoise {
+                color: noise.color,
+                seed: noise.seed,
+                correlation: generator_parameter_handle(catalog, layer_id, NOISE_CORRELATION),
+                layer_hash: source_id_hash(layer_id),
+                brown_coefficient,
+                brown_gain: brown_noise_gain(brown_coefficient),
+            })
+        }
         GeneratorDefinition::PhysicalString(physical_string) => CompiledGenerator::PhysicalString(
             compile_physical_string(physical_string, layer_id, catalog, sample_rate),
         ),
@@ -1102,6 +1194,15 @@ fn compile_physical_exciter(exciter: PhysicalExciterDefinition) -> CompiledPhysi
             brightness,
             seed,
         },
+        PhysicalExciterDefinition::Hammer {
+            duration_seconds,
+            brightness,
+            asymmetry,
+        } => CompiledPhysicalExciter::Hammer {
+            duration_seconds,
+            brightness,
+            asymmetry,
+        },
     }
 }
 
@@ -1121,7 +1222,14 @@ fn compile_physical_string(
             ),
             brightness: generator_parameter_handle(catalog, layer_id, PHYSICAL_STRING_BRIGHTNESS),
             stiffness: generator_parameter_handle(catalog, layer_id, PHYSICAL_STRING_STIFFNESS),
+            coupling: generator_parameter_handle(catalog, layer_id, PHYSICAL_STRING_COUPLING),
+            body_resonance: generator_parameter_handle(
+                catalog,
+                layer_id,
+                PHYSICAL_STRING_BODY_RESONANCE,
+            ),
         },
+        pick_position: value.pick_position,
         layer_hash: source_id_hash(layer_id),
         effective_max_frequency: effective_max_frequency(
             sample_rate,
@@ -1143,6 +1251,8 @@ fn compile_modal(
             structure: generator_parameter_handle(catalog, layer_id, MODAL_STRUCTURE),
             brightness: generator_parameter_handle(catalog, layer_id, MODAL_BRIGHTNESS),
             decay: generator_parameter_handle(catalog, layer_id, MODAL_DECAY),
+            position: generator_parameter_handle(catalog, layer_id, MODAL_POSITION),
+            stereo_width: generator_parameter_handle(catalog, layer_id, MODAL_STEREO_WIDTH),
         },
         layer_hash: source_id_hash(layer_id),
         effective_max_frequency: effective_max_frequency(
@@ -1236,8 +1346,10 @@ fn compile_formant(
             formant_shift: generator_parameter_handle(catalog, layer_id, FORMANT_SHIFT),
             throat: generator_parameter_handle(catalog, layer_id, FORMANT_THROAT),
             spectral_tilt: generator_parameter_handle(catalog, layer_id, FORMANT_SPECTRAL_TILT),
+            aspiration: generator_parameter_handle(catalog, layer_id, FORMANT_ASPIRATION),
         },
         sine_table: build_sine_table(),
+        layer_hash: source_id_hash(layer_id),
     }
 }
 
@@ -1247,6 +1359,7 @@ pub(crate) struct WavetableAssetCacheKey {
     sha256: Option<String>,
     frame_length: usize,
     channel_mode: MonoChannelMode,
+    frame_phase_mode: WavetableFramePhaseMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1262,6 +1375,7 @@ fn prepare_cached_wavetable(
     definition_base_dir: &Path,
     frame_length: usize,
     channel_mode: MonoChannelMode,
+    frame_phase_mode: WavetableFramePhaseMode,
     asset_cache: &mut HashMap<
         WavetableAssetCacheKey,
         Result<PreparedWavetableAsset, WavetablePreparationError>,
@@ -1277,12 +1391,18 @@ fn prepare_cached_wavetable(
             .map(|value| value.to_ascii_lowercase()),
         frame_length,
         channel_mode,
+        frame_phase_mode,
     };
     if let Some(result) = asset_cache.get(&key) {
         return result.clone();
     }
-    let result =
-        prepare_wavetable_asset(reference, definition_base_dir, frame_length, channel_mode);
+    let result = prepare_wavetable_asset(
+        reference,
+        definition_base_dir,
+        frame_length,
+        channel_mode,
+        frame_phase_mode,
+    );
     asset_cache.insert(key, result.clone());
     result
 }
@@ -1339,6 +1459,7 @@ fn compile_wavetable(
         definition_base_dir,
         usize::from(wavetable.frame_length),
         wavetable.channel_mode,
+        wavetable.frame_phase_mode,
         asset_cache,
         &asset_path,
         diagnostics,
@@ -1357,6 +1478,7 @@ fn compile_wavetable(
         frame_length: usize::from(wavetable.frame_length),
         phase_mode: wavetable.phase_mode,
         phase: wavetable.phase,
+        frame_phase_mode: wavetable.frame_phase_mode,
         effective_max_frequency: effective_max_frequency(sample_rate, BASIC_FREQUENCY_LIMIT_RATIO),
         parameters: CompiledWavetableParameters {
             position,
@@ -1638,11 +1760,13 @@ fn operator_parameter_handle(
         .expect("operator parameter catalog entry exists")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_compiled_wavetable(
     reference: &crate::definition::AssetReference,
     definition_base_dir: &Path,
     frame_length: usize,
     channel_mode: MonoChannelMode,
+    frame_phase_mode: WavetableFramePhaseMode,
     asset_cache: &mut HashMap<
         WavetableAssetCacheKey,
         Result<PreparedWavetableAsset, WavetablePreparationError>,
@@ -1655,6 +1779,7 @@ fn prepare_compiled_wavetable(
         definition_base_dir,
         frame_length,
         channel_mode,
+        frame_phase_mode,
         asset_cache,
     );
     match result {
@@ -1720,7 +1845,6 @@ fn report_wavetable_preparation_error(
     diagnostics.push(diagnostic);
 }
 
-#[allow(clippy::too_many_lines)]
 #[allow(clippy::too_many_arguments)]
 fn compile_granular(
     granular: &GranularDefinition,
@@ -1768,7 +1892,7 @@ fn compile_granular(
                     && region_end <= prepared.audio.frames
                     && region_end - region_start >= 2
                 {
-                    source = Some(Arc::clone(&prepared.audio));
+                    source = Some(prepared.source());
                     start_frame = region_start;
                     end_frame = region_end;
                 } else {
@@ -1806,14 +1930,13 @@ fn compile_granular(
             randomness: generator_parameter_handle(catalog, layer_id, GRAIN_RANDOMNESS),
             pan_spread: generator_parameter_handle(catalog, layer_id, GRAIN_PAN_SPREAD),
         },
+        window: granular.window,
         seed: granular.seed,
         layer_hash: source_id_hash(layer_id),
         grain_pool_limit: GRANULAR_GRAIN_POOL_LIMIT,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_lines)]
 fn compile_wave_sequence(
     sequence: &WaveSequenceDefinition,
     layer_index: usize,
@@ -1875,7 +1998,7 @@ fn compile_wave_sequence(
                         {
                             compiled.start_frame = start_frame;
                             compiled.end_frame = end_frame;
-                            compiled.source = Some(Arc::clone(&prepared.audio));
+                            compiled.source = Some(prepared.source());
                         } else {
                             diagnostics.push(
                                 Diagnostic::error(
@@ -1993,7 +2116,7 @@ fn compile_sample(
                     diagnostics,
                 ) {
                     compiled.playback = playback;
-                    compiled.source = Some(Arc::clone(&prepared.audio));
+                    compiled.source = Some(prepared.source());
                 }
             }
             Err(error) => {
@@ -2049,19 +2172,25 @@ fn compile_sample(
         .collect::<Vec<_>>()
         .into_boxed_slice();
 
-    let stretch_latency = if sample
-        .zones
-        .iter()
-        .any(|zone| zone.playback.time != SampleTimeDefinition::Resample)
-    {
+    let mut used_presets = Vec::new();
+    for zone in &sample.zones {
+        let Some(options) = zone.playback.time.stretch_options() else {
+            continue;
+        };
+        if !used_presets.contains(&options.preset) {
+            used_presets.push(options.preset);
+        }
+    }
+    let stretch_latency = if used_presets.is_empty() {
+        None
+    } else {
         compile_stretch_latency(
             sample_rate,
             max_block_size,
+            &used_presets,
             &format!("layers[{layer_index}].generator.sample"),
             diagnostics,
         )
-    } else {
-        None
     };
 
     CompiledSample {
@@ -2092,7 +2221,7 @@ fn compile_sample_normalization(
                 };
                 let zone_path = format!("{sample_path}.zones[{index}]");
                 let Some(normalize_gain_db) = normalization_gain_db(
-                    source,
+                    source.audio(),
                     zone.playback,
                     normalization.measure,
                     normalization.target_db,
@@ -2141,7 +2270,7 @@ fn compile_sample_normalization(
                 return;
             };
             let Some(normalize_gain_db) = normalization_gain_db(
-                source,
+                source.audio(),
                 reference.playback,
                 normalization.measure,
                 normalization.target_db,
@@ -2175,7 +2304,7 @@ fn normalization_gain_db(
 ) -> Option<f32> {
     let measured = measure_audio_region(source, playback.start_frame, playback.end_frame, measure)?;
     #[allow(clippy::cast_possible_truncation)]
-    let measured_db = (20.0 * measured.log10()) as f32;
+    let measured_db = level_to_db(measured as f32);
     let gain_db = target_db - measured_db;
     let linear = db_to_linear(gain_db);
     (gain_db.is_finite() && linear.is_finite() && linear > 0.0).then_some(gain_db)
@@ -2204,81 +2333,109 @@ fn apply_sample_normalization(
     zone.gain_linear = gain_linear;
 }
 
+/// Map a Definition stretch preset to its native analysis window.
+pub(crate) fn stretch_backend_preset(
+    preset: SampleStretchPreset,
+) -> sonalloy_dsp_sys::StretchPreset {
+    match preset {
+        SampleStretchPreset::Default => sonalloy_dsp_sys::StretchPreset::Default,
+        SampleStretchPreset::Percussive => sonalloy_dsp_sys::StretchPreset::Percussive,
+        SampleStretchPreset::Pad => sonalloy_dsp_sys::StretchPreset::Pad,
+    }
+}
+
 fn compile_stretch_latency(
     sample_rate: f64,
     max_block_size: usize,
+    presets: &[SampleStretchPreset],
     path: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledStretchLatency> {
     let Some(max_input_frames) = max_block_size.checked_mul(2) else {
-        diagnostics.push(
-            Diagnostic::error(
-                DiagnosticCode::StretchBackendFailure,
-                "stretch input capacity overflows the process frame counter",
-            )
-            .with_path(path),
+        report_stretch_failure(
+            diagnostics,
+            path,
+            "stretch input capacity overflows the process frame counter",
+            None,
         );
         return None;
     };
-    let mut backend = match sonalloy_dsp_sys::DspStretch::new() {
-        Ok(backend) => backend,
-        Err(error) => {
-            diagnostics.push(
-                Diagnostic::error(
-                    DiagnosticCode::StretchBackendFailure,
+    let mut latency = CompiledStretchLatency::default();
+    for preset in presets {
+        let mut backend = match sonalloy_dsp_sys::DspStretch::new() {
+            Ok(backend) => backend,
+            Err(error) => {
+                report_stretch_failure(
+                    diagnostics,
+                    path,
                     "stretch backend allocation failed",
-                )
-                .with_path(path)
-                .with_detail(error.to_string()),
-            );
-            return None;
-        }
-    };
-    if let Err(error) = backend.prepare(2, sample_rate, max_input_frames, max_block_size) {
-        diagnostics.push(
-            Diagnostic::error(
-                DiagnosticCode::StretchBackendFailure,
+                    Some(error.to_string()),
+                );
+                return None;
+            }
+        };
+        if let Err(error) = backend.prepare(
+            2,
+            sample_rate,
+            stretch_backend_preset(*preset),
+            max_input_frames,
+            max_block_size,
+        ) {
+            report_stretch_failure(
+                diagnostics,
+                path,
                 "stretch backend preparation failed",
-            )
-            .with_path(path)
-            .with_detail(error.to_string()),
-        );
-        return None;
-    }
-    let input_frames = match backend.input_latency() {
-        Ok(value) => value,
-        Err(error) => {
-            diagnostics.push(
-                Diagnostic::error(
-                    DiagnosticCode::StretchBackendFailure,
+                Some(error.to_string()),
+            );
+            return None;
+        }
+        let input_frames = match backend.input_latency() {
+            Ok(value) => value,
+            Err(error) => {
+                report_stretch_failure(
+                    diagnostics,
+                    path,
                     "stretch input latency is unavailable",
-                )
-                .with_path(path)
-                .with_detail(error.to_string()),
-            );
-            return None;
-        }
-    };
-    let output_frames = match backend.output_latency() {
-        Ok(value) => value,
-        Err(error) => {
-            diagnostics.push(
-                Diagnostic::error(
-                    DiagnosticCode::StretchBackendFailure,
+                    Some(error.to_string()),
+                );
+                return None;
+            }
+        };
+        let output_frames = match backend.output_latency() {
+            Ok(value) => value,
+            Err(error) => {
+                report_stretch_failure(
+                    diagnostics,
+                    path,
                     "stretch output latency is unavailable",
-                )
-                .with_path(path)
-                .with_detail(error.to_string()),
-            );
-            return None;
-        }
-    };
-    Some(CompiledStretchLatency {
-        input_frames,
-        output_frames,
-    })
+                    Some(error.to_string()),
+                );
+                return None;
+            }
+        };
+        latency.presets[preset.index()] = Some(CompiledStretchPresetLatency {
+            input_frames,
+            output_frames,
+        });
+    }
+    Some(latency)
 }
 
+fn report_stretch_failure(
+    diagnostics: &mut Vec<Diagnostic>,
+    path: &str,
+    message: &str,
+    detail: Option<String>,
+) {
+    let diagnostic =
+        Diagnostic::error(DiagnosticCode::StretchBackendFailure, message).with_path(path);
+    diagnostics.push(match detail {
+        Some(detail) => diagnostic.with_detail(detail),
+        None => diagnostic,
+    });
+}
+
+#[allow(clippy::too_many_lines)]
 fn compile_sample_playback(
     zone: &SampleZoneDefinition,
     source_frames: usize,
@@ -2374,11 +2531,18 @@ fn compile_sample_playback(
         loop_region,
         time: match zone.playback.time {
             SampleTimeDefinition::Resample => CompiledSampleTime::Resample,
-            SampleTimeDefinition::FixedStretch { ratio } => CompiledSampleTime::FixedStretch {
-                duration_ratio: f64::from(ratio),
-            },
-            SampleTimeDefinition::TempoSync { source_bpm } => CompiledSampleTime::TempoSync {
+            SampleTimeDefinition::FixedStretch { ratio, stretch } => {
+                CompiledSampleTime::FixedStretch {
+                    duration_ratio: f64::from(ratio),
+                    options: stretch,
+                }
+            }
+            SampleTimeDefinition::TempoSync {
+                source_bpm,
+                stretch,
+            } => CompiledSampleTime::TempoSync {
                 source_bpm: f64::from(source_bpm),
+                options: stretch,
             },
         },
     })

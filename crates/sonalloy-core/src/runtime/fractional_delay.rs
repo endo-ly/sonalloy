@@ -31,37 +31,20 @@ impl FractionalDelayReader {
         self.y1 = 0.0;
         self.y2 = 0.0;
     }
+}
 
-    /// Effective phase delay of the selected allpass interpolation.
-    ///
-    /// Cubic interpolation reports `None` because its phase response is not
-    /// modelled here.
-    pub(crate) fn phase_delay(&self, delay_frames: f32, omega_rad: f64) -> Option<f64> {
-        let terms = match self.mode {
-            DelayInterpolationMode::Cubic => return None,
-            DelayInterpolationMode::Thiran1 => thiran1_terms(delay_frames).ok()?,
-            DelayInterpolationMode::Thiran2 => thiran2_terms(delay_frames).ok()?,
-        };
-        #[allow(clippy::cast_precision_loss)]
-        let integer_delay = terms.integer_delay as f64;
-        let phase_delay = if terms.second_order {
-            allpass_phase_delay(
-                &[terms.a2, terms.a1, 1.0],
-                &[1.0, terms.a1, terms.a2],
-                omega_rad,
-            )
-        } else {
-            allpass_phase_delay(&[terms.a1, 1.0], &[1.0, terms.a1], omega_rad)
-        };
-        Some(integer_delay + phase_delay)
-    }
+/// Exact phase delay of the first-order Thiran allpass at `omega_rad`.
+pub(crate) fn thiran1_phase_delay(delay_frames: f32, omega_rad: f64) -> Result<f64, ProcessError> {
+    let terms = thiran1_terms(delay_frames)?;
+    #[allow(clippy::cast_precision_loss)]
+    let integer_delay = terms.integer_delay as f64;
+    Ok(integer_delay + allpass_phase_delay(&[terms.a1, 1.0], &[1.0, terms.a1], omega_rad))
 }
 
 struct ThiranTerms {
     integer_delay: usize,
     a1: f32,
     a2: f32,
-    second_order: bool,
 }
 
 fn thiran1_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
@@ -76,7 +59,6 @@ fn thiran1_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
         integer_delay,
         a1: (1.0 - fraction) / (1.0 + fraction),
         a2: 0.0,
-        second_order: false,
     })
 }
 
@@ -92,7 +74,6 @@ fn thiran2_terms(delay_frames: f32) -> Result<ThiranTerms, ProcessError> {
         integer_delay,
         a1: -2.0 * (fraction - 2.0) / (fraction + 1.0),
         a2: (fraction - 1.0) * (fraction - 2.0) / ((fraction + 1.0) * (fraction + 2.0)),
-        second_order: true,
     })
 }
 

@@ -18,6 +18,7 @@ pub(crate) struct NoiseRuntime {
     seed: u64,
     layer_hash: u64,
     brown_coefficient: f32,
+    brown_gain: f32,
     shared: NoiseStream,
     left: NoiseStream,
     right: NoiseStream,
@@ -30,6 +31,7 @@ impl NoiseRuntime {
             seed: compiled.seed,
             layer_hash: compiled.layer_hash,
             brown_coefficient: compiled.brown_coefficient,
+            brown_gain: compiled.brown_gain,
             shared: NoiseStream::new(1),
             left: NoiseStream::new(2),
             right: NoiseStream::new(3),
@@ -68,9 +70,15 @@ impl NoiseRuntime {
         for index in 0..frames {
             #[allow(clippy::cast_precision_loss)]
             let correlation = correlation.value_at(index, frames);
-            let shared = self.shared.next(self.color, self.brown_coefficient);
-            let independent_left = self.left.next(self.color, self.brown_coefficient);
-            let independent_right = self.right.next(self.color, self.brown_coefficient);
+            let shared = self
+                .shared
+                .next(self.color, self.brown_coefficient, self.brown_gain);
+            let independent_left =
+                self.left
+                    .next(self.color, self.brown_coefficient, self.brown_gain);
+            let independent_right =
+                self.right
+                    .next(self.color, self.brown_coefficient, self.brown_gain);
             let shared_gain = correlation.sqrt();
             let independent_gain = (1.0 - correlation).sqrt();
             left[index] = shared.mul_add(shared_gain, independent_left * independent_gain);
@@ -105,29 +113,35 @@ struct NoiseStream {
     pink_rows: [f32; PINK_ROWS],
     pink_sum: f32,
     pink_counter: u32,
+    pink_gain: f32,
     brown_state: f32,
 }
 
 impl NoiseStream {
     fn new(seed: u64) -> Self {
+        #[allow(clippy::cast_precision_loss)]
+        let pink_gain = 1.0 / (PINK_ROWS as f32 + 1.0).sqrt();
         Self {
             random: Prng::new(seed),
             pink_rows: [0.0; PINK_ROWS],
             pink_sum: 0.0,
             pink_counter: 0,
+            pink_gain,
             brown_state: 0.0,
         }
     }
 
     fn reset(&mut self, seed: u64) {
         self.random = Prng::new(seed);
-        self.pink_rows.fill(0.0);
-        self.pink_sum = 0.0;
+        for row in &mut self.pink_rows {
+            *row = self.random.next_bipolar();
+        }
+        self.pink_sum = self.pink_rows.iter().sum();
         self.pink_counter = 0;
         self.brown_state = 0.0;
     }
 
-    fn next(&mut self, color: NoiseColor, brown_coefficient: f32) -> f32 {
+    fn next(&mut self, color: NoiseColor, brown_coefficient: f32, brown_gain: f32) -> f32 {
         let white = self.random.next_bipolar();
         match color {
             NoiseColor::White => white,
@@ -138,7 +152,7 @@ impl NoiseStream {
                 if self.brown_state.abs() < BROWN_ZERO_THRESHOLD {
                     self.brown_state = 0.0;
                 }
-                self.brown_state
+                self.brown_state * brown_gain
             }
         }
     }
@@ -151,7 +165,7 @@ impl NoiseStream {
         let replacement = self.random.next_bipolar();
         self.pink_sum += replacement - self.pink_rows[row];
         self.pink_rows[row] = replacement;
-        (self.pink_sum + white) * (1.0 / 17.0)
+        (self.pink_sum + white) * self.pink_gain
     }
 }
 
@@ -186,7 +200,9 @@ mod tests {
     use crate::compiler::CompiledNoise;
     use crate::definition::NoiseColor;
     use crate::parameter::ParameterHandle;
+    use crate::runtime::dsp::level_to_db;
     use crate::runtime::modulation::ValueSpan;
+    use crate::runtime::processor::test_support::rms;
 
     fn compiled_noise(color: NoiseColor, seed: u64) -> CompiledNoise {
         CompiledNoise {
@@ -195,6 +211,7 @@ mod tests {
             correlation: ParameterHandle::new(0),
             layer_hash: 0x1234_5678_9abc_def0,
             brown_coefficient: 0.997,
+            brown_gain: 25.0,
         }
     }
 
@@ -202,10 +219,52 @@ mod tests {
     fn colors_produce_finite_bounded_samples() {
         for color in [NoiseColor::White, NoiseColor::Pink, NoiseColor::Brown] {
             let mut stream = NoiseStream::new(42);
-            let samples: Vec<_> = (0..4096).map(|_| stream.next(color, 0.997)).collect();
+            let samples: Vec<_> = (0..4096).map(|_| stream.next(color, 0.997, 25.0)).collect();
             assert!(samples.iter().all(|sample| sample.is_finite()));
-            assert!(samples.iter().all(|sample| (-1.0..=1.0).contains(sample)));
         }
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation)]
+    fn every_color_matches_the_white_rms_at_supported_rates() {
+        for sample_rate in [44_100.0_f64, 48_000.0, 96_000.0] {
+            let alpha = (-std::f64::consts::TAU * 20.0 / sample_rate).exp() as f32;
+            let brown_gain = ((1.0 + alpha) / (1.0 - alpha)).sqrt();
+            for color in [NoiseColor::White, NoiseColor::Pink, NoiseColor::Brown] {
+                let mut estimate = 0.0_f32;
+                for seed in [9_u64, 10, 11, 12] {
+                    let mut stream = NoiseStream::new(seed);
+                    let samples: Vec<f32> = (0..200_000)
+                        .map(|_| stream.next(color, alpha, brown_gain))
+                        .collect();
+                    estimate += rms(&samples[samples.len() / 2..]);
+                }
+                let steady = estimate / 4.0;
+                assert!(
+                    (steady - 0.577_35).abs() <= 0.03,
+                    "{color:?} at {sample_rate}: rms {steady}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pink_warm_start_matches_the_steady_rms_immediately() {
+        let mut window = Vec::new();
+        let mut steady = Vec::new();
+        for seed in 1..=32_u64 {
+            let mut stream = NoiseStream::new(seed);
+            stream.reset(seed);
+            window.extend((0..64).map(|_| stream.next(NoiseColor::Pink, 0.997, 1.0)));
+            steady.extend((0..4_096).map(|_| stream.next(NoiseColor::Pink, 0.997, 1.0)));
+        }
+        let window_rms = rms(&window);
+        let steady_rms = rms(&steady[steady.len() / 2..]);
+        let deviation_db = level_to_db(window_rms / steady_rms);
+        assert!(
+            deviation_db.abs() < 3.0,
+            "warm start deviates {deviation_db} dB"
+        );
     }
 
     #[test]

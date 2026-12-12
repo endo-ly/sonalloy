@@ -42,7 +42,7 @@ fn result_from_code(code: i32) -> Result<(), DspModalResonatorError> {
     }
 }
 
-/// Safe owner of one opaque `DaisySP` modal resonator.
+/// Safe owner of one opaque native modal resonator.
 pub struct DspModalResonator {
     handle: NonNull<ffi::DspModalResonator>,
     prepared: bool,
@@ -102,12 +102,12 @@ impl DspModalResonator {
         result_from_code(code)
     }
 
-    /// Process an input buffer in place while ramping the modal parameters.
+    /// Process planar input into stereo output while ramping the modal parameters.
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid endpoints, an unprepared resonator, or a native failure.
-    /// The buffer is cleared on failure.
+    /// Returns an error for invalid endpoints, mismatched buffers, an unprepared resonator,
+    /// or a native failure. The outputs are cleared on failure.
     #[allow(clippy::too_many_arguments)]
     pub fn process_ramp(
         &mut self,
@@ -119,22 +119,50 @@ impl DspModalResonator {
         end_brightness: f32,
         start_decay: f32,
         end_decay: f32,
-        buffer: &mut [f32],
+        start_position: f32,
+        end_position: f32,
+        start_stereo_width: f32,
+        end_stereo_width: f32,
+        input: &[f32],
+        output_left: &mut [f32],
+        output_right: &mut [f32],
     ) -> Result<(), DspModalResonatorError> {
         if !self.prepared {
-            buffer.fill(0.0);
+            output_left.fill(0.0);
+            output_right.fill(0.0);
             return Err(DspModalResonatorError::NotPrepared);
         }
-        let frames = u32::try_from(buffer.len()).map_err(|_| {
-            buffer.fill(0.0);
-            DspModalResonatorError::InvalidArgument
-        })?;
-        if buffer.is_empty() {
+        let frames = input.len();
+        if output_left.len() != frames || output_right.len() != frames {
+            output_left.fill(0.0);
+            output_right.fill(0.0);
+            return Err(DspModalResonatorError::InvalidArgument);
+        }
+        if input
+            .iter()
+            .chain(output_left.iter())
+            .chain(output_right.iter())
+            .any(|sample| !sample.is_finite())
+        {
+            output_left.fill(0.0);
+            output_right.fill(0.0);
+            return Err(DspModalResonatorError::NonFinite);
+        }
+        let Ok(frames) = u32::try_from(frames) else {
+            output_left.fill(0.0);
+            output_right.fill(0.0);
+            return Err(DspModalResonatorError::InvalidArgument);
+        };
+        if frames == 0 {
             return Ok(());
         }
         let code = unsafe {
             ffi::sonalloy_dsp_modal_resonator_process_ramp(
                 self.handle.as_ptr(),
+                input.as_ptr(),
+                output_left.as_mut_ptr(),
+                output_right.as_mut_ptr(),
+                frames,
                 start_frequency_hz,
                 end_frequency_hz,
                 start_structure,
@@ -143,13 +171,16 @@ impl DspModalResonator {
                 end_brightness,
                 start_decay,
                 end_decay,
-                buffer.as_mut_ptr(),
-                frames,
+                start_position,
+                end_position,
+                start_stereo_width,
+                end_stereo_width,
             )
         };
         let result = result_from_code(code);
         if result.is_err() {
-            buffer.fill(0.0);
+            output_left.fill(0.0);
+            output_right.fill(0.0);
         }
         result
     }
@@ -172,15 +203,39 @@ mod tests {
         fn sonalloy_dsp_test_arm_modal_process_exception(handle: *mut ffi::DspModalResonator);
     }
 
+    fn impulse(frames: usize) -> Vec<f32> {
+        let mut input = vec![0.0; frames];
+        input[0] = 1.0;
+        input
+    }
+
+    fn process(resonator: &mut DspModalResonator, input: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let mut left = vec![0.0; input.len()];
+        let mut right = vec![0.0; input.len()];
+        resonator
+            .process_ramp(
+                440.0, 440.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.15, 0.15, 0.6, 0.6, input, &mut left,
+                &mut right,
+            )
+            .expect("modal processing");
+        (left, right)
+    }
+
     #[test]
     fn lifecycle_and_mode_contract_are_enforced() {
         let mut resonator = DspModalResonator::new().expect("modal resonator allocation");
-        let mut output = [1.0_f32; 4];
+        let input = [1.0_f32; 4];
+        let mut left = [1.0_f32; 4];
+        let mut right = [1.0_f32; 4];
         assert_eq!(
-            resonator.process_ramp(440.0, 440.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, &mut output,),
+            resonator.process_ramp(
+                440.0, 440.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.15, 0.15, 0.6, 0.6, &input,
+                &mut left, &mut right,
+            ),
             Err(DspModalResonatorError::NotPrepared)
         );
-        assert!(output.iter().all(|sample| *sample == 0.0));
+        assert!(left.iter().all(|sample| *sample == 0.0));
+        assert!(right.iter().all(|sample| *sample == 0.0));
         assert_eq!(resonator.prepare(48_000.0, 4), Ok(()));
         assert_eq!(
             resonator.prepare(48_000.0, 6),
@@ -189,33 +244,59 @@ mod tests {
     }
 
     #[test]
-    fn processing_is_finite_and_reset_is_bit_exact() {
+    fn processing_is_finite_stereo_and_reset_is_bit_exact() {
         let mut resonator = DspModalResonator::new().expect("modal resonator allocation");
         resonator
             .prepare(48_000.0, 8)
             .expect("modal resonator preparation");
-        let mut first = [0.0_f32; 64];
-        first[0] = 1.0;
-        resonator
-            .process_ramp(440.0, 440.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, &mut first)
-            .expect("modal processing");
-        assert!(first.iter().all(|sample| sample.is_finite()));
-        resonator.reset().expect("modal reset");
-        let mut second = [0.0_f32; 64];
-        second[0] = 1.0;
-        resonator
-            .process_ramp(440.0, 440.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, &mut second)
-            .expect("modal processing after reset");
-        assert_eq!(
-            first
+        let input = impulse(256);
+        let (first_left, first_right) = process(&mut resonator, &input);
+        assert!(first_left.iter().all(|sample| sample.is_finite()));
+        assert!(first_right.iter().all(|sample| sample.is_finite()));
+        assert!(
+            first_left
                 .iter()
-                .map(|sample| sample.to_bits())
-                .collect::<Vec<_>>(),
-            second
-                .iter()
-                .map(|sample| sample.to_bits())
-                .collect::<Vec<_>>(),
+                .zip(&first_right)
+                .any(|(left, right)| left.to_bits() != right.to_bits())
         );
+        resonator.reset().expect("modal reset");
+        let (second_left, second_right) = process(&mut resonator, &input);
+        assert_eq!(first_left, second_left);
+        assert_eq!(first_right, second_right);
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn strike_position_attenuates_the_even_modes() {
+        let mut resonator = DspModalResonator::new().expect("modal resonator allocation");
+        resonator
+            .prepare(48_000.0, 8)
+            .expect("modal resonator preparation");
+        let input = impulse(4_096);
+        let mut magnitude_at = |position: f32| {
+            let mut left = vec![0.0; input.len()];
+            let mut right = vec![0.0; input.len()];
+            resonator
+                .process_ramp(
+                    440.0, 440.0, 0.5, 0.5, 0.6, 0.6, 0.9, 0.9, position, position, 0.0, 0.0,
+                    &input, &mut left, &mut right,
+                )
+                .expect("modal processing");
+            resonator.reset().expect("modal reset");
+            let frequency = 907.0_f64;
+            let mut real = 0.0;
+            let mut imaginary = 0.0;
+            for (index, sample) in left.iter().enumerate() {
+                let phase = std::f64::consts::TAU * frequency * index as f64 / 48_000.0;
+                real += f64::from(*sample) * phase.cos();
+                imaginary -= f64::from(*sample) * phase.sin();
+            }
+            real.hypot(imaginary)
+        };
+        let edge = magnitude_at(0.15);
+        let center = magnitude_at(0.5);
+        assert!(edge > 0.0);
+        assert!(center < edge * 0.25, "center {center}, edge {edge}");
     }
 
     #[test]
@@ -224,12 +305,38 @@ mod tests {
         resonator
             .prepare(48_000.0, 4)
             .expect("modal resonator preparation");
-        let mut output = [1.0_f32; 4];
+        let input = [0.0_f32; 4];
+        let mut left = [1.0_f32; 4];
+        let mut right = [1.0_f32; 4];
         assert_eq!(
-            resonator.process_ramp(440.0, 24_000.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, &mut output,),
+            resonator.process_ramp(
+                440.0, 24_000.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.15, 0.15, 0.6, 0.6, &input,
+                &mut left, &mut right,
+            ),
             Err(DspModalResonatorError::InvalidArgument)
         );
-        assert!(output.iter().all(|sample| *sample == 0.0));
+        assert!(left.iter().all(|sample| *sample == 0.0));
+        assert!(right.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn mismatched_output_lengths_are_rejected() {
+        let mut resonator = DspModalResonator::new().expect("modal resonator allocation");
+        resonator
+            .prepare(48_000.0, 4)
+            .expect("modal resonator preparation");
+        let input = [0.0_f32; 4];
+        let mut left = [1.0_f32; 4];
+        let mut right = [1.0_f32; 3];
+        assert_eq!(
+            resonator.process_ramp(
+                440.0, 440.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.15, 0.15, 0.6, 0.6, &input,
+                &mut left, &mut right,
+            ),
+            Err(DspModalResonatorError::InvalidArgument)
+        );
+        assert!(left.iter().all(|sample| *sample == 0.0));
+        assert!(right.iter().all(|sample| *sample == 0.0));
     }
 
     #[cfg(sonalloy_test_hooks)]
@@ -240,11 +347,17 @@ mod tests {
             .prepare(48_000.0, 4)
             .expect("modal resonator preparation");
         unsafe { sonalloy_dsp_test_arm_modal_process_exception(resonator.handle.as_ptr()) };
-        let mut output = [1.0_f32; 4];
+        let input = [0.0_f32; 4];
+        let mut left = [1.0_f32; 4];
+        let mut right = [1.0_f32; 4];
         assert_eq!(
-            resonator.process_ramp(440.0, 440.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, &mut output,),
+            resonator.process_ramp(
+                440.0, 440.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.15, 0.15, 0.6, 0.6, &input,
+                &mut left, &mut right,
+            ),
             Err(DspModalResonatorError::NativeException)
         );
-        assert!(output.iter().all(|sample| *sample == 0.0));
+        assert!(left.iter().all(|sample| *sample == 0.0));
+        assert!(right.iter().all(|sample| *sample == 0.0));
     }
 }

@@ -126,16 +126,22 @@ int32_t sonalloy_dsp_modal_resonator_prepare(
 int32_t sonalloy_dsp_modal_resonator_reset(sonalloy_dsp_modal_resonator* handle);
 int32_t sonalloy_dsp_modal_resonator_process_ramp(
     sonalloy_dsp_modal_resonator* handle,
-    float start_frequency_hz,
-    float end_frequency_hz,
-    float start_structure,
-    float end_structure,
-    float start_brightness,
-    float end_brightness,
-    float start_decay,
-    float end_decay,
-    float* buffer,
-    uint32_t frames
+    const float* input,
+    float* output_left,
+    float* output_right,
+    uint32_t frames,
+    float frequency_start,
+    float frequency_end,
+    float structure_start,
+    float structure_end,
+    float brightness_start,
+    float brightness_end,
+    float decay_start,
+    float decay_end,
+    float position_start,
+    float position_end,
+    float stereo_width_start,
+    float stereo_width_end
 );
 
 #ifdef SONALLOY_DSP_TEST_HOOKS
