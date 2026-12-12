@@ -1,5 +1,5 @@
 use crate::compiler::{CompiledDynamicsDetector, CompiledGateProcessor};
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 use crate::runtime::dsp::{
     StereoIntegerDelay, attack_release, db_to_linear, level_to_db, smoothstep,
 };
@@ -50,7 +50,7 @@ impl GateRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         for index in 0..frames {
@@ -66,12 +66,8 @@ impl GateRuntime {
                     (input_left, input_right)
                 };
             let input_level = detector_left.abs().max(detector_right.abs());
-            if !threshold.is_finite()
-                || !range.is_finite()
-                || !input_level.is_finite()
-                || !self.hysteresis_db.is_finite()
-            {
-                return Err(non_finite());
+            if !threshold.is_finite() || !range.is_finite() || !input_level.is_finite() {
+                return Err(ProcessError::non_finite());
             }
             self.detector = attack_release(
                 self.detector,
@@ -110,7 +106,7 @@ impl GateRuntime {
             }
             if !self.gate_state.is_finite() || !left[index].is_finite() || !right[index].is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -125,18 +121,6 @@ impl GateRuntime {
         if let Some(external_input) = self.external_input.as_mut() {
             external_input.reset();
         }
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

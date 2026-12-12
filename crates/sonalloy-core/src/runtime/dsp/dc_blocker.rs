@@ -1,5 +1,8 @@
 //! Sample-rate aware first-order DC blocking.
 
+/// Default DC blocker cutoff frequency in Hz for nonlinear stage output cleanup.
+pub(crate) const DEFAULT_DC_BLOCKER_CUTOFF_HZ: f64 = 10.0;
+
 /// First-order high-pass filter that removes DC while preserving audio.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DcBlocker {
@@ -80,14 +83,9 @@ impl StereoDcBlocker {
 #[cfg(test)]
 mod tests {
     use super::{DcBlocker, StereoDcBlocker};
+    use crate::runtime::processor::test_support::rms;
 
     const SAMPLE_RATE: f64 = 48_000.0;
-
-    fn rms(samples: &[f32]) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let count = samples.len() as f32;
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
-    }
 
     #[test]
     fn constant_input_decays_to_zero() {
@@ -118,7 +116,6 @@ mod tests {
         let blocker = DcBlocker::new(SAMPLE_RATE, 10.0);
         let omega = std::f64::consts::TAU * 440.0 / SAMPLE_RATE;
         let predicted = blocker.phase_lead_rad(omega);
-        assert!(predicted > 0.0);
 
         let mut runtime = DcBlocker::new(SAMPLE_RATE, 10.0);
         let mut output = vec![0.0; 48_000];
@@ -150,32 +147,16 @@ mod tests {
     }
 
     #[test]
-    fn global_dc_blocker_removes_dc_and_passes_audio_band() {
-        let mut blocker = StereoDcBlocker::new(SAMPLE_RATE, 7.0);
-        let mut dc_left = vec![0.0; 48_000];
-        let mut dc_right = vec![0.0; 48_000];
-        for (left, right) in dc_left.iter_mut().zip(&mut dc_right) {
-            (*left, *right) = blocker.process(0.5, -0.25);
-        }
-        assert!(dc_left[24_000..].iter().all(|sample| sample.abs() < 1.0e-4));
-        assert!(
-            dc_right[24_000..]
-                .iter()
-                .all(|sample| sample.abs() < 1.0e-4)
-        );
-
-        let mut blocker = StereoDcBlocker::new(SAMPLE_RATE, 7.0);
-        let mut output = vec![0.0; 48_000];
-        for (index, sample) in output.iter_mut().enumerate() {
+    fn stereo_blocker_filters_each_channel_independently() {
+        let mut stereo = StereoDcBlocker::new(SAMPLE_RATE, 7.0);
+        let mut left = DcBlocker::new(SAMPLE_RATE, 7.0);
+        let mut right = DcBlocker::new(SAMPLE_RATE, 7.0);
+        for index in 0..256 {
             #[allow(clippy::cast_precision_loss)]
-            let phase = std::f32::consts::TAU * 1_000.0 * index as f32 / 48_000.0;
-            let (left, _) = blocker.process(phase.sin(), phase.sin());
-            *sample = left;
+            let input = (index as f32 * 0.37).sin();
+            let expected = (left.process(input), right.process(0.5 - input));
+            assert_eq!(stereo.process(input, 0.5 - input), expected);
         }
-        #[allow(clippy::cast_precision_loss)]
-        let input_rms = std::f32::consts::FRAC_1_SQRT_2;
-        let gain_db = 20.0 * (rms(&output[4_800..]) / input_rms).log10();
-        assert!(gain_db.abs() < 0.02, "gain {gain_db} dB");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::compiler::CompiledLimiterProcessor;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 use crate::runtime::dsp::{
     ProgramDependentRelease, StereoIntegerDelay, TruePeakChannel, attack_release, db_to_linear,
     level_to_db,
@@ -55,13 +55,16 @@ impl LimiterRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
+        let constant_input_gain = input_gain_db
+            .is_constant()
+            .then(|| db_to_linear(input_gain_db.start));
         for index in 0..frames {
             let ceiling = ceiling_db.value_at(index, frames);
             let input_gain = input_gain_db.value_at(index, frames);
-            let input_gain_linear = db_to_linear(input_gain);
+            let input_gain_linear = constant_input_gain.unwrap_or_else(|| db_to_linear(input_gain));
             let pre_left = left[index] * input_gain_linear;
             let pre_right = right[index] * input_gain_linear;
             if !ceiling.is_finite()
@@ -69,7 +72,7 @@ impl LimiterRuntime {
                 || !pre_left.is_finite()
                 || !pre_right.is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let peak = if self.true_peak {
                 self.true_peak_left
@@ -98,12 +101,8 @@ impl LimiterRuntime {
             let smoothed_db = self.push_smoothed();
             let gain = db_to_linear(-smoothed_db);
             let (delayed_left, delayed_right) = self.delay.process(pre_left, pre_right);
-            let ceiling_linear = db_to_linear(ceiling);
-            left[index] = (delayed_left * gain).clamp(-ceiling_linear, ceiling_linear);
-            right[index] = (delayed_right * gain).clamp(-ceiling_linear, ceiling_linear);
-            if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
-            }
+            left[index] = ProcessError::finite(delayed_left * gain)?;
+            right[index] = ProcessError::finite(delayed_right * gain)?;
         }
         Ok(())
     }
@@ -184,18 +183,6 @@ impl FixedMaxDeque {
         self.head = 0;
         self.len = 0;
         self.sample_index = 0;
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::runtime::dsp::db_to_linear;
 use std::sync::Arc;
 
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex, num_complex::Complex};
@@ -6,7 +7,7 @@ use crate::compiler::convolution::{
     CONVOLUTION_DIRECT_TAPS, PreparedConvolutionDirect, PreparedConvolutionIr,
     PreparedConvolutionStage, PreparedConvolutionStageSpectra,
 };
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::ValueSpan;
 
@@ -56,10 +57,9 @@ impl ConvolutionRuntime {
     ) -> Result<Self, ProcessError> {
         if ir.prepared_frames == 0
             || ir.stages.is_empty()
-            || !sample_rate.is_finite()
             || (ir.sample_rate - f64::from(sample_rate)).abs() > 0.01
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let mut stages = Vec::with_capacity(ir.stages.len());
         for stage in &ir.stages {
@@ -81,18 +81,20 @@ impl ConvolutionRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
+        let constant_gain = gain_db.is_constant().then(|| db_to_linear(gain_db.start));
         for index in 0..left.len() {
-            let gain = 10.0_f32.powf(gain_db.value_at(index, left.len()) / 20.0);
+            let gain =
+                constant_gain.unwrap_or_else(|| db_to_linear(gain_db.value_at(index, left.len())));
             let mix = mix.value_at(index, left.len());
             if !gain.is_finite() || !mix.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let dry_left = left[index];
             let dry_right = right[index];
             if !dry_left.is_finite() || !dry_right.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.direct_left.push(dry_left);
             self.direct_right.push(dry_right);
@@ -109,7 +111,7 @@ impl ConvolutionRuntime {
             left[index] = dry_left * (1.0 - mix) + wet_left * gain * mix;
             right[index] = dry_right * (1.0 - mix) + wet_right * gain * mix;
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -186,7 +188,7 @@ impl ConvolutionStageRuntime {
             || stage.ir_offset < stage.block_size
             || !stage_spectra_lengths_match(&stage.spectra, partition_count)
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let bin_count = stage.fft_size / 2 + 1;
         let mut planner = RealFftPlanner::<f32>::new();
@@ -252,7 +254,7 @@ impl ConvolutionStageRuntime {
         if output_left.is_finite() && output_right.is_finite() {
             Ok((output_left, output_right))
         } else {
-            Err(non_finite())
+            Err(ProcessError::non_finite())
         }
     }
 
@@ -301,7 +303,7 @@ impl ConvolutionStageRuntime {
                 &mut self.inverse_output,
                 &mut self.scratch,
             )
-            .map_err(|_| invalid_state())?;
+            .map_err(|_| ProcessError::invalid_state())?;
         self.accumulate_inverse(output_start, false);
         self.inverse
             .process_with_scratch(
@@ -309,7 +311,7 @@ impl ConvolutionStageRuntime {
                 &mut self.inverse_output,
                 &mut self.scratch,
             )
-            .map_err(|_| invalid_state())?;
+            .map_err(|_| ProcessError::invalid_state())?;
         self.accumulate_inverse(output_start, true);
 
         self.accumulated_left.fill(Complex::new(0.0, 0.0));
@@ -322,7 +324,7 @@ impl ConvolutionStageRuntime {
         {
             Ok(())
         } else {
-            Err(non_finite())
+            Err(ProcessError::non_finite())
         }
     }
 
@@ -341,7 +343,7 @@ impl ConvolutionStageRuntime {
         };
         self.forward
             .process_with_scratch(&mut self.forward_input, output, &mut self.scratch)
-            .map_err(|_| invalid_state())
+            .map_err(|_| ProcessError::invalid_state())
     }
 
     fn accumulate_inverse(&mut self, start: usize, right: bool) {
@@ -421,18 +423,6 @@ fn product_at(
             input_left * ll[partition][bin] + input_right * rl[partition][bin],
             input_left * lr[partition][bin] + input_right * rr[partition][bin],
         ),
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

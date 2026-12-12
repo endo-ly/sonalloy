@@ -1,22 +1,22 @@
 use crate::definition::FrequencyShifterStereoMode;
-use crate::process::{ProcessError, ProcessorFailureKind};
-use crate::runtime::dsp::DcBlocker;
+use crate::process::ProcessError;
+use crate::runtime::dsp::StereoDcBlocker;
 
 use super::ValueSpan;
 
-#[allow(clippy::excessive_precision)]
+const DC_BLOCKER_CUTOFF_HZ: f64 = 15.0;
+
 const PATH_A_COEFFICIENTS: [f64; 4] = [
-    0.185_899_897_771_386_10,
-    0.777_642_351_083_718_26,
-    0.961_155_971_603_031_68,
-    0.994_142_268_610_002_32,
+    0.185_899_897_771_386_1,
+    0.777_642_351_083_718_3,
+    0.961_155_971_603_031_7,
+    0.994_142_268_610_002_3,
 ];
-#[allow(clippy::excessive_precision)]
 const PATH_B_COEFFICIENTS: [f64; 4] = [
-    0.528_742_574_478_977_32,
-    0.904_994_117_659_679_19,
-    0.984_506_367_120_116_74,
-    0.998_499_886_137_107_50,
+    0.528_742_574_478_977_3,
+    0.904_994_117_659_679_2,
+    0.984_506_367_120_116_7,
+    0.998_499_886_137_107_5,
 ];
 
 pub(crate) struct FrequencyShifterRuntime {
@@ -25,8 +25,7 @@ pub(crate) struct FrequencyShifterRuntime {
     left: FrequencyShifterChannel,
     right: FrequencyShifterChannel,
     phase: f64,
-    left_dc_blocker: DcBlocker,
-    right_dc_blocker: DcBlocker,
+    dc_blocker: StereoDcBlocker,
 }
 
 struct FrequencyShifterChannel {
@@ -106,22 +105,15 @@ impl AllPassSection {
 }
 
 impl FrequencyShifterRuntime {
-    pub(crate) fn new(
-        stereo_mode: FrequencyShifterStereoMode,
-        sample_rate: f32,
-    ) -> Result<Self, ProcessError> {
-        if !sample_rate.is_finite() || sample_rate <= 0.0 {
-            return Err(invalid_state());
-        }
-        Ok(Self {
+    pub(crate) fn new(stereo_mode: FrequencyShifterStereoMode, sample_rate: f32) -> Self {
+        Self {
             sample_rate,
             stereo_mode,
             left: FrequencyShifterChannel::new(),
             right: FrequencyShifterChannel::new(),
             phase: 0.0,
-            left_dc_blocker: DcBlocker::new(f64::from(sample_rate), 15.0),
-            right_dc_blocker: DcBlocker::new(f64::from(sample_rate), 15.0),
-        })
+            dc_blocker: StereoDcBlocker::new(f64::from(sample_rate), DC_BLOCKER_CUTOFF_HZ),
+        }
     }
 
     #[allow(clippy::cast_possible_truncation)]
@@ -133,18 +125,18 @@ impl FrequencyShifterRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for index in 0..left.len() {
             let shift = shift_hz.value_at(index, left.len());
             let mix = mix.value_at(index, left.len());
             if !shift.is_finite() || !mix.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let input_left = left[index];
             let input_right = right[index];
             if !input_left.is_finite() || !input_right.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let (in_phase_left, quadrature_left) = self.left.process(f64::from(input_left));
             let (in_phase_right, quadrature_right) = self.right.process(f64::from(input_right));
@@ -158,12 +150,12 @@ impl FrequencyShifterRuntime {
                     (in_phase_right * cosine + quadrature_right * sine) as f32
                 }
             };
-            let blocked_left = self.left_dc_blocker.process(shifted_left);
-            let blocked_right = self.right_dc_blocker.process(shifted_right);
+            let (blocked_left, blocked_right) =
+                self.dc_blocker.process(shifted_left, shifted_right);
             left[index] = input_left * (1.0 - mix) + blocked_left * mix;
             right[index] = input_right * (1.0 - mix) + blocked_right * mix;
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.phase =
                 (self.phase + f64::from(shift) / f64::from(self.sample_rate)).rem_euclid(1.0);
@@ -175,63 +167,41 @@ impl FrequencyShifterRuntime {
         self.left.reset();
         self.right.reset();
         self.phase = 0.0;
-        self.left_dc_blocker.reset();
-        self.right_dc_blocker.reset();
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
+        self.dc_blocker.reset();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::span;
+    use super::super::test_support::{sine as test_sine, span};
     use super::FrequencyShifterRuntime;
     use crate::definition::FrequencyShifterStereoMode;
 
     const SAMPLE_RATE: f32 = 48_000.0;
 
     fn sine(frequency: f32, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f32::consts::TAU * frequency * index as f32 / SAMPLE_RATE;
-                phase.sin()
-            })
-            .collect()
+        test_sine(
+            f64::from(frequency),
+            frames,
+            f64::from(SAMPLE_RATE),
+            1.0,
+            0.0,
+        )
     }
 
     fn energy_at_frequency(samples: &[f32], frequency: f32) -> f32 {
-        let slice = &samples[8_192..];
-        let omega = std::f32::consts::TAU * frequency / SAMPLE_RATE;
-        let (sine, cosine) = omega.sin_cos();
-        let (mut oscillator_sine, mut oscillator_cosine) = (0.0_f32, 1.0_f32);
-        let mut real = 0.0;
-        let mut imaginary = 0.0;
-        for sample in slice {
-            real += *sample * oscillator_cosine;
-            imaginary -= *sample * oscillator_sine;
-            let next_cosine = oscillator_cosine * cosine - oscillator_sine * sine;
-            oscillator_sine = oscillator_sine * cosine + oscillator_cosine * sine;
-            oscillator_cosine = next_cosine;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            (super::super::test_support::dft_amplitude(
+                &samples[8_192..],
+                f64::from(SAMPLE_RATE),
+                f64::from(frequency),
+            ) * 0.5) as f32
         }
-        #[allow(clippy::cast_precision_loss)]
-        let length = slice.len() as f32;
-        (real * real + imaginary * imaginary).sqrt() / length
     }
 
     fn render(input: &[f32], shift: f32, mode: FrequencyShifterStereoMode) -> (Vec<f32>, Vec<f32>) {
-        let mut runtime =
-            FrequencyShifterRuntime::new(mode, SAMPLE_RATE).expect("frequency shifter prepares");
+        let mut runtime = FrequencyShifterRuntime::new(mode, SAMPLE_RATE);
         let mut left = input.to_vec();
         let mut right = input.to_vec();
         runtime
@@ -243,8 +213,7 @@ mod tests {
     #[test]
     fn impulse_response_starts_at_zero_latency() {
         let mut runtime =
-            FrequencyShifterRuntime::new(FrequencyShifterStereoMode::Linked, SAMPLE_RATE)
-                .expect("frequency shifter prepares");
+            FrequencyShifterRuntime::new(FrequencyShifterStereoMode::Linked, SAMPLE_RATE);
         let mut left = vec![0.0; 256];
         let mut right = vec![0.0; 256];
         left[0] = 1.0;
@@ -276,8 +245,7 @@ mod tests {
     #[test]
     fn dc_blocker_removes_the_shifted_mean() {
         let mut runtime =
-            FrequencyShifterRuntime::new(FrequencyShifterStereoMode::Linked, SAMPLE_RATE)
-                .expect("frequency shifter prepares");
+            FrequencyShifterRuntime::new(FrequencyShifterStereoMode::Linked, SAMPLE_RATE);
         let mut left = vec![1.0; 48_000];
         let mut right = vec![1.0; 48_000];
         runtime
@@ -307,8 +275,7 @@ mod tests {
     fn block_partitioning_and_reset_do_not_change_the_output() {
         let input = sine(440.0, 4_096);
         let mut whole =
-            FrequencyShifterRuntime::new(FrequencyShifterStereoMode::Linked, SAMPLE_RATE)
-                .expect("frequency shifter prepares");
+            FrequencyShifterRuntime::new(FrequencyShifterStereoMode::Linked, SAMPLE_RATE);
         let mut whole_left = input.clone();
         let mut whole_right = input.clone();
         whole
@@ -317,8 +284,7 @@ mod tests {
 
         for chunk in [1, 17, 32, 256] {
             let mut split =
-                FrequencyShifterRuntime::new(FrequencyShifterStereoMode::Linked, SAMPLE_RATE)
-                    .expect("frequency shifter prepares");
+                FrequencyShifterRuntime::new(FrequencyShifterStereoMode::Linked, SAMPLE_RATE);
             let mut split_left = input.clone();
             let mut split_right = input.clone();
             for (left, right) in split_left
@@ -352,8 +318,7 @@ mod tests {
     #[test]
     fn realtime_processing_does_not_allocate() {
         let mut runtime =
-            FrequencyShifterRuntime::new(FrequencyShifterStereoMode::Linked, SAMPLE_RATE)
-                .expect("frequency shifter prepares");
+            FrequencyShifterRuntime::new(FrequencyShifterStereoMode::Linked, SAMPLE_RATE);
         let mut left = vec![0.0; 512];
         let mut right = vec![0.0; 512];
         runtime

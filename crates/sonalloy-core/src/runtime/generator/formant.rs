@@ -12,9 +12,7 @@ use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::super::random::{bipolar_f32, splitmix64_finalizer};
 use super::partial_bank::{PartialBankRuntime, alias_fade};
-use super::{
-    base_frequencies, deterministic_phase, ensure_finite, invalid_state, validate_generator_span,
-};
+use super::{base_frequencies, deterministic_phase, ensure_finite, validate_generator_span};
 
 const FORMANT_COUNT: usize = 5;
 const SCHROEDER_REFERENCE_PARTIALS: f64 = 64.0;
@@ -46,7 +44,7 @@ impl FormantRuntime {
                 .iter()
                 .any(|profile| profile.formants.len() != FORMANT_COUNT)
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let bank = PartialBankRuntime::new(
             schroeder_phases(),
@@ -74,6 +72,12 @@ impl FormantRuntime {
             random_state: 0,
             layer_hash: compiled.layer_hash,
         })
+    }
+
+    pub(super) fn carry_over_free_run_phases(&mut self, previous: &Self) {
+        if self.phase_mode == PhaseMode::FreeRun {
+            self.bank.copy_phases_from(&previous.bank);
+        }
     }
 
     pub(super) fn start(&mut self, note_id: NoteId, layer_index: usize) {
@@ -115,10 +119,10 @@ impl FormantRuntime {
             aspiration,
         } = targets
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if mono.len() < frames || !sample_rate.is_finite() || sample_rate <= 0.0 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         validate_generator_span(vowel_position, FORMANT_VOWEL_POSITION)?;
         validate_generator_span(formant_shift, FORMANT_SHIFT)?;
@@ -180,7 +184,7 @@ impl FormantRuntime {
         let shift_ratio = 2.0_f32.powf(formant_shift / 1200.0);
         let bandwidth_multiplier = 2.0_f32.powf(2.0 * (throat - 0.5));
         if !shift_ratio.is_finite() || shift_ratio <= 0.0 || !bandwidth_multiplier.is_finite() {
-            return Err(super::non_finite());
+            return Err(ProcessError::non_finite());
         }
         let mut bands = [CompiledFormantBand {
             frequency_hz: 0.0,
@@ -222,13 +226,13 @@ impl FormantRuntime {
             let frequency_hz = frequency as f32;
             let raw = cascade_envelope(&bands, frequency_hz);
             if !raw.is_finite() {
-                return Err(super::non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.target_gains[index] = raw;
             raw_energy += raw * raw;
         }
         if !raw_energy.is_finite() {
-            return Err(super::non_finite());
+            return Err(ProcessError::non_finite());
         }
         let normalization = 1.0 / raw_energy.sqrt().max(1.0e-6);
         for index in 0..self.partial_count {
@@ -238,7 +242,7 @@ impl FormantRuntime {
             let fade = alias_fade(frequency, sample_rate);
             let gain = self.target_gains[index] * normalization * tilt * fade;
             if !gain.is_finite() {
-                return Err(super::non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.target_gains[index] = gain;
         }

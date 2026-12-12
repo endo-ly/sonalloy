@@ -1,5 +1,6 @@
-use crate::compiler::CompiledLadderFilterProcessor;
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::compiler::{CompiledLadderFilterProcessor, GeneratorOutputMode};
+use crate::process::{ProcessError, ProcessSpec};
+use crate::runtime::dsp::db_to_linear_f64;
 
 use super::super::dsp::{MonoOversampler, OversamplingFactor};
 use super::ValueSpan;
@@ -9,7 +10,7 @@ pub(crate) struct LadderFilterRuntime {
     os_sample_rate: f64,
     passband_compensation: f32,
     left: LadderChannel,
-    right: LadderChannel,
+    right: Option<LadderChannel>,
 }
 
 struct LadderChannel {
@@ -35,7 +36,11 @@ impl LadderChannel {
 }
 
 impl LadderFilterRuntime {
-    pub(crate) fn new(compiled: &CompiledLadderFilterProcessor, spec: ProcessSpec) -> Self {
+    pub(crate) fn new(
+        compiled: &CompiledLadderFilterProcessor,
+        spec: ProcessSpec,
+        output_mode: GeneratorOutputMode,
+    ) -> Self {
         let oversampling = OversamplingFactor::from(compiled.oversampling);
         #[allow(clippy::cast_precision_loss)]
         let multiplier = oversampling.multiplier() as f64;
@@ -43,7 +48,8 @@ impl LadderFilterRuntime {
             os_sample_rate: spec.sample_rate * multiplier,
             passband_compensation: compiled.passband_compensation,
             left: LadderChannel::new(oversampling),
-            right: LadderChannel::new(oversampling),
+            right: matches!(output_mode, GeneratorOutputMode::Stereo)
+                .then(|| LadderChannel::new(oversampling)),
         }
     }
 
@@ -80,7 +86,7 @@ impl LadderFilterRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let Self {
             os_sample_rate,
@@ -89,6 +95,9 @@ impl LadderFilterRuntime {
             right: right_channel,
             ..
         } = self;
+        let right_channel = right_channel
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         process_channel(
             left_channel,
             *os_sample_rate,
@@ -111,7 +120,9 @@ impl LadderFilterRuntime {
 
     pub(crate) fn reset(&mut self) {
         self.left.reset();
-        self.right.reset();
+        if let Some(right) = &mut self.right {
+            right.reset();
+        }
     }
 }
 
@@ -131,31 +142,40 @@ fn process_channel(
     let LadderChannel { s, y, oversampler } = channel;
     #[allow(clippy::cast_precision_loss)]
     let multiplier = oversampler.factor().multiplier() as f32;
+    let constant =
+        (cutoff.is_constant() && resonance.is_constant() && drive.is_constant()).then(|| {
+            coefficients(
+                os_sample_rate,
+                cutoff.start,
+                resonance.start,
+                drive.start,
+                passband_compensation,
+            )
+        });
     oversampler.process_in_place(buffer, |samples, offset| {
         for (index, sample) in samples.iter_mut().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let position = (index as f32) / multiplier;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let frame = offset + position.floor() as usize;
-            let fraction = position.fract();
-            let next = (frame + 1).min(frames);
-            let cutoff = interpolate(cutoff, frame, next, frames, fraction);
-            let resonance = interpolate(resonance, frame, next, frames, fraction);
-            let drive = interpolate(drive, frame, next, frames, fraction);
-            let coefficients = coefficients(
-                os_sample_rate,
-                cutoff,
-                resonance,
-                drive,
-                passband_compensation,
-            );
+            let coefficients = constant.unwrap_or_else(|| {
+                #[allow(clippy::cast_precision_loss)]
+                let position = (index as f32) / multiplier;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let frame = offset + position.floor() as usize;
+                let fraction = position.fract();
+                let next = (frame + 1).min(frames);
+                coefficients(
+                    os_sample_rate,
+                    interpolate(cutoff, frame, next, frames, fraction),
+                    interpolate(resonance, frame, next, frames, fraction),
+                    interpolate(drive, frame, next, frames, fraction),
+                    passband_compensation,
+                )
+            });
             *sample = process_sample(*sample, coefficients, s, y);
         }
     });
     if buffer.iter().all(|sample| sample.is_finite()) {
         Ok(())
     } else {
-        Err(non_finite())
+        Err(ProcessError::non_finite())
     }
 }
 
@@ -181,11 +201,11 @@ fn coefficients(
     drive: f32,
     passband_compensation: f32,
 ) -> LadderCoefficients {
-    let cutoff = f64::from(cutoff_hz).clamp(10.0, os_sample_rate * 0.49);
+    let cutoff = f64::from(cutoff_hz).min(os_sample_rate * 0.49);
     let g = (std::f64::consts::PI * cutoff / os_sample_rate).tan();
-    let feedback = 4.0 * f64::from(resonance.clamp(0.0, 1.0));
-    let input_gain = 10.0_f64.powf(f64::from(drive.clamp(0.0, 1.0)) * 24.0 / 20.0)
-        * (1.0 + f64::from(passband_compensation.clamp(0.0, 1.0)) * feedback);
+    let feedback = 4.0 * f64::from(resonance);
+    let input_gain = db_to_linear_f64(f64::from(drive) * 24.0)
+        * (1.0 + f64::from(passband_compensation) * feedback);
     LadderCoefficients {
         g,
         feedback,
@@ -254,21 +274,10 @@ fn process_sample(
     }
 }
 
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::LadderFilterRuntime;
+    use crate::compiler::GeneratorOutputMode;
     use crate::compiler::{CompiledLadderFilterParameters, CompiledLadderFilterProcessor};
     use crate::definition::OversamplingModeDefinition;
     use crate::parameter::ParameterHandle;
@@ -296,6 +305,7 @@ mod tests {
         LadderFilterRuntime::new(
             &compiled(oversampling),
             ProcessSpec::new(48_000.0, block_size, 0, 2).expect("valid process spec"),
+            GeneratorOutputMode::Stereo,
         )
     }
 
@@ -305,6 +315,7 @@ mod tests {
         LadderFilterRuntime::new(
             &compiled,
             ProcessSpec::new(48_000.0, block_size, 0, 2).expect("valid process spec"),
+            GeneratorOutputMode::Stereo,
         )
     }
 

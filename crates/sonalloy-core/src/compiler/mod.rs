@@ -53,13 +53,13 @@ pub(crate) fn prepare_cached_asset(
     sample_rate: f64,
     asset_cache: &mut HashMap<AssetCacheKey, Result<PreparedAsset, AssetError>>,
 ) -> Result<PreparedAsset, AssetError> {
-    let key = asset_cache_key(reference, definition_base_dir, sample_rate);
-    if let Some(result) = asset_cache.get(&key) {
-        return result.clone();
-    }
-    let result = prepare_asset(reference, definition_base_dir, sample_rate);
-    asset_cache.insert(key, result.clone());
-    result
+    prepare_cached(
+        reference,
+        definition_base_dir,
+        sample_rate,
+        asset_cache,
+        prepare_asset,
+    )
 }
 
 pub(crate) fn prepare_cached_convolution_asset(
@@ -68,12 +68,28 @@ pub(crate) fn prepare_cached_convolution_asset(
     sample_rate: f64,
     ir_cache: &mut HashMap<AssetCacheKey, Result<PreparedConvolutionAsset, AssetError>>,
 ) -> Result<PreparedConvolutionAsset, AssetError> {
+    prepare_cached(
+        reference,
+        definition_base_dir,
+        sample_rate,
+        ir_cache,
+        prepare_convolution_asset,
+    )
+}
+
+fn prepare_cached<T: Clone>(
+    reference: &AssetReference,
+    definition_base_dir: &Path,
+    sample_rate: f64,
+    cache: &mut HashMap<AssetCacheKey, Result<T, AssetError>>,
+    load: fn(&AssetReference, &Path, f64) -> Result<T, AssetError>,
+) -> Result<T, AssetError> {
     let key = asset_cache_key(reference, definition_base_dir, sample_rate);
-    if let Some(result) = ir_cache.get(&key) {
+    if let Some(result) = cache.get(&key) {
         return result.clone();
     }
-    let result = prepare_convolution_asset(reference, definition_base_dir, sample_rate);
-    ir_cache.insert(key, result.clone());
+    let result = load(reference, definition_base_dir, sample_rate);
+    cache.insert(key, result.clone());
     result
 }
 
@@ -585,7 +601,10 @@ pub fn compile_instrument(
             description: definition.metadata.description.clone(),
         },
         performance,
-        analog_drift: definition.analog_drift.map(compile_analog_drift),
+        analog_drift: definition
+            .analog_drift
+            .filter(|drift| drift.pitch_cents != 0.0 || drift.filter_cents != 0.0)
+            .map(compile_analog_drift),
         layers,
         voice_processors,
         global_processors,
@@ -990,6 +1009,38 @@ pub(crate) mod tests {
     use crate::definition::{ModulationCurve, ProcessorDefinition};
     use crate::diagnostics::{DiagnosticCode, DiagnosticSeverity};
     use crate::parameter::ParameterHandle;
+
+    fn compiled_layer_envelope(
+        definition: &crate::definition::InstrumentDefinition,
+        sample_rate: f64,
+    ) -> super::CompiledAdsr {
+        let result = compile_instrument(
+            definition,
+            &CompileContext {
+                definition_base_dir: ".".into(),
+                process_spec: crate::process::ProcessSpec::new(sample_rate, 64, 0, 2)
+                    .expect("valid spec"),
+            },
+        );
+        result.instrument.expect("definition compiles").layers[0].envelope
+    }
+
+    #[test]
+    fn adsr_declick_floor_prevents_step_and_allows_explicit_bypass() {
+        let mut definition = definition();
+        definition.layers[0].envelope.attack_seconds = 0.0;
+        definition.layers[0].envelope.release_seconds = 0.0;
+
+        definition.layers[0].envelope.declick = true;
+        let declicked = compiled_layer_envelope(&definition, 48_000.0);
+        assert_eq!(declicked.attack_samples, 24);
+        assert_eq!(declicked.release_samples, 24);
+
+        definition.layers[0].envelope.declick = false;
+        let direct = compiled_layer_envelope(&definition, 48_000.0);
+        assert_eq!(direct.attack_samples, 0);
+        assert_eq!(direct.release_samples, 0);
+    }
 
     pub(crate) fn context() -> CompileContext {
         CompileContext {

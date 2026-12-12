@@ -1,12 +1,12 @@
 use crate::compiler::{CompiledDelayProcessor, CompiledDelayTime};
 use crate::definition::{DelayFeedbackMode, MAX_DELAY_TAPS};
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 use crate::runtime::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
 };
 
+use super::super::dsp::{OnePoleState, one_pole};
 use super::ValueSpan;
-use super::biquad::OnePoleState;
 
 const DELAY_TIME_SMOOTHING_SECONDS: f32 = 0.020;
 const WOW_HZ: f32 = 0.55;
@@ -30,12 +30,33 @@ pub(crate) struct StereoDelayRuntime {
     high_pass_coeff: f32,
     drive: f32,
     modulation: f32,
-    feedback_low_pass_left: OnePoleState,
-    feedback_low_pass_right: OnePoleState,
-    feedback_high_pass_left: OnePoleState,
-    feedback_high_pass_right: OnePoleState,
+    feedback_left: DelayFeedbackFilter,
+    feedback_right: DelayFeedbackFilter,
     wow_phase: f32,
     flutter_phase: f32,
+}
+
+#[derive(Default)]
+struct DelayFeedbackFilter {
+    low_pass: OnePoleState,
+    high_pass: OnePoleState,
+}
+
+impl DelayFeedbackFilter {
+    fn process(
+        &mut self,
+        input: f32,
+        low_pass_coeff: f32,
+        high_pass_coeff: f32,
+    ) -> Result<f32, ProcessError> {
+        let low = self.low_pass.process_lp(input, low_pass_coeff);
+        ProcessError::finite(self.high_pass.process_hp(low, high_pass_coeff))
+    }
+
+    fn reset(&mut self) {
+        self.low_pass.reset();
+        self.high_pass.reset();
+    }
 }
 
 struct CompiledDelayTapRuntime {
@@ -74,10 +95,8 @@ impl StereoDelayRuntime {
             high_pass_coeff: compiled.high_pass_coeff,
             drive: compiled.drive,
             modulation: compiled.modulation,
-            feedback_low_pass_left: OnePoleState::default(),
-            feedback_low_pass_right: OnePoleState::default(),
-            feedback_high_pass_left: OnePoleState::default(),
-            feedback_high_pass_right: OnePoleState::default(),
+            feedback_left: DelayFeedbackFilter::default(),
+            feedback_right: DelayFeedbackFilter::default(),
             wow_phase: 0.0,
             flutter_phase: 0.0,
         }
@@ -92,7 +111,7 @@ impl StereoDelayRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() || !tempo_bpm.is_finite() || tempo_bpm <= 0.0 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let target_delay = self.resolve_time(self.time, tempo_bpm)?;
         let mut tap_targets = [0.0; MAX_DELAY_TAPS];
@@ -108,64 +127,54 @@ impl StereoDelayRuntime {
         }
         let modulation_scale = MODULATION_DEPTH_SECONDS * self.sample_rate * self.modulation;
         for index in 0..left.len() {
-            let current_feedback = feedback.value_at(index, left.len()).clamp(0.0, 0.95);
+            let current_feedback = feedback.value_at(index, left.len());
             let current_mix = mix.value_at(index, left.len());
             if !current_feedback.is_finite()
                 || !current_mix.is_finite()
                 || !left[index].is_finite()
                 || !right[index].is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
-            self.resolved_delay_frames +=
-                self.smoothing * (target_delay - self.resolved_delay_frames);
+            self.resolved_delay_frames =
+                one_pole(self.resolved_delay_frames, target_delay, self.smoothing);
             for (tap, target) in self.taps.iter_mut().zip(tap_targets) {
-                tap.resolved_delay_frames += self.smoothing * (target - tap.resolved_delay_frames);
+                tap.resolved_delay_frames =
+                    one_pole(tap.resolved_delay_frames, target, self.smoothing);
             }
-            let modulation_left = if self.modulation > 0.0 {
-                (0.75 * (std::f32::consts::TAU * self.wow_phase).sin()
-                    + 0.25 * (std::f32::consts::TAU * self.flutter_phase).sin())
-                    * modulation_scale
-            } else {
-                0.0
-            };
-            let modulation_right = if self.modulation > 0.0 {
-                (0.75 * (std::f32::consts::TAU * self.wow_phase).cos()
-                    + 0.25 * (std::f32::consts::TAU * self.flutter_phase).cos())
-                    * modulation_scale
-            } else {
-                0.0
-            };
+            let (modulation_left, modulation_right) = self.modulation_offsets(modulation_scale);
+            let max_delay = max_delay_frames(&self.left);
             let primary_left = read_clamped(
                 &self.left,
                 &mut self.left_reader,
                 self.resolved_delay_frames,
                 modulation_left,
+                max_delay,
             )?;
             let primary_right = read_clamped(
                 &self.right,
                 &mut self.right_reader,
                 self.resolved_delay_frames,
                 modulation_right,
+                max_delay,
             )?;
-            let mut wet_left = primary_left;
-            let mut wet_right = primary_right;
-            for tap in &self.taps {
-                wet_left += read_clamped(
-                    &self.left,
-                    &mut self.left_reader,
-                    tap.resolved_delay_frames,
-                    modulation_left,
-                )? * tap.gain_linear;
-                wet_right += read_clamped(
-                    &self.right,
-                    &mut self.right_reader,
-                    tap.resolved_delay_frames,
-                    modulation_right,
-                )? * tap.gain_linear;
-            }
-            let shaped_left = self.shape_feedback(primary_left, true)?;
-            let shaped_right = self.shape_feedback(primary_right, false)?;
+            let (wet_left, wet_right) = self.sum_taps(
+                primary_left,
+                primary_right,
+                modulation_left,
+                modulation_right,
+                max_delay,
+            )?;
+            let shaped_left = self.feedback_left.process(
+                primary_left,
+                self.low_pass_coeff,
+                self.high_pass_coeff,
+            )?;
+            let shaped_right = self.feedback_right.process(
+                primary_right,
+                self.low_pass_coeff,
+                self.high_pass_coeff,
+            )?;
             let saturated_left = saturate_feedback(shaped_left * current_feedback, self.drive);
             let saturated_right = saturate_feedback(shaped_right * current_feedback, self.drive);
             let (write_left, write_right) = match self.feedback_mode {
@@ -186,31 +195,49 @@ impl StereoDelayRuntime {
             self.wow_phase = (self.wow_phase + WOW_HZ / self.sample_rate).fract();
             self.flutter_phase = (self.flutter_phase + FLUTTER_HZ / self.sample_rate).fract();
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
     }
 
-    fn shape_feedback(&mut self, input: f32, left_channel: bool) -> Result<f32, ProcessError> {
-        let (low_pass, high_pass) = if left_channel {
-            (
-                &mut self.feedback_low_pass_left,
-                &mut self.feedback_high_pass_left,
-            )
-        } else {
-            (
-                &mut self.feedback_low_pass_right,
-                &mut self.feedback_high_pass_right,
-            )
-        };
-        let low = low_pass.process_lp(input, self.low_pass_coeff);
-        let high = high_pass.process_hp(low, self.high_pass_coeff);
-        if high.is_finite() {
-            Ok(high)
-        } else {
-            Err(non_finite())
+    fn modulation_offsets(&self, scale: f32) -> (f32, f32) {
+        if self.modulation <= 0.0 {
+            return (0.0, 0.0);
         }
+        let (wow_sin, wow_cos) = (std::f32::consts::TAU * self.wow_phase).sin_cos();
+        let (flutter_sin, flutter_cos) = (std::f32::consts::TAU * self.flutter_phase).sin_cos();
+        (
+            (0.75 * wow_sin + 0.25 * flutter_sin) * scale,
+            (0.75 * wow_cos + 0.25 * flutter_cos) * scale,
+        )
+    }
+
+    fn sum_taps(
+        &mut self,
+        mut wet_left: f32,
+        mut wet_right: f32,
+        modulation_left: f32,
+        modulation_right: f32,
+        max_delay: f32,
+    ) -> Result<(f32, f32), ProcessError> {
+        for tap in &self.taps {
+            wet_left += read_clamped(
+                &self.left,
+                &mut self.left_reader,
+                tap.resolved_delay_frames,
+                modulation_left,
+                max_delay,
+            )? * tap.gain_linear;
+            wet_right += read_clamped(
+                &self.right,
+                &mut self.right_reader,
+                tap.resolved_delay_frames,
+                modulation_right,
+                max_delay,
+            )? * tap.gain_linear;
+        }
+        Ok((wet_left, wet_right))
     }
 
     pub(crate) fn reset(&mut self) {
@@ -223,10 +250,8 @@ impl StereoDelayRuntime {
             tap.resolved_delay_frames = 0.0;
         }
         self.initialized = false;
-        self.feedback_low_pass_left.reset();
-        self.feedback_low_pass_right.reset();
-        self.feedback_high_pass_left.reset();
-        self.feedback_high_pass_right.reset();
+        self.feedback_left.reset();
+        self.feedback_right.reset();
         self.wow_phase = 0.0;
         self.flutter_phase = 0.0;
     }
@@ -236,14 +261,21 @@ impl StereoDelayRuntime {
             CompiledDelayTime::Seconds(seconds) => seconds,
             CompiledDelayTime::Beats(beats) => beats * 60.0 / tempo_bpm,
         };
-        let capacity = self.left.capacity().saturating_sub(3);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-        let frames = (seconds * f64::from(self.sample_rate)).clamp(1.0, capacity as f64) as f32;
+        let maximum = f64::from(max_delay_frames(&self.left));
+        #[allow(clippy::cast_possible_truncation)]
+        let frames = (seconds * f64::from(self.sample_rate)).clamp(1.0, maximum) as f32;
         if frames.is_finite() {
             Ok(frames)
         } else {
-            Err(invalid_state())
+            Err(ProcessError::invalid_state())
         }
+    }
+}
+
+fn max_delay_frames(line: &FractionalDelayLine) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    {
+        line.capacity().saturating_sub(3) as f32
     }
 }
 
@@ -252,9 +284,8 @@ fn read_clamped(
     reader: &mut FractionalDelayReader,
     delay_frames: f32,
     modulation: f32,
+    maximum: f32,
 ) -> Result<f32, ProcessError> {
-    #[allow(clippy::cast_precision_loss)]
-    let maximum = line.capacity().saturating_sub(3) as f32;
     line.read_with(reader, (delay_frames + modulation).clamp(1.0, maximum))
 }
 
@@ -267,27 +298,15 @@ fn saturate_feedback(input: f32, drive: f32) -> f32 {
     }
 }
 
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::StereoDelayRuntime;
     use crate::compiler::{CompiledDelayProcessor, CompiledDelayTap, CompiledDelayTime};
     use crate::definition::DelayFeedbackMode;
     use crate::parameter::ParameterHandle;
-    use crate::runtime::processor::biquad::one_pole_coeff;
+    use crate::runtime::dsp::one_pole_coeff;
 
-    use super::super::test_support::span;
+    use super::super::test_support::{sine as test_sine, span};
 
     fn compiled(mode: DelayFeedbackMode, time: CompiledDelayTime) -> CompiledDelayProcessor {
         CompiledDelayProcessor {
@@ -306,13 +325,7 @@ mod tests {
     }
 
     fn sine(frequency: f32, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f32::consts::TAU * frequency * index as f32 / 48_000.0;
-                phase.sin() * 0.5
-            })
-            .collect()
+        test_sine(f64::from(frequency), frames, 48_000.0, 0.5, 0.0)
     }
 
     #[test]
@@ -335,40 +348,45 @@ mod tests {
     }
 
     #[test]
-    fn tempo_changes_smooth_every_delay_tap() {
+    fn tempo_changes_glide_every_delay_tap_with_the_time_constant() {
         let mut definition = compiled(DelayFeedbackMode::Stereo, CompiledDelayTime::Beats(0.25));
+        definition.max_delay_frames = 16_000;
         definition.taps = vec![CompiledDelayTap {
             time: CompiledDelayTime::Beats(0.125),
             gain_linear: 0.5,
         }]
         .into_boxed_slice();
         let mut runtime = StereoDelayRuntime::new(&definition, 48_000.0);
-        let mut left = sine(440.0, 4_096);
-        let mut right = sine(660.0, 4_096);
+        let mut left = sine(440.0, 48_000);
+        let mut right = sine(660.0, 48_000);
         runtime
-            .process(
-                span(0.5),
-                span(0.5),
-                120.0,
-                &mut left[..2_048],
-                &mut right[..2_048],
-            )
+            .process(span(0.5), span(0.5), 120.0, &mut left[..1], &mut right[..1])
             .expect("first tempo block processes");
+        let (primary_before, tap_before) = (6_000.0, 3_000.0);
+        assert!((runtime.resolved_delay_frames - primary_before).abs() < 1.0e-3);
+
         runtime
             .process(
                 span(0.5),
                 span(0.5),
                 60.0,
-                &mut left[2_048..],
-                &mut right[2_048..],
+                &mut left[1..2],
+                &mut right[1..2],
             )
-            .expect("second tempo block processes");
-        let maximum = left[1..]
-            .windows(2)
-            .chain(right[1..].windows(2))
-            .map(|window| (window[1] - window[0]).abs())
-            .fold(0.0_f32, f32::max);
-        assert!(maximum < 0.5, "maximum sample step {maximum}");
+            .expect("tempo change processes");
+        let primary_step = (runtime.resolved_delay_frames - primary_before) / primary_before;
+        let tap_step = (runtime.taps[0].resolved_delay_frames - tap_before) / tap_before;
+        assert!(
+            primary_step > 0.0 && primary_step < 0.01,
+            "primary step {primary_step}"
+        );
+        assert!(tap_step > 0.0 && tap_step < 0.01, "tap step {tap_step}");
+
+        runtime
+            .process(span(0.5), span(0.5), 60.0, &mut left[2..], &mut right[2..])
+            .expect("settling block processes");
+        assert!((runtime.resolved_delay_frames - 2.0 * primary_before).abs() < 1.0);
+        assert!((runtime.taps[0].resolved_delay_frames - 2.0 * tap_before).abs() < 1.0);
     }
 
     #[test]

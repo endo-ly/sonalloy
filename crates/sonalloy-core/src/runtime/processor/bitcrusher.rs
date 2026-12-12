@@ -1,32 +1,54 @@
 use crate::compiler::CompiledBitcrusherProcessor;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
 use super::super::random::{splitmix64_finalizer, unit_f32};
 use super::ValueSpan;
 
-const DITHER_SEED: u64 = 0x4249_5443_5255_5348;
-const SECOND_DITHER_STREAM: u64 = 0xa5a5_a5a5_a5a5_a5a5;
+/// Stream keys that give each channel an independent dither sequence.
+const DITHER_STREAM_KEYS: [u64; 2] = [0x4249_5443_5255_5348, 0xa5a5_a5a5_a5a5_a5a5];
 
 pub(crate) struct BitcrusherRuntime {
     dither: bool,
     post_coefficients: Option<SvfCoefficients>,
     phase: f32,
-    left: SampleHold,
-    right: SampleHold,
-    rng_left: u64,
-    rng_right: u64,
-    left_filter: SvfFilter,
-    right_filter: SvfFilter,
+    left: BitcrusherChannel,
+    right: BitcrusherChannel,
 }
 
-struct SampleHold {
+#[derive(Default)]
+struct BitcrusherChannel {
     previous_input: f32,
     held: f32,
+    dither_counter: u64,
+    post_filter: SvfFilter,
 }
 
-impl SampleHold {
-    fn next(&mut self, input: f32, fraction: Option<f32>) -> f32 {
+impl BitcrusherChannel {
+    fn process(
+        &mut self,
+        input: f32,
+        fraction: Option<f32>,
+        bit_depth: f32,
+        mix: f32,
+        dither: Option<u64>,
+        post_coefficients: Option<&SvfCoefficients>,
+    ) -> Result<f32, ProcessError> {
+        let held = self.sample_and_hold(input, fraction);
+        let dither = dither.map(|stream_key| {
+            let first = self.next_dither(stream_key);
+            let second = self.next_dither(stream_key);
+            first - second
+        });
+        let wet = quantize(held, bit_depth, dither)?;
+        let wet = match post_coefficients {
+            Some(coefficients) => self.post_filter.process_with_coeffs(wet, coefficients),
+            None => wet,
+        };
+        ProcessError::finite(input + (wet - input) * mix)
+    }
+
+    fn sample_and_hold(&mut self, input: f32, fraction: Option<f32>) -> f32 {
         let output = match fraction {
             Some(fraction) => {
                 let interpolated = input + fraction * (self.previous_input - input);
@@ -38,6 +60,11 @@ impl SampleHold {
         };
         self.previous_input = input;
         output
+    }
+
+    fn next_dither(&mut self, stream_key: u64) -> f32 {
+        self.dither_counter = self.dither_counter.wrapping_add(1);
+        unit_f32(splitmix64_finalizer(self.dither_counter ^ stream_key))
     }
 }
 
@@ -56,18 +83,8 @@ impl BitcrusherRuntime {
             dither: compiled.dither,
             post_coefficients,
             phase: 0.0,
-            left: SampleHold {
-                previous_input: 0.0,
-                held: 0.0,
-            },
-            right: SampleHold {
-                previous_input: 0.0,
-                held: 0.0,
-            },
-            rng_left: DITHER_SEED,
-            rng_right: DITHER_SEED.wrapping_add(1),
-            left_filter: SvfFilter::default(),
-            right_filter: SvfFilter::default(),
+            left: BitcrusherChannel::default(),
+            right: BitcrusherChannel::default(),
         }
     }
 
@@ -80,18 +97,15 @@ impl BitcrusherRuntime {
     ) -> Result<(), ProcessError> {
         let frames = buffer.len();
         for (index, sample) in buffer.iter_mut().enumerate() {
-            let bit_depth = bit_depth.value_at(index, frames);
-            let ratio = sample_rate_ratio.value_at(index, frames);
-            let mix = mix.value_at(index, frames);
-            let input = *sample;
-            let fraction = self.advance_phase(ratio, input)?;
-            let held = self.left.next(input, fraction);
-            let wet = quantize(held, bit_depth, self.dither, &mut self.rng_left)?;
-            let wet = match self.post_coefficients {
-                Some(coefficients) => self.left_filter.process_with_coeffs(wet, &coefficients),
-                None => wet,
-            };
-            *sample = mix_sample(input, wet, mix)?;
+            let fraction = self.advance_phase(sample_rate_ratio.value_at(index, frames))?;
+            *sample = self.left.process(
+                *sample,
+                fraction,
+                bit_depth.value_at(index, frames),
+                mix.value_at(index, frames),
+                self.dither.then_some(DITHER_STREAM_KEYS[0]),
+                self.post_coefficients.as_ref(),
+            )?;
         }
         Ok(())
     }
@@ -105,59 +119,48 @@ impl BitcrusherRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         for (index, (left_sample, right_sample)) in
             left.iter_mut().zip(right.iter_mut()).enumerate()
         {
+            let fraction = self.advance_phase(sample_rate_ratio.value_at(index, frames))?;
             let bit_depth = bit_depth.value_at(index, frames);
-            let ratio = sample_rate_ratio.value_at(index, frames);
             let mix = mix.value_at(index, frames);
-            let left_input = *left_sample;
-            let right_input = *right_sample;
-            let fraction = self.advance_phase(ratio, left_input)?;
-            let left_held = self.left.next(left_input, fraction);
-            let right_held = self.right.next(right_input, fraction);
-            let left_wet = quantize(left_held, bit_depth, self.dither, &mut self.rng_left)?;
-            let right_wet = quantize(right_held, bit_depth, self.dither, &mut self.rng_right)?;
-            let left_wet = match self.post_coefficients {
-                Some(coefficients) => self
-                    .left_filter
-                    .process_with_coeffs(left_wet, &coefficients),
-                None => left_wet,
-            };
-            let right_wet = match self.post_coefficients {
-                Some(coefficients) => self
-                    .right_filter
-                    .process_with_coeffs(right_wet, &coefficients),
-                None => right_wet,
-            };
-            *left_sample = mix_sample(left_input, left_wet, mix)?;
-            *right_sample = mix_sample(right_input, right_wet, mix)?;
+            *left_sample = self.left.process(
+                *left_sample,
+                fraction,
+                bit_depth,
+                mix,
+                self.dither.then_some(DITHER_STREAM_KEYS[0]),
+                self.post_coefficients.as_ref(),
+            )?;
+            *right_sample = self.right.process(
+                *right_sample,
+                fraction,
+                bit_depth,
+                mix,
+                self.dither.then_some(DITHER_STREAM_KEYS[1]),
+                self.post_coefficients.as_ref(),
+            )?;
         }
         Ok(())
     }
 
     pub(crate) fn reset(&mut self) {
         self.phase = 0.0;
-        self.left.previous_input = 0.0;
-        self.left.held = 0.0;
-        self.right.previous_input = 0.0;
-        self.right.held = 0.0;
-        self.rng_left = DITHER_SEED;
-        self.rng_right = DITHER_SEED.wrapping_add(1);
-        self.left_filter.reset();
-        self.right_filter.reset();
+        self.left = BitcrusherChannel::default();
+        self.right = BitcrusherChannel::default();
     }
 
-    fn advance_phase(&mut self, ratio: f32, input: f32) -> Result<Option<f32>, ProcessError> {
-        if !ratio.is_finite() || !input.is_finite() || ratio <= 0.0 {
-            return Err(non_finite());
+    fn advance_phase(&mut self, ratio: f32) -> Result<Option<f32>, ProcessError> {
+        if !ratio.is_finite() {
+            return Err(ProcessError::non_finite());
         }
         self.phase += ratio;
         if self.phase >= 1.0 {
-            let fraction = ((self.phase - 1.0) / ratio).clamp(0.0, 1.0);
+            let fraction = (self.phase - 1.0) / ratio;
             self.phase -= self.phase.floor();
             Ok(Some(fraction))
         } else {
@@ -166,65 +169,20 @@ impl BitcrusherRuntime {
     }
 }
 
-fn quantize(
-    input: f32,
-    bit_depth: f32,
-    dither: bool,
-    rng_state: &mut u64,
-) -> Result<f32, ProcessError> {
+fn quantize(input: f32, bit_depth: f32, dither: Option<f32>) -> Result<f32, ProcessError> {
     if !input.is_finite() || !bit_depth.is_finite() {
-        return Err(non_finite());
+        return Err(ProcessError::non_finite());
     }
     let half_levels = 2.0_f32.powf(bit_depth - 1.0).max(1.0);
     let step = 1.0 / half_levels;
-    let dithered = if dither {
-        let first = dither_sample(rng_state);
-        let second = dither_sample(rng_state);
-        input + (first - second) * step
-    } else {
-        input
-    };
+    let dithered = input + dither.unwrap_or(0.0) * step;
     let quantized_mid_riser = ((dithered * half_levels).floor() + 0.5) / half_levels;
     let normalization = if half_levels <= 1.0 {
         2.0
     } else {
         half_levels / (half_levels - 0.5)
     };
-    let output = (quantized_mid_riser * normalization).clamp(-1.0, 1.0);
-    if output.is_finite() {
-        Ok(output)
-    } else {
-        Err(non_finite())
-    }
-}
-
-fn dither_sample(rng_state: &mut u64) -> f32 {
-    *rng_state = rng_state.wrapping_add(1);
-    unit_f32(splitmix64_finalizer(*rng_state ^ SECOND_DITHER_STREAM))
-}
-
-fn mix_sample(dry: f32, wet: f32, mix: f32) -> Result<f32, ProcessError> {
-    if !mix.is_finite() {
-        return Err(non_finite());
-    }
-    let output = dry + (wet - dry) * mix;
-    if output.is_finite() {
-        Ok(output)
-    } else {
-        Err(non_finite())
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
-    }
+    ProcessError::finite((quantized_mid_riser * normalization).clamp(-1.0, 1.0))
 }
 
 #[cfg(test)]
@@ -299,6 +257,25 @@ mod tests {
                 .iter()
                 .zip(&repeated)
                 .all(|(left, right)| left.to_bits() == right.to_bits())
+        );
+    }
+
+    #[test]
+    fn stereo_dither_streams_are_independent() {
+        let frames = 8_192;
+        let mut runtime = runtime(true, None);
+        let mut left = vec![0.0_f32; frames];
+        let mut right = vec![0.0_f32; frames];
+        runtime
+            .process_stereo(span(1.0), span(1.0), span(1.0), &mut left, &mut right)
+            .expect("dithered stereo block renders");
+
+        let covariance: f32 = left.iter().zip(&right).map(|(l, r)| l * r).sum();
+        let energy: f32 = left.iter().map(|sample| sample * sample).sum();
+        let correlation = covariance / energy;
+        assert!(
+            correlation.abs() < 0.05,
+            "left/right dither correlation {correlation}"
         );
     }
 

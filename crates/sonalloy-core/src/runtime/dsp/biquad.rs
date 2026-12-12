@@ -1,4 +1,7 @@
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
+
+use super::curves::one_pole;
+use super::level::db_to_linear_f64;
 
 /// Second-order filter coefficients in single precision.
 #[derive(Clone, Copy)]
@@ -47,7 +50,7 @@ impl BiquadCoefficients {
         frequency_hz: f32,
         q: f32,
     ) -> Result<Self, ProcessError> {
-        let (_omega, cos_omega, alpha, a0) = biquad_terms(sample_rate, frequency_hz, q)?;
+        let (cos_omega, alpha, a0) = biquad_terms(sample_rate, frequency_hz, q)?;
         let b0 = (1.0 - cos_omega) / (2.0 * a0);
         let coefficients = Self {
             b0,
@@ -64,7 +67,7 @@ impl BiquadCoefficients {
         frequency_hz: f32,
         q: f32,
     ) -> Result<Self, ProcessError> {
-        let (_omega, cos_omega, alpha, a0) = biquad_terms(sample_rate, frequency_hz, q)?;
+        let (cos_omega, alpha, a0) = biquad_terms(sample_rate, frequency_hz, q)?;
         let b0 = (1.0 + cos_omega) / (2.0 * a0);
         let coefficients = Self {
             b0,
@@ -164,7 +167,7 @@ impl BiquadCoefficients {
         if self.is_finite() {
             Ok(self)
         } else {
-            Err(invalid_state())
+            Err(ProcessError::invalid_state())
         }
     }
 
@@ -201,7 +204,7 @@ impl MatchedParameters {
             || frequency_hz >= sample_rate * 0.5
             || q <= 0.0
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         Ok(Self {
             omega: std::f64::consts::TAU * f64::from(frequency_hz) / f64::from(sample_rate),
@@ -215,7 +218,7 @@ impl MatchedParameters {
     }
 
     fn absolute_gain(&self) -> f64 {
-        10.0_f64.powf(self.gain_db.abs() / 20.0)
+        db_to_linear_f64(self.gain_db.abs())
     }
 
     fn peaking_nyquist_ratio(&self, gain: f64) -> f64 {
@@ -339,8 +342,8 @@ impl BiquadState {
         coefficients: BiquadCoefficients,
         input: f32,
     ) -> Result<f32, ProcessError> {
-        if !input.is_finite() || !self.z1.is_finite() || !self.z2.is_finite() {
-            return Err(non_finite());
+        if !input.is_finite() {
+            return Err(ProcessError::non_finite());
         }
         let output = coefficients.b0 * input + self.z1;
         self.z1 = flush_denormal(coefficients.b1 * input - coefficients.a1 * output + self.z2);
@@ -348,7 +351,7 @@ impl BiquadState {
         if output.is_finite() && self.z1.is_finite() && self.z2.is_finite() {
             Ok(output)
         } else {
-            Err(non_finite())
+            Err(ProcessError::non_finite())
         }
     }
 
@@ -359,9 +362,8 @@ impl BiquadState {
 
 impl OnePoleState {
     pub(crate) fn process_lp(&mut self, input: f32, alpha: f32) -> f32 {
-        let state = flush_denormal(self.state + alpha * (input - self.state));
-        self.state = state;
-        state
+        self.state = flush_denormal(one_pole(self.state, input, 1.0 - alpha));
+        self.state
     }
 
     pub(crate) fn process_hp(&mut self, input: f32, alpha: f32) -> f32 {
@@ -390,36 +392,25 @@ fn biquad_terms(
     sample_rate: f32,
     frequency_hz: f32,
     q: f32,
-) -> Result<(f32, f32, f32, f32), ProcessError> {
+) -> Result<(f32, f32, f32), ProcessError> {
     if !sample_rate.is_finite()
         || sample_rate <= 0.0
         || !frequency_hz.is_finite()
         || !q.is_finite()
         || q <= 0.0
     {
-        return Err(invalid_state());
+        return Err(ProcessError::invalid_state());
     }
     let omega = std::f32::consts::TAU * frequency_hz.clamp(10.0, sample_rate * 0.45) / sample_rate;
     let cos_omega = omega.cos();
     let alpha = omega.sin() / (2.0 * q);
-    Ok((omega, cos_omega, alpha, 1.0 + alpha))
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
-    }
+    Ok((cos_omega, alpha, 1.0 + alpha))
 }
 
 #[cfg(test)]
 mod tests {
     use super::BiquadCoefficients;
+    use crate::runtime::dsp::db_to_linear_f64;
 
     const SAMPLE_RATE: f32 = 44_100.0;
 
@@ -443,7 +434,7 @@ mod tests {
     }
 
     fn analog_high_shelf_nyquist_gain(frequency_hz: f32, q: f32, gain_db: f32) -> f64 {
-        let gain = 10.0_f64.powf(f64::from(gain_db) / 20.0);
+        let gain = db_to_linear_f64(f64::from(gain_db));
         let amplitude = gain.sqrt();
         let omega = std::f64::consts::TAU * f64::from(frequency_hz) / f64::from(SAMPLE_RATE);
         let nyquist = std::f64::consts::PI / omega;
@@ -458,7 +449,7 @@ mod tests {
     #[test]
     fn matched_designs_reach_their_center_and_edge_targets() {
         let gain_db = 12.0_f32;
-        let target = 10.0_f64.powf(f64::from(gain_db) / 20.0);
+        let target = db_to_linear_f64(f64::from(gain_db));
         let q = std::f32::consts::FRAC_1_SQRT_2;
 
         let peak = BiquadCoefficients::matched_peaking(SAMPLE_RATE, 16_000.0, q, gain_db)

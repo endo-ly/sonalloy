@@ -1,12 +1,30 @@
 use crate::compiler::CompiledPhaserProcessor;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
-use super::ValueSpan;
-use super::biquad::flush_denormal;
+use super::super::dsp::flush_denormal;
+use super::modulation_fx::{ModulationFxSpans, StereoLfo, dry_wet};
 
+const MAX_PHASER_STAGES: usize = 8;
+
+/// Cascade of first-order TPT all-pass stages with a feedback path for one channel.
 #[derive(Clone, Copy, Default)]
-struct TptAllPassState {
-    s: f32,
+struct PhaserChannel {
+    stages: [f32; MAX_PHASER_STAGES],
+    feedback: f32,
+}
+
+impl PhaserChannel {
+    fn process(&mut self, input: f32, gains: &[f32], feedback: f32) -> f32 {
+        let mut value = input + feedback * self.feedback.tanh();
+        self.feedback = flush_denormal(value);
+        for (state, gain) in self.stages.iter_mut().zip(gains) {
+            let v = (value - *state) * gain;
+            let low = v + *state;
+            *state = flush_denormal(low + v);
+            value = 2.0 * low - value;
+        }
+        value
+    }
 }
 
 pub(crate) struct PhaserRuntime {
@@ -14,12 +32,10 @@ pub(crate) struct PhaserRuntime {
     stages: usize,
     center_hz: f32,
     sweep_octaves: f32,
-    spreads: [f32; 8],
-    left: [TptAllPassState; 8],
-    right: [TptAllPassState; 8],
-    left_feedback: f32,
-    right_feedback: f32,
-    phase: f32,
+    spreads: [f32; MAX_PHASER_STAGES],
+    left: PhaserChannel,
+    right: PhaserChannel,
+    lfo: StereoLfo,
 }
 
 impl PhaserRuntime {
@@ -33,127 +49,71 @@ impl PhaserRuntime {
             spreads: std::array::from_fn(|index| {
                 #[allow(clippy::cast_precision_loss)]
                 let position = index as f32 - 0.5 * (stages as f32 - 1.0);
-                stage_spread(position)
+                2.0_f32.powf(0.15 * position)
             }),
-            left: [TptAllPassState::default(); 8],
-            right: [TptAllPassState::default(); 8],
-            left_feedback: 0.0,
-            right_feedback: 0.0,
-            phase: 0.0,
+            left: PhaserChannel::default(),
+            right: PhaserChannel::default(),
+            lfo: StereoLfo::new(compiled.sample_rate),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn process(
         &mut self,
-        rate_hz: ValueSpan,
-        depth: ValueSpan,
-        feedback: ValueSpan,
-        width: ValueSpan,
-        mix: ValueSpan,
+        spans: ModulationFxSpans,
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
-        for index in 0..left.len() {
-            let rate = rate_hz.value_at(index, left.len());
-            let depth = depth.value_at(index, left.len());
-            let feedback = feedback.value_at(index, left.len()).clamp(-0.9, 0.9);
-            let width = width.value_at(index, left.len());
-            let mix = mix.value_at(index, left.len());
-            if ![rate, depth, feedback, width, mix]
-                .into_iter()
-                .all(f32::is_finite)
-            {
-                return Err(non_finite());
-            }
-            let left_lfo = (std::f32::consts::TAU * self.phase).sin();
-            let right_lfo = (std::f32::consts::TAU * (self.phase + 0.5 * width)).sin();
-            let left_frequency = self.base_frequency(left_lfo, depth)?;
-            let right_frequency = self.base_frequency(right_lfo, depth)?;
+        let frames = left.len();
+        let mut left_gains = [0.0; MAX_PHASER_STAGES];
+        let mut right_gains = [0.0; MAX_PHASER_STAGES];
+        for index in 0..frames {
+            let controls = spans.at(index, frames);
+            let (left_lfo, right_lfo) = self.lfo.values(0.0, controls.width);
+            self.stage_gains(left_lfo, controls.depth, &mut left_gains[..self.stages])?;
+            self.stage_gains(right_lfo, controls.depth, &mut right_gains[..self.stages])?;
             let input_left = left[index];
             let input_right = right[index];
-            let wet_left = self.process_channel(false, input_left, left_frequency, feedback)?;
-            let wet_right = self.process_channel(true, input_right, right_frequency, feedback)?;
-            left[index] = input_left * (1.0 - mix) + wet_left * mix;
-            right[index] = input_right * (1.0 - mix) + wet_right * mix;
-            if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
-            }
-            self.phase = (self.phase + rate / self.sample_rate).fract();
+            let wet_left =
+                self.left
+                    .process(input_left, &left_gains[..self.stages], controls.feedback);
+            let wet_right =
+                self.right
+                    .process(input_right, &right_gains[..self.stages], controls.feedback);
+            left[index] = ProcessError::finite(dry_wet(input_left, wet_left, controls.mix))?;
+            right[index] = ProcessError::finite(dry_wet(input_right, wet_right, controls.mix))?;
+            self.lfo.advance(controls.rate_hz);
         }
         Ok(())
     }
 
-    fn base_frequency(&self, lfo: f32, depth: f32) -> Result<f32, ProcessError> {
-        let frequency = self.center_hz * 2.0_f32.powf((self.sweep_octaves * 0.5) * depth * lfo);
-        if !frequency.is_finite() {
-            return Err(non_finite());
-        }
-        Ok(frequency.clamp(20.0, self.sample_rate * 0.45))
-    }
-
-    fn process_channel(
-        &mut self,
-        right_channel: bool,
-        input: f32,
-        base_frequency: f32,
-        feedback: f32,
-    ) -> Result<f32, ProcessError> {
-        let (states, feedback_state) = if right_channel {
-            (&mut self.right, &mut self.right_feedback)
-        } else {
-            (&mut self.left, &mut self.left_feedback)
-        };
-        let mut value = input + feedback * feedback_state.tanh();
-        *feedback_state = flush_denormal(value);
-        for (stage, state) in states.iter_mut().enumerate().take(self.stages) {
-            let frequency =
-                (base_frequency * self.spreads[stage]).clamp(20.0, self.sample_rate * 0.45);
+    /// One-pole all-pass gain of every active stage for the current sweep position.
+    fn stage_gains(&self, lfo: f32, depth: f32, gains: &mut [f32]) -> Result<(), ProcessError> {
+        let maximum = self.sample_rate * 0.45;
+        let base_frequency = ProcessError::finite(
+            self.center_hz * 2.0_f32.powf((self.sweep_octaves * 0.5) * depth * lfo),
+        )?
+        .clamp(20.0, maximum);
+        for (gain, spread) in gains.iter_mut().zip(&self.spreads) {
+            let frequency = (base_frequency * spread).clamp(20.0, maximum);
             let g = (std::f32::consts::PI * frequency / self.sample_rate).tan();
-            let gain = g / (1.0 + g);
-            let v = (value - state.s) * gain;
-            let low = v + state.s;
-            state.s = flush_denormal(low + v);
-            value = 2.0 * low - value;
+            *gain = g / (1.0 + g);
         }
-        if value.is_finite() {
-            Ok(value)
-        } else {
-            Err(non_finite())
-        }
+        Ok(())
     }
 
     pub(crate) fn reset(&mut self) {
-        self.left = [TptAllPassState::default(); 8];
-        self.right = [TptAllPassState::default(); 8];
-        self.left_feedback = 0.0;
-        self.right_feedback = 0.0;
-        self.phase = 0.0;
-    }
-}
-
-fn stage_spread(position: f32) -> f32 {
-    // Evaluated at construction time; `position` is bounded by the stage count.
-    2.0_f32.powf(0.15 * position)
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
+        self.left = PhaserChannel::default();
+        self.right = PhaserChannel::default();
+        self.lfo.reset();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::modulation_fx::ModulationFxSpans;
     use super::PhaserRuntime;
     use crate::compiler::{CompiledPhaserParameters, CompiledPhaserProcessor};
     use crate::parameter::ParameterHandle;
@@ -190,11 +150,13 @@ mod tests {
     ) {
         runtime
             .process(
-                span(rate),
-                span(depth),
-                span(feedback),
-                span(0.5),
-                span(mix),
+                ModulationFxSpans {
+                    rate_hz: span(rate),
+                    depth: span(depth),
+                    feedback: span(feedback),
+                    width: span(0.5),
+                    mix: span(mix),
+                },
                 left,
                 right,
             )
@@ -202,13 +164,7 @@ mod tests {
     }
 
     fn sine(frequency: f32, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f32::consts::TAU * frequency * index as f32 / 48_000.0;
-                phase.sin() * 0.25
-            })
-            .collect()
+        super::super::test_support::sine(f64::from(frequency), frames, 48_000.0, 0.25, 0.0)
     }
 
     #[test]

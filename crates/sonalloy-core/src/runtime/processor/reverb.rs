@@ -2,11 +2,11 @@ use crate::compiler::{
     CompiledReverbProcessor, CompiledReverbTopology, ReverbEarlyTap, ReverbOutputTap,
     ReverbTapSource,
 };
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
+use super::super::dsp::{OnePoleState, StereoIntegerDelay, flush_denormal, one_pole_coeff};
 use super::super::fractional_delay::FractionalDelayLine;
 use super::ValueSpan;
-use super::biquad::{OnePoleState, flush_denormal, one_pole_coeff};
 
 const INPUT_DIFFUSION_COEFFICIENTS: [f32; 4] = [0.75, 0.75, 0.625, 0.625];
 const TANK_FIRST_DIFFUSION_COEFFICIENT: f32 = 0.7;
@@ -14,9 +14,23 @@ const TANK_SECOND_DIFFUSION_COEFFICIENT: f32 = 0.5;
 const OUTPUT_GAIN: f32 = 0.6;
 const MAX_DAMPING_HZ: f32 = 18_000.0;
 const DAMPING_RANGE: f32 = 30.0;
+/// Scale that keeps the eight-point Hadamard feedback matrix orthonormal.
 const HADAMARD_NORMALIZATION: f32 = 0.353_553_4;
+/// Gain of the diffused input injected into each Hall delay line.
+const HALL_INPUT_SCALE: f32 = 0.5;
+/// Gain of the Hall late-field output taps.
+const HALL_OUTPUT_GAIN: f32 = 0.40;
+/// Relative gain of the cross-channel Hall output taps.
+const HALL_CROSS_TAP_GAIN: f32 = 0.5;
+/// Initial LFO phases of the four Plate tank modulators.
+const PLATE_LFO_PHASES: [f32; 4] = [0.0, 0.25, 0.5, 0.75];
 
-pub(crate) enum ReverbRuntime {
+pub(crate) struct ReverbRuntime {
+    front: ReverbFrontEnd,
+    late: LateField,
+}
+
+enum LateField {
     Plate(PlateReverbRuntime),
     Hall(HadamardFdnReverbRuntime),
 }
@@ -34,21 +48,27 @@ impl ReverbRuntime {
                 lfo_increments,
                 primary_excursion,
                 secondary_excursion,
-            } => Self::Plate(PlateReverbRuntime {
+            } => Self {
                 front: ReverbFrontEnd::new(compiled, *input_diffusion_left, *input_diffusion_right),
-                left_tank: Tank::new(*tank_left_lengths, *primary_excursion, *secondary_excursion),
-                right_tank: Tank::new(
-                    *tank_right_lengths,
-                    *primary_excursion,
-                    *secondary_excursion,
-                ),
-                left_output_taps: *left_output_taps,
-                right_output_taps: *right_output_taps,
-                lfo_phases: [0.0, 0.25, 0.5, 0.75],
-                lfo_increments: *lfo_increments,
-                primary_excursion: *primary_excursion,
-                secondary_excursion: *secondary_excursion,
-            }),
+                late: LateField::Plate(PlateReverbRuntime {
+                    left_tank: Tank::new(
+                        *tank_left_lengths,
+                        *primary_excursion,
+                        *secondary_excursion,
+                    ),
+                    right_tank: Tank::new(
+                        *tank_right_lengths,
+                        *primary_excursion,
+                        *secondary_excursion,
+                    ),
+                    left_output_taps: *left_output_taps,
+                    right_output_taps: *right_output_taps,
+                    lfo_phases: PLATE_LFO_PHASES,
+                    lfo_increments: *lfo_increments,
+                    primary_excursion: *primary_excursion,
+                    secondary_excursion: *secondary_excursion,
+                }),
+            },
             CompiledReverbTopology::Hall {
                 input_diffusion_left,
                 input_diffusion_right,
@@ -56,29 +76,26 @@ impl ReverbRuntime {
                 lfo_increments,
                 modulation_excursion,
                 reference_delay_frames,
-            } => Self::Hall(HadamardFdnReverbRuntime {
+            } => Self {
                 front: ReverbFrontEnd::new(compiled, *input_diffusion_left, *input_diffusion_right),
-                lines: std::array::from_fn(|index| {
-                    FractionalDelayLine::new(modulated_line_frames(
-                        delay_lengths[index],
-                        *modulation_excursion,
-                    ))
+                late: LateField::Hall(HadamardFdnReverbRuntime {
+                    lines: std::array::from_fn(|index| {
+                        FractionalDelayLine::new(modulated_line_frames(
+                            delay_lengths[index],
+                            *modulation_excursion,
+                        ))
+                    }),
+                    damping: [OnePoleState::default(); 8],
+                    low_cut: [OnePoleState::default(); 8],
+                    lfo_phases: hall_lfo_phases(),
+                    lfo_increments: *lfo_increments,
+                    modulation_excursion: *modulation_excursion,
+                    reference_delay_frames: *reference_delay_frames,
+                    delay_lengths: *delay_lengths,
+                    cached_decay: f32::NAN,
+                    feedback_gains: [0.0; 8],
                 }),
-                damping: [OnePoleState::default(); 8],
-                low_cut: [OnePoleState::default(); 8],
-                lfo_phases: std::array::from_fn(|index| {
-                    #[allow(clippy::cast_precision_loss)]
-                    {
-                        index as f32 / 8.0
-                    }
-                }),
-                lfo_increments: *lfo_increments,
-                modulation_excursion: *modulation_excursion,
-                reference_delay_frames: *reference_delay_frames,
-                delay_lengths: *delay_lengths,
-                cached_decay: f32::NAN,
-                feedback_gains: [0.0; 8],
-            }),
+            },
         }
     }
 
@@ -91,24 +108,68 @@ impl ReverbRuntime {
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
-        match self {
-            Self::Plate(runtime) => runtime.process(decay, damping, width, mix, left, right),
-            Self::Hall(runtime) => runtime.process(decay, damping, width, mix, left, right),
+        if left.len() != right.len() {
+            return Err(ProcessError::invalid_state());
         }
+        let frames = left.len();
+        let sample_rate = self.front.sample_rate;
+        let constant_damping = damping
+            .is_constant()
+            .then(|| damping_coefficient(damping.start, sample_rate));
+        for index in 0..frames {
+            let (dry_left, dry_right) = (left[index], right[index]);
+            if !dry_left.is_finite() || !dry_right.is_finite() {
+                return Err(ProcessError::non_finite());
+            }
+            let decay = decay.value_at(index, frames);
+            let damping_coeff = constant_damping.unwrap_or_else(|| {
+                damping_coefficient(damping.value_at(index, frames), sample_rate)
+            });
+            let front = self.front.process(dry_left, dry_right)?;
+            let low_cut_coeff = self.front.low_cut_coeff;
+            let (late_left, late_right) = match &mut self.late {
+                LateField::Plate(plate) => {
+                    plate.process(&front, decay, damping_coeff, low_cut_coeff)?
+                }
+                LateField::Hall(hall) => {
+                    hall.process(&front, decay, damping_coeff, low_cut_coeff)?
+                }
+            };
+            let (wet_left, wet_right) = blend(
+                front.early_left,
+                front.early_right,
+                late_left,
+                late_right,
+                self.front.early_reflections_mix,
+                width.value_at(index, frames),
+            );
+            let mix = mix.value_at(index, frames);
+            left[index] = ProcessError::finite(dry_left + (wet_left - dry_left) * mix)?;
+            right[index] = ProcessError::finite(dry_right + (wet_right - dry_right) * mix)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn reset(&mut self) {
-        match self {
-            Self::Plate(runtime) => runtime.reset(),
-            Self::Hall(runtime) => runtime.reset(),
+        self.front.reset();
+        match &mut self.late {
+            LateField::Plate(runtime) => runtime.reset(),
+            LateField::Hall(runtime) => runtime.reset(),
         }
     }
 }
 
+fn hall_lfo_phases() -> [f32; 8] {
+    std::array::from_fn(|index| {
+        #[allow(clippy::cast_precision_loss)]
+        {
+            index as f32 / 8.0
+        }
+    })
+}
+
 struct ReverbFrontEnd {
-    pre_delay_left: FractionalDelayLine,
-    pre_delay_right: FractionalDelayLine,
-    pre_delay_frames: usize,
+    pre_delay: StereoIntegerDelay,
     er_left: FractionalDelayLine,
     er_right: FractionalDelayLine,
     er_left_taps: [ReverbEarlyTap; 6],
@@ -138,9 +199,7 @@ impl ReverbFrontEnd {
         diffusion_right: [usize; 4],
     ) -> Self {
         Self {
-            pre_delay_left: FractionalDelayLine::new(compiled.pre_delay_frames),
-            pre_delay_right: FractionalDelayLine::new(compiled.pre_delay_frames),
-            pre_delay_frames: compiled.pre_delay_frames,
+            pre_delay: StereoIntegerDelay::new(compiled.pre_delay_frames),
             er_left: FractionalDelayLine::new(early_reflection_frames(
                 compiled.er_left_taps,
                 compiled.er_right_taps,
@@ -176,20 +235,7 @@ impl ReverbFrontEnd {
     }
 
     fn process(&mut self, left: f32, right: f32) -> Result<FrontEndOutput, ProcessError> {
-        let pre_left = if self.pre_delay_frames == 0 {
-            left
-        } else {
-            let delayed = self.pre_delay_left.read_tap(self.pre_delay_frames)?;
-            self.pre_delay_left.write(left)?;
-            delayed
-        };
-        let pre_right = if self.pre_delay_frames == 0 {
-            right
-        } else {
-            let delayed = self.pre_delay_right.read_tap(self.pre_delay_frames)?;
-            self.pre_delay_right.write(right)?;
-            delayed
-        };
+        let (pre_left, pre_right) = self.pre_delay.process(left, right);
 
         self.er_left.write(pre_left)?;
         self.er_right.write(pre_right)?;
@@ -222,8 +268,7 @@ impl ReverbFrontEnd {
     }
 
     fn reset(&mut self) {
-        self.pre_delay_left.reset();
-        self.pre_delay_right.reset();
+        self.pre_delay.reset();
         self.er_left.reset();
         self.er_right.reset();
         self.input_bandwidth_left.reset();
@@ -237,8 +282,7 @@ impl ReverbFrontEnd {
     }
 }
 
-pub(crate) struct PlateReverbRuntime {
-    front: ReverbFrontEnd,
+struct PlateReverbRuntime {
     left_tank: Tank,
     right_tank: Tank,
     left_output_taps: [ReverbOutputTap; 7],
@@ -250,92 +294,50 @@ pub(crate) struct PlateReverbRuntime {
 }
 
 impl PlateReverbRuntime {
-    pub(crate) fn process(
+    fn process(
         &mut self,
-        decay: ValueSpan,
-        damping: ValueSpan,
-        width: ValueSpan,
-        mix: ValueSpan,
-        left: &mut [f32],
-        right: &mut [f32],
-    ) -> Result<(), ProcessError> {
-        if left.len() != right.len() {
-            return Err(invalid_state());
-        }
-        for index in 0..left.len() {
-            let decay = decay.value_at(index, left.len());
-            let damping = damping.value_at(index, left.len());
-            let width = width.value_at(index, left.len());
-            let mix = mix.value_at(index, left.len());
-            let dry_left = left[index];
-            let dry_right = right[index];
-            if ![dry_left, dry_right, decay, damping, width, mix]
-                .into_iter()
-                .all(f32::is_finite)
-            {
-                return Err(non_finite());
-            }
-            let front = self.front.process(dry_left, dry_right)?;
-            let feedback = decay.clamp(0.0, 0.98);
-            let damping_coeff = damping_coefficient(damping, self.front.sample_rate);
-            let previous_left = self.left_tank.feedback();
-            let previous_right = self.right_tank.feedback();
-            let left_first = modulation_offset(self.lfo_phases[0], self.primary_excursion);
-            let right_first = modulation_offset(self.lfo_phases[1], self.primary_excursion);
-            let left_second = modulation_offset(self.lfo_phases[2], self.secondary_excursion);
-            let right_second = modulation_offset(self.lfo_phases[3], self.secondary_excursion);
-
-            self.left_tank.process(
-                front.diffused_left + previous_right * feedback,
-                damping_coeff,
-                self.front.low_cut_coeff,
-                feedback,
-                left_first,
-                left_second,
-            )?;
-            self.right_tank.process(
-                front.diffused_right + previous_left * feedback,
-                damping_coeff,
-                self.front.low_cut_coeff,
-                feedback,
-                right_first,
-                right_second,
-            )?;
-
-            let late_left =
-                sum_output_taps(&self.left_output_taps, &self.left_tank, &self.right_tank)?;
-            let late_right =
-                sum_output_taps(&self.right_output_taps, &self.left_tank, &self.right_tank)?;
-            let (wet_left, wet_right) = blend(
-                front.early_left,
-                front.early_right,
-                late_left,
-                late_right,
-                self.front.early_reflections_mix,
-                width,
-            );
-            left[index] = dry_left + (wet_left - dry_left) * mix;
-            right[index] = dry_right + (wet_right - dry_right) * mix;
-            if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
-            }
-            for (phase, increment) in self.lfo_phases.iter_mut().zip(self.lfo_increments) {
-                *phase = (*phase + increment).fract();
-            }
-        }
-        Ok(())
+        front: &FrontEndOutput,
+        decay: f32,
+        damping_coeff: f32,
+        low_cut_coeff: f32,
+    ) -> Result<(f32, f32), ProcessError> {
+        let previous_left = self.left_tank.feedback();
+        let previous_right = self.right_tank.feedback();
+        let left_first = modulation_offset(self.lfo_phases[0], self.primary_excursion);
+        let right_first = modulation_offset(self.lfo_phases[1], self.primary_excursion);
+        let left_second = modulation_offset(self.lfo_phases[2], self.secondary_excursion);
+        let right_second = modulation_offset(self.lfo_phases[3], self.secondary_excursion);
+        self.left_tank.process(
+            front.diffused_left + previous_right * decay,
+            damping_coeff,
+            low_cut_coeff,
+            decay,
+            left_first,
+            left_second,
+        )?;
+        self.right_tank.process(
+            front.diffused_right + previous_left * decay,
+            damping_coeff,
+            low_cut_coeff,
+            decay,
+            right_first,
+            right_second,
+        )?;
+        advance_lfo_phases(&mut self.lfo_phases, &self.lfo_increments);
+        Ok((
+            sum_output_taps(&self.left_output_taps, &self.left_tank, &self.right_tank)?,
+            sum_output_taps(&self.right_output_taps, &self.left_tank, &self.right_tank)?,
+        ))
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.front.reset();
+    fn reset(&mut self) {
         self.left_tank.reset();
         self.right_tank.reset();
-        self.lfo_phases = [0.0, 0.25, 0.5, 0.75];
+        self.lfo_phases = PLATE_LFO_PHASES;
     }
 }
 
-pub(crate) struct HadamardFdnReverbRuntime {
-    front: ReverbFrontEnd,
+struct HadamardFdnReverbRuntime {
     lines: [FractionalDelayLine; 8],
     damping: [OnePoleState; 8],
     low_cut: [OnePoleState; 8],
@@ -349,95 +351,49 @@ pub(crate) struct HadamardFdnReverbRuntime {
 }
 
 impl HadamardFdnReverbRuntime {
-    pub(crate) fn process(
+    fn process(
         &mut self,
-        decay: ValueSpan,
-        damping: ValueSpan,
-        width: ValueSpan,
-        mix: ValueSpan,
-        left: &mut [f32],
-        right: &mut [f32],
-    ) -> Result<(), ProcessError> {
-        if left.len() != right.len() {
-            return Err(invalid_state());
+        front: &FrontEndOutput,
+        decay: f32,
+        damping_coeff: f32,
+        low_cut_coeff: f32,
+    ) -> Result<(f32, f32), ProcessError> {
+        self.update_feedback_gains(decay);
+        let mut delayed = [0.0; 8];
+        for (channel, value) in delayed.iter_mut().enumerate() {
+            let offset = modulation_offset(self.lfo_phases[channel], self.modulation_excursion);
+            #[allow(clippy::cast_precision_loss)]
+            let nominal_delay = self.delay_lengths[channel] as f32;
+            *value = self.lines[channel].read(nominal_delay + offset)?;
         }
-        for index in 0..left.len() {
-            let decay = decay.value_at(index, left.len());
-            let damping = damping.value_at(index, left.len());
-            let width = width.value_at(index, left.len());
-            let mix = mix.value_at(index, left.len());
-            let dry_left = left[index];
-            let dry_right = right[index];
-            if ![dry_left, dry_right, decay, damping, width, mix]
-                .into_iter()
-                .all(f32::is_finite)
-            {
-                return Err(non_finite());
-            }
-            let front = self.front.process(dry_left, dry_right)?;
-            let damping_coeff = damping_coefficient(damping, self.front.sample_rate);
-            self.update_feedback_gains(decay);
-
-            let mut delayed = [0.0; 8];
-            for (channel, value) in delayed.iter_mut().enumerate() {
-                let offset = modulation_offset(self.lfo_phases[channel], self.modulation_excursion);
-                #[allow(clippy::cast_precision_loss)]
-                let nominal_delay = self.delay_lengths[channel] as f32;
-                *value = self.lines[channel].read(nominal_delay + offset)?;
-            }
-            let mut feedback = [0.0; 8];
-            for channel in 0..8 {
-                let damped = self.damping[channel].process_lp(delayed[channel], damping_coeff);
-                let filtered = self.low_cut[channel].process_hp(damped, self.front.low_cut_coeff);
-                feedback[channel] = self.feedback_gains[channel] * filtered;
-            }
-            hadamard8(&mut feedback);
-            for value in &mut feedback {
-                *value *= HADAMARD_NORMALIZATION;
-            }
-
-            let input_scale = 0.5;
-            let injections = [
-                input_scale * front.diffused_left,
-                input_scale * front.diffused_right,
-                input_scale * front.diffused_left,
-                -input_scale * front.diffused_right,
-                -input_scale * front.diffused_left,
-                input_scale * front.diffused_right,
-                -input_scale * front.diffused_left,
-                -input_scale * front.diffused_right,
-            ];
-            for channel in 0..8 {
-                self.lines[channel].write(injections[channel] + feedback[channel])?;
-            }
-
-            let late_left = 0.40
+        let mut feedback = [0.0; 8];
+        for channel in 0..8 {
+            let damped = self.damping[channel].process_lp(delayed[channel], damping_coeff);
+            let filtered = self.low_cut[channel].process_hp(damped, low_cut_coeff);
+            feedback[channel] = self.feedback_gains[channel] * filtered;
+        }
+        hadamard8(&mut feedback);
+        let (left, right) = (
+            HALL_INPUT_SCALE * front.diffused_left,
+            HALL_INPUT_SCALE * front.diffused_right,
+        );
+        let injections = [left, right, left, -right, -left, right, -left, -right];
+        for channel in 0..8 {
+            self.lines[channel]
+                .write(injections[channel] + feedback[channel] * HADAMARD_NORMALIZATION)?;
+        }
+        advance_lfo_phases(&mut self.lfo_phases, &self.lfo_increments);
+        Ok((
+            HALL_OUTPUT_GAIN
                 * (delayed[0] + delayed[2] - delayed[4]
                     + delayed[6]
-                    + 0.5 * (delayed[1] - delayed[5]));
-            let late_right = 0.40
+                    + HALL_CROSS_TAP_GAIN * (delayed[1] - delayed[5])),
+            HALL_OUTPUT_GAIN
                 * (delayed[1] - delayed[3]
                     + delayed[5]
                     + delayed[7]
-                    + 0.5 * (delayed[0] - delayed[4]));
-            let (wet_left, wet_right) = blend(
-                front.early_left,
-                front.early_right,
-                late_left,
-                late_right,
-                self.front.early_reflections_mix,
-                width,
-            );
-            left[index] = dry_left + (wet_left - dry_left) * mix;
-            right[index] = dry_right + (wet_right - dry_right) * mix;
-            if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
-            }
-            for (phase, increment) in self.lfo_phases.iter_mut().zip(self.lfo_increments) {
-                *phase = (*phase + increment).fract();
-            }
-        }
-        Ok(())
+                    + HALL_CROSS_TAP_GAIN * (delayed[0] - delayed[4])),
+        ))
     }
 
     fn update_feedback_gains(&mut self, decay: f32) {
@@ -456,8 +412,7 @@ impl HadamardFdnReverbRuntime {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.front.reset();
+    fn reset(&mut self) {
         for line in &mut self.lines {
             line.reset();
         }
@@ -467,12 +422,7 @@ impl HadamardFdnReverbRuntime {
         for state in &mut self.low_cut {
             state.reset();
         }
-        self.lfo_phases = std::array::from_fn(|index| {
-            #[allow(clippy::cast_precision_loss)]
-            {
-                index as f32 / 8.0
-            }
-        });
+        self.lfo_phases = hall_lfo_phases();
         self.cached_decay = f32::NAN;
         self.feedback_gains = [0.0; 8];
     }
@@ -486,8 +436,7 @@ fn early_reflection_frames(
         .iter()
         .chain(right_taps.iter())
         .map(|tap| tap.delay_frames)
-        .max()
-        .unwrap_or(1)
+        .fold(1, usize::max)
 }
 
 fn sum_early_taps(
@@ -500,7 +449,7 @@ fn sum_early_taps(
         let line = if tap.cross_channel { cross } else { primary };
         sum += tap.gain * line.read_tap(tap.delay_frames)?;
     }
-    finite(sum)
+    ProcessError::finite(sum)
 }
 
 struct Tank {
@@ -560,7 +509,7 @@ impl Tank {
         let output = self.output_delay.read_tap(self.output_delay_frames)?;
         self.output_delay.write(second)?;
         self.last_output = flush_denormal(output);
-        finite(self.last_output)?;
+        ProcessError::finite(self.last_output)?;
         Ok(())
     }
 
@@ -610,7 +559,7 @@ fn sum_output_taps(
         };
         sum += f32::from(tap.sign) * value;
     }
-    finite(OUTPUT_GAIN * sum)
+    ProcessError::finite(OUTPUT_GAIN * sum)
 }
 
 fn blend(
@@ -632,13 +581,17 @@ fn blend(
 }
 
 fn damping_coefficient(damping: f32, sample_rate: f32) -> f32 {
-    let frequency =
-        (MAX_DAMPING_HZ * DAMPING_RANGE.powf(-damping.clamp(0.0, 1.0))).min(sample_rate * 0.45);
-    one_pole_coeff(frequency, sample_rate)
+    one_pole_coeff(MAX_DAMPING_HZ * DAMPING_RANGE.powf(-damping), sample_rate)
 }
 
 fn modulation_offset(phase: f32, excursion: f32) -> f32 {
     f32::midpoint(1.0, (std::f32::consts::TAU * phase).sin()) * excursion
+}
+
+fn advance_lfo_phases<const N: usize>(phases: &mut [f32; N], increments: &[f32; N]) {
+    for (phase, increment) in phases.iter_mut().zip(increments) {
+        *phase = (*phase + increment).fract();
+    }
 }
 
 fn hadamard8(values: &mut [f32; 8]) {
@@ -659,7 +612,7 @@ fn hadamard8(values: &mut [f32; 8]) {
 fn modulated_line_frames(delay_frames: usize, modulation_excursion: f32) -> usize {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     {
-        delay_frames.saturating_add(modulation_excursion.max(0.0).ceil() as usize)
+        delay_frames + modulation_excursion.ceil() as usize
     }
 }
 
@@ -688,7 +641,7 @@ impl Allpass {
         let written = input + self.coefficient * delayed;
         let output = delayed - self.coefficient * written;
         self.delay.write(written)?;
-        finite(output)
+        ProcessError::finite(output)
     }
 
     fn tap(&self, delay: usize) -> Result<f32, ProcessError> {
@@ -697,26 +650,6 @@ impl Allpass {
 
     fn reset(&mut self) {
         self.delay.reset();
-    }
-}
-
-fn finite(value: f32) -> Result<f32, ProcessError> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(non_finite())
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

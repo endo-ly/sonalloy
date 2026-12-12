@@ -189,10 +189,8 @@ pub struct SonalloyEvent {
     pub bool_value: u8,
     /// Reserved for ABI alignment and future validation.
     pub reserved: u8,
-    /// Normalized or bipolar event value.
+    /// Normalized parameter change / ramp target or bipolar control value.
     pub value: f32,
-    /// Normalized ramp target for a parameter ramp event.
-    pub target_value: f32,
     /// Positive ramp duration in engine frames for a parameter ramp event.
     pub duration_frames: u32,
 }
@@ -233,7 +231,7 @@ impl SonalloyEvent {
                     usize::try_from(self.parameter_handle)
                         .map_err(|_| SonalloyResult::InvalidArgument)?,
                 ),
-                to_normalized: self.target_value,
+                to_normalized: self.value,
                 duration_frames: usize::try_from(self.duration_frames)
                     .map_err(|_| SonalloyResult::InvalidArgument)?,
             },

@@ -29,7 +29,10 @@
           46
         ]
       }
-    ]
+    ],
+    "headroom": {
+      "mode": "none"
+    }
   },
   "layers": [
     {

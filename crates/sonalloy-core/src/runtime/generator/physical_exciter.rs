@@ -1,5 +1,5 @@
 use crate::compiler::{CompiledPhysicalExciter, PHYSICAL_FREQUENCY_LIMIT_RATIO};
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 use super::super::dsp::{DcBlocker, MonoIntegerDelay, db_to_linear};
 use super::super::random::{bipolar_f32, splitmix64_finalizer};
@@ -125,9 +125,7 @@ impl PhysicalExciterRuntime {
 
     pub(super) fn render(&mut self, frames: usize, output: &mut [f32]) -> Result<(), ProcessError> {
         if output.len() < frames || !self.sample_rate.is_finite() || self.sample_rate <= 0.0 {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         for sample in &mut output[..frames] {
             let excitation = if self.frame >= self.excitation_frames {
@@ -143,9 +141,7 @@ impl PhysicalExciterRuntime {
             };
             *sample = combined * PHYSICAL_EXCITER_GAIN;
             if !sample.is_finite() {
-                return Err(ProcessError::ProcessorFailure {
-                    kind: ProcessorFailureKind::NonFinite,
-                });
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())

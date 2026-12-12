@@ -20,12 +20,6 @@ const MAX_RECLAIMABLE_RESOURCES: usize = MAX_LIVE_GENERATIONS * 2;
 const GLOBAL_RECONFIG_FADE_SECONDS: f64 = 0.005;
 const GLOBAL_DC_BLOCKER_CUTOFF_HZ: f64 = 7.0;
 
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: crate::process::ProcessorFailureKind::InvalidState,
-    }
-}
-
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn global_transition_frames(sample_rate: f64) -> usize {
     (sample_rate * GLOBAL_RECONFIG_FADE_SECONDS)
@@ -708,26 +702,18 @@ impl InstrumentRuntime {
         ];
         let external = ExternalAudioBlock::new(&external_channels[..input.len().min(2)]);
         self.process_global_span(context.tempo_bpm, external, cursor, end)?;
-        for index in cursor..end {
-            let (left, right) = self
-                .dc_blocker
-                .as_mut()
-                .ok_or(ProcessError::NotPrepared)?
-                .process(self.mix_left[index], self.mix_right[index]);
-            self.mix_left[index] = left;
-            self.mix_right[index] = right;
-        }
         let (left_channels, right_channels) = block.output.split_at_mut(1);
         let left = left_channels
             .first_mut()
             .and_then(|channel| channel.get_mut(cursor..end))
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let right = right_channels
             .first_mut()
             .and_then(|channel| channel.get_mut(cursor..end))
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         left.copy_from_slice(&self.mix_left[cursor..end]);
         right.copy_from_slice(&self.mix_right[cursor..end]);
+        self.apply_dc_blocker(block.output, cursor, end)?;
         Ok(end)
     }
 
@@ -739,17 +725,17 @@ impl InstrumentRuntime {
     ) -> Result<(), ProcessError> {
         let blocker = self.dc_blocker.as_mut().ok_or(ProcessError::NotPrepared)?;
         if output.len() < 2 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let (left_channels, right_channels) = output.split_at_mut(1);
         let left = left_channels
             .first_mut()
             .and_then(|channel| channel.get_mut(start..end))
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let right = right_channels
             .first_mut()
             .and_then(|channel| channel.get_mut(start..end))
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         for (left, right) in left.iter_mut().zip(right.iter_mut()) {
             (*left, *right) = blocker.process(*left, *right);
         }
@@ -789,9 +775,7 @@ impl InstrumentRuntime {
                 .iter_mut()
                 .find(|generation| generation.generation_id() == old_generation)
                 .ok_or(PublishError::InvalidState)
-                .map_err(|_| ProcessError::ProcessorFailure {
-                    kind: crate::process::ProcessorFailureKind::InvalidState,
-                })?;
+                .map_err(|_| ProcessError::invalid_state())?;
             self.old_global_left[start..end].copy_from_slice(&self.mix_left[start..end]);
             self.old_global_right[start..end].copy_from_slice(&self.mix_right[start..end]);
             self.new_global_left[start..end].copy_from_slice(&self.mix_left[start..end]);

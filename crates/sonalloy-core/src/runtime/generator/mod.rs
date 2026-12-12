@@ -14,7 +14,7 @@ mod wavetable;
 
 use crate::compiler::CompiledGenerator;
 use crate::parameter::generator::GeneratorParameterSpec;
-use crate::process::{NoteId, ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{NoteId, ProcessError, ProcessSpec};
 
 use super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::random::{splitmix64_finalizer, unit_f32};
@@ -37,17 +37,13 @@ fn validate_generator_span(
     spec: GeneratorParameterSpec,
 ) -> Result<(), ProcessError> {
     if !span.start.is_finite() || !span.end.is_finite() {
-        return Err(ProcessError::ProcessorFailure {
-            kind: ProcessorFailureKind::NonFinite,
-        });
+        return Err(ProcessError::non_finite());
     }
     if spec.scale != crate::parameter::ParameterScale::LinearUnbounded
         && (!(spec.min..=spec.max).contains(&span.start)
             || !(spec.min..=spec.max).contains(&span.end))
     {
-        return Err(ProcessError::ProcessorFailure {
-            kind: ProcessorFailureKind::InvalidInput,
-        });
+        return Err(ProcessError::invalid_input());
     }
     Ok(())
 }
@@ -76,7 +72,7 @@ pub(super) fn ensure_finite(samples: &[f32]) -> Result<(), ProcessError> {
     if samples.iter().all(|sample| sample.is_finite()) {
         Ok(())
     } else {
-        Err(non_finite())
+        Err(ProcessError::non_finite())
     }
 }
 
@@ -94,18 +90,6 @@ pub(super) fn deterministic_phase(note_id: NoteId, layer_index: usize, sub_index
             ^ PHASE_SEED_SALT,
     );
     unit_f32(hash)
-}
-
-pub(super) fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-pub(super) fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
-    }
 }
 
 pub(super) enum GeneratorRuntime {
@@ -195,9 +179,7 @@ impl GeneratorRuntime {
             }
             Self::Sample { sample } => {
                 let CompiledGenerator::Sample(compiled) = compiled else {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: crate::process::ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 };
                 let selected_index = sample_zone.and_then(|index| {
                     compiled
@@ -263,9 +245,7 @@ impl GeneratorRuntime {
         right: &mut [f32],
     ) -> Result<bool, ProcessError> {
         if mono.len() < frames || left.len() < frames || right.len() < frames {
-            return Err(ProcessError::ProcessorFailure {
-                kind: crate::process::ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         let (tuning_start, tuning_end) = match self {
             Self::Sample { sample } if !sample.pitch_tracking() => (tuning_start, tuning_end),
@@ -291,9 +271,7 @@ impl GeneratorRuntime {
             }
             Self::Noise(noise) => {
                 let LayerGeneratorTargetSpan::Noise { correlation } = targets else {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: crate::process::ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 };
                 noise.render(frames, correlation, left, right)?;
                 Ok(false)
@@ -364,9 +342,7 @@ impl GeneratorRuntime {
             ),
             Self::Granular(granular) => {
                 let LayerGeneratorTargetSpan::Granular { .. } = targets else {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: crate::process::ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 };
                 granular.render(
                     frames,
@@ -383,9 +359,7 @@ impl GeneratorRuntime {
             }
             Self::WaveSequence(sequence) => {
                 let LayerGeneratorTargetSpan::WaveSequence = targets else {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: crate::process::ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 };
                 sequence.render(
                     frames,
@@ -455,9 +429,7 @@ impl GeneratorRuntime {
         right: &mut [f32],
     ) -> Result<bool, ProcessError> {
         if !matches!(targets, LayerGeneratorTargetSpan::Sample) {
-            return Err(ProcessError::ProcessorFailure {
-                kind: crate::process::ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         let finished = if sample.uses_stretch() {
             sample.render_stretched(
@@ -533,6 +505,38 @@ impl GeneratorRuntime {
             *right *= gain;
         }
         Ok(finished)
+    }
+
+    pub(crate) fn carry_over_free_run_phases(
+        &mut self,
+        previous: &Self,
+    ) -> Result<(), ProcessError> {
+        match (self, previous) {
+            (Self::Oscillator(current), Self::Oscillator(previous)) => {
+                current.carry_over_free_run_phases(previous)
+            }
+            (Self::Additive(current), Self::Additive(previous)) => {
+                current.carry_over_free_run_phases(previous);
+                Ok(())
+            }
+            (Self::Formant(current), Self::Formant(previous)) => {
+                current.carry_over_free_run_phases(previous);
+                Ok(())
+            }
+            (Self::Wavetable(current), Self::Wavetable(previous)) => {
+                current.carry_over_free_run_phases(previous);
+                Ok(())
+            }
+            (Self::Spectral(current), Self::Spectral(previous)) => {
+                current.carry_over_free_run_phases(previous);
+                Ok(())
+            }
+            (Self::OperatorModulation(current), Self::OperatorModulation(previous)) => {
+                current.carry_over_free_run_phases(previous);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn reset(&mut self) -> Result<(), ProcessError> {

@@ -8,15 +8,14 @@ use crate::definition::{
     OPERATOR_RATIO_MIN, OperatorModulationMode, PhaseMode,
 };
 use crate::parameter::generator::{UNISON_DETUNE, UNISON_SPREAD};
-use crate::process::{NoteId, ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{NoteId, ProcessError, ProcessSpec};
 
 use super::super::adsr::AdsrRuntime;
 use super::super::dsp::{MonoOversampler, OversamplingFactor};
-use super::super::mix::{constant_power_pan, mix_component_sample};
+use super::super::mix::constant_power_pan;
 use super::super::modulation::{LayerGeneratorTargetSpan, OperatorTargetSpan, ValueSpan};
 use super::{
-    base_frequencies, deterministic_phase, ensure_finite, initial_phase, invalid_state, non_finite,
-    validate_generator_span,
+    base_frequencies, deterministic_phase, ensure_finite, initial_phase, validate_generator_span,
 };
 
 const MAX_OPERATORS: usize = 4;
@@ -88,7 +87,7 @@ impl OperatorModulationRuntime {
             || !compiled.effective_max_frequency.is_finite()
             || compiled.effective_max_frequency <= 0.0
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let oversampling = OversamplingFactor::from(compiled.oversampling);
         let initial_phases = std::array::from_fn(|index| compiled.operators[index].phase);
@@ -169,7 +168,7 @@ impl OperatorModulationRuntime {
             unison_spread,
         } = targets
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if mono.len() < frames
             || left.len() < frames
@@ -177,7 +176,7 @@ impl OperatorModulationRuntime {
             || !sample_rate.is_finite()
             || sample_rate <= 0.0
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         validate_targets(operators, self.mode)?;
         let detune = unison_detune.unwrap_or(ValueSpan::linear(0.0, 0.0));
@@ -204,7 +203,10 @@ impl OperatorModulationRuntime {
                     operators,
                     envelopes,
                 );
-                let component = self.components.first_mut().ok_or_else(invalid_state)?;
+                let component = self
+                    .components
+                    .first_mut()
+                    .ok_or_else(ProcessError::invalid_state)?;
                 *output = render_frame(
                     component,
                     &parameters,
@@ -222,10 +224,12 @@ impl OperatorModulationRuntime {
         for frame in 0..frames {
             let envelopes = std::array::from_fn(|index| self.envelopes[index].next_sample());
             let current_spread = spread.value_at(frame, frames);
-            for (component_index, component) in self.components.iter_mut().enumerate() {
-                let component_distribution = *distribution
-                    .get(component_index)
-                    .ok_or_else(invalid_state)?;
+            for ((component, component_distribution), pan) in self
+                .components
+                .iter_mut()
+                .zip(distribution.iter().copied())
+                .zip(self.unison.pan_distribution.iter().copied())
+            {
                 let parameters = frame_parameters(
                     frame,
                     frames,
@@ -244,28 +248,22 @@ impl OperatorModulationRuntime {
                     sample_rate,
                     max_frequency,
                 )?;
-                let pan = *self
-                    .unison
-                    .pan_distribution
-                    .get(component_index)
-                    .ok_or_else(invalid_state)?;
                 let (left_gain, right_gain) = constant_power_pan(pan * current_spread);
-                if !mix_component_sample(
-                    frame,
-                    frames,
-                    sample,
-                    &mut left[..frames],
-                    &mut right[..frames],
-                    ValueSpan::linear(left_gain, left_gain),
-                    ValueSpan::linear(right_gain, right_gain),
-                    normalization,
-                ) {
-                    return Err(invalid_state());
-                }
+                left[frame] += sample * left_gain * normalization;
+                right[frame] += sample * right_gain * normalization;
             }
         }
         ensure_finite(&left[..frames])?;
         ensure_finite(&right[..frames])
+    }
+
+    pub(super) fn carry_over_free_run_phases(&mut self, previous: &Self) {
+        if self.phase_mode != PhaseMode::FreeRun {
+            return;
+        }
+        for (current, previous) in self.components.iter_mut().zip(&previous.components) {
+            current.phases = previous.phases;
+        }
     }
 
     pub(super) fn reset(&mut self) {
@@ -429,7 +427,7 @@ impl OperatorComponentRuntime {
                         }
                     }
                     if !multiplier.is_finite() {
-                        return Err(non_finite());
+                        return Err(ProcessError::non_finite());
                     }
                     let signal = sine_value(self.phases[index], parameters.envelope[index])
                         * multiplier.clamp(0.0, 4.0);
@@ -451,7 +449,7 @@ impl OperatorComponentRuntime {
                 }
             };
             if !signal.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             current_outputs[index] = signal;
         }
@@ -470,7 +468,7 @@ impl OperatorComponentRuntime {
         if output.is_finite() {
             Ok(output)
         } else {
-            Err(non_finite())
+            Err(ProcessError::non_finite())
         }
     }
 
@@ -488,7 +486,7 @@ impl OperatorComponentRuntime {
         if self.phases[index].is_finite() {
             Ok(())
         } else {
-            Err(non_finite())
+            Err(ProcessError::non_finite())
         }
     }
 }
@@ -519,7 +517,7 @@ fn incoming_modulation(
     if modulation.is_finite() {
         Ok(modulation)
     } else {
-        Err(non_finite())
+        Err(ProcessError::non_finite())
     }
 }
 
@@ -560,9 +558,7 @@ fn validate_span(span: ValueSpan, min: f32, max: f32) -> Result<(), ProcessError
     {
         Ok(())
     } else {
-        Err(ProcessError::ProcessorFailure {
-            kind: ProcessorFailureKind::InvalidInput,
-        })
+        Err(ProcessError::invalid_input())
     }
 }
 

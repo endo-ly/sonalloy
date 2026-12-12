@@ -7,7 +7,7 @@ use crate::compiler::spectral::{build_analysis_window, build_synthesis_window};
 use crate::compiler::{
     CompiledSpectralMorphProcessor, SPECTRAL_MORPH_FFT_SIZE, SPECTRAL_MORPH_HOP_SIZE,
 };
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{ProcessError, ProcessSpec};
 use crate::runtime::dsp::db_to_linear;
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
@@ -107,37 +107,15 @@ impl SpectralMorphRuntime {
         let mut planner = RealFftPlanner::<f32>::new();
         let forward = planner.plan_fft_forward(SPECTRAL_MORPH_FFT_SIZE);
         let inverse = planner.plan_fft_inverse(SPECTRAL_MORPH_FFT_SIZE);
-        Self::with_plans(&forward, &inverse, alignment_frames, 48_000.0).runtime_buffer_bytes()
-    }
-
-    fn runtime_buffer_bytes(&self) -> usize {
-        let float_bytes = [
-            &self.analysis_window,
-            &self.synthesis_window,
-            &self.carrier_history,
-            &self.carrier_history_right,
-            &self.external_history,
-            &self.ola_left,
-            &self.ola_right,
-            &self.forward_input,
-            &self.inverse_output,
-        ]
-        .into_iter()
-        .map(|buffer| buffer.capacity() * std::mem::size_of::<f32>())
-        .sum::<usize>();
-        let complex_bytes = [
-            &self.carrier_spectrum,
-            &self.carrier_spectrum_right,
-            &self.external_spectrum,
-            &self.inverse_spectrum,
-            &self.inverse_spectrum_right,
-            &self.forward_scratch,
-            &self.inverse_scratch,
-        ]
-        .into_iter()
-        .map(|buffer| buffer.capacity() * std::mem::size_of::<Complex<f32>>())
-        .sum::<usize>();
-        float_bytes + complex_bytes + self.external_input.buffer_bytes()
+        let bin_count = SPECTRAL_MORPH_FFT_SIZE / 2 + 1;
+        // 2 windows + 3 histories + 2 OLA (4x) + forward_input + inverse_output = 15 * FFT_SIZE
+        let float_elements = SPECTRAL_MORPH_FFT_SIZE * 15;
+        // 5 spectrum buffers + forward/inverse scratch
+        let complex_elements =
+            bin_count * 5 + forward.get_scratch_len() + inverse.get_scratch_len();
+        float_elements * std::mem::size_of::<f32>()
+            + complex_elements * std::mem::size_of::<Complex<f32>>()
+            + ExternalInputDelay::buffer_bytes_for_delay(alignment_frames)
     }
 
     pub(crate) fn process(
@@ -149,11 +127,14 @@ impl SpectralMorphRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
+        let constant_gain = output_gain_db
+            .is_constant()
+            .then(|| db_to_linear(output_gain_db.start));
         for index in 0..left.len() {
             if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let (external_left, external_right) = self.external_input.next(external, index);
             self.carrier_history[self.write_position] = left[index];
@@ -180,7 +161,8 @@ impl SpectralMorphRuntime {
                     .ok_or(ProcessError::FrameOverflow)?;
             }
             let output_index = self.frames_seen % self.ola_left.len();
-            let gain = db_to_linear(output_gain_db.value_at(index, left.len()));
+            let gain = constant_gain
+                .unwrap_or_else(|| db_to_linear(output_gain_db.value_at(index, left.len())));
             left[index] = self.ola_left[output_index] * gain;
             right[index] = self.ola_right[output_index] * gain;
             self.ola_left[output_index] = 0.0;
@@ -188,7 +170,7 @@ impl SpectralMorphRuntime {
             self.write_position = (self.write_position + 1) % SPECTRAL_MORPH_FFT_SIZE;
             self.frames_seen = self.frames_seen.saturating_add(1);
             if !gain.is_finite() || !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -225,7 +207,6 @@ impl SpectralMorphRuntime {
         let carrier_energy = spectrum_energy(&self.carrier_spectrum);
         let carrier_energy_right = spectrum_energy(&self.carrier_spectrum_right);
         let external_energy = spectrum_energy(&self.external_spectrum);
-        let morph = morph.clamp(0.0, 1.0);
         let left_scale = frame_scale(
             carrier_energy,
             external_energy,
@@ -302,7 +283,7 @@ impl SpectralMorphRuntime {
         }
         forward
             .process_with_scratch(input, spectrum, scratch)
-            .map_err(|_| invalid_state())
+            .map_err(|_| ProcessError::invalid_state())
     }
 
     fn inverse_frame(
@@ -316,7 +297,7 @@ impl SpectralMorphRuntime {
     ) -> Result<(), ProcessError> {
         inverse
             .process_with_scratch(spectrum, output, scratch)
-            .map_err(|_| invalid_state())?;
+            .map_err(|_| ProcessError::invalid_state())?;
         for index in 0..SPECTRAL_MORPH_FFT_SIZE {
             let output_index = (output_start + index) % ola.len();
             #[allow(clippy::cast_precision_loss)]
@@ -445,18 +426,6 @@ fn spectrum_energy(spectrum: &[Complex<f32>]) -> f32 {
 fn clear_real_fft_imaginary_bin(value: &mut Complex<f32>, index: usize, bin_count: usize) {
     if index == 0 || index + 1 == bin_count {
         value.im = 0.0;
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

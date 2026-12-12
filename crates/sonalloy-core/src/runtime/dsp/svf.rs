@@ -33,7 +33,7 @@ pub(crate) struct SvfCoefficients {
 impl SvfCoefficients {
     /// Compute the trapezoidal coefficients for one mode and parameter set.
     ///
-    /// `gain_db` is only used by the peaking and shelving modes.
+    /// `gain_db` is only used by the peaking mode.
     pub(crate) fn compute(
         sample_rate: f64,
         mode: SvfMode,
@@ -104,27 +104,13 @@ impl SvfFilter {
 #[cfg(test)]
 mod tests {
     use super::{SvfCoefficients, SvfFilter, SvfMode};
+    use crate::runtime::processor::test_support::{rms, sine as test_sine};
 
     const SAMPLE_RATE: f64 = 48_000.0;
     const FRAMES: usize = 48_000;
 
     fn sine(frequency_hz: f64) -> Vec<f32> {
-        (0..FRAMES)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64 / SAMPLE_RATE;
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    phase.sin() as f32
-                }
-            })
-            .collect()
-    }
-
-    fn rms(samples: &[f32]) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let count = samples.len() as f32;
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
+        test_sine(frequency_hz, FRAMES, SAMPLE_RATE, 1.0, 0.0)
     }
 
     fn measured_gain(
@@ -146,9 +132,9 @@ mod tests {
     }
 
     #[test]
-    fn equalizer_modes_reach_their_target_gain() {
+    fn peak_mode_reaches_its_target_gain() {
         let gain_db = 6.0_f32;
-        let target = 10.0_f32.powf(gain_db / 20.0);
+        let target = crate::runtime::dsp::db_to_linear(gain_db);
         let peak = measured_gain(SvfMode::Peak, 1_000.0, 1.0, gain_db, 1_000.0);
         assert!(
             (peak / target - 1.0).abs() < 0.005,

@@ -79,6 +79,24 @@ impl DspVariableOscillator {
         result_from_code(code)
     }
 
+    /// Copy internal phase and transition state from another prepared oscillator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DspError::NotPrepared`] when either oscillator is unprepared, or a native error.
+    pub fn copy_state(&mut self, source: &Self) -> Result<(), DspError> {
+        if !self.prepared || !source.prepared {
+            return Err(DspError::NotPrepared);
+        }
+        let code = unsafe {
+            ffi::sonalloy_dsp_variable_oscillator_copy_state(
+                self.handle.as_ptr(),
+                source.handle.as_ptr(),
+            )
+        };
+        result_from_code(code)
+    }
+
     /// Render a block with fixed master and slave frequencies.
     ///
     /// # Errors

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::compiler::{
     CompiledGenerator, CompiledInstrument, CompiledInstrumentSourceKind, CompiledProcessor,
-    CompiledProcessorKind, CompiledVoiceSource,
+    CompiledProcessorKind, CompiledSampleHold, CompiledStep, CompiledVoiceSource,
 };
 use crate::definition::LfoPhaseMode;
 use crate::parameter::{ParameterHandle, ParameterOwner};
@@ -20,6 +20,7 @@ use super::modulation::{
 use super::processor::{ProcessorTargetSpan, StereoProcessorChain};
 use super::smoothing::{
     CONTROL_SEGMENT_FRAMES, ExponentialSmoother, ParameterSmoother, SpanSegmenter,
+    rounded_frame_count,
 };
 use super::source::{ceil_boundary_frames, lfo_value, rate_per_second};
 use super::voice::{PreparedLayerSelection, VoiceRuntime, VoiceState};
@@ -90,6 +91,7 @@ pub(crate) struct RuntimeGeneration {
     mod_wheel: ExponentialSmoother,
     aftertouch: ExponentialSmoother,
     free_run_lfo_phases: Vec<f64>,
+    quantum_triggers: QuantumTriggers,
     free_run_lfo_spans: Vec<Option<ValueSpan>>,
     free_run_lfo_segments: Vec<SpanSegmenter>,
     sustain_down: bool,
@@ -156,6 +158,7 @@ impl RuntimeGeneration {
             mod_wheel: ExponentialSmoother::new(0.0),
             aftertouch: ExponentialSmoother::new(0.0),
             free_run_lfo_phases: Vec::new(),
+            quantum_triggers: QuantumTriggers::default(),
             free_run_lfo_spans: Vec::new(),
             free_run_lfo_segments: Vec::new(),
             sustain_down: false,
@@ -328,17 +331,17 @@ impl RuntimeGeneration {
         }
         let frames = end - start;
         if output.len() < 2 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let (left_channels, right_channels) = output.split_at_mut(1);
         let left = left_channels
             .first_mut()
             .and_then(|channel| channel.get_mut(start..end))
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let right = right_channels
             .first_mut()
             .and_then(|channel| channel.get_mut(start..end))
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let mut render_voices = |voices: &mut [VoiceRuntime]| -> Result<(), ProcessError> {
             for voice in voices {
                 if voice.state() == VoiceState::Idle {
@@ -459,129 +462,65 @@ impl RuntimeGeneration {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn active_quantum_frames(
         &self,
         tempo_bpm: f64,
         sample_rate: f64,
         has_external_input: bool,
     ) -> usize {
-        let used = |index: usize| self.compiled.used_voice_sources[index];
-        if self
+        let smoothing_active = self
             .parameter_states
             .iter()
             .any(ParameterSmoother::needs_sub_quantum)
             || self.pitch_bend.is_active()
             || self.mod_wheel.is_active()
-            || self.aftertouch.is_active()
+            || self.aftertouch.is_active();
+        let voices = || self.voices.iter().chain(&self.drain_voices);
+        let voice_driven = (self.quantum_triggers.free_run_lfo
+            || self.compiled.analog_drift.is_some())
+            && voices().any(|voice| voice.state() != VoiceState::Idle);
+        let fast_envelope = voices().any(|voice| {
+            voice.has_fast_mod_envelope(&self.compiled, self.quantum_triggers.fast_envelope_frames)
+        });
+        let followed_input = self.quantum_triggers.routed_envelope_follower && has_external_input;
+        if smoothing_active
+            || voice_driven
+            || fast_envelope
+            || followed_input
+            || self.has_fast_modulation_rate(tempo_bpm, sample_rate)
         {
-            return SUB_QUANTUM_FRAMES;
+            SUB_QUANTUM_FRAMES
+        } else {
+            QUANTUM_FRAMES
         }
-        let has_active_voice = self
-            .voices
-            .iter()
-            .chain(&self.drain_voices)
-            .any(|voice| voice.state() != VoiceState::Idle);
-        if has_active_voice {
-            let has_free_run_lfo =
-                self.compiled
-                    .sources
-                    .iter()
-                    .enumerate()
-                    .any(|(index, source)| {
-                        used(index)
-                            && matches!(&source.source, CompiledVoiceSource::Lfo(lfo)
-                            if lfo.phase_mode == LfoPhaseMode::FreeRun)
-                    });
-            if has_free_run_lfo {
-                return SUB_QUANTUM_FRAMES;
-            }
-            if self
-                .compiled
-                .analog_drift
-                .is_some_and(|drift| drift.pitch_cents > 0.0 || drift.filter_cents > 0.0)
-            {
-                return SUB_QUANTUM_FRAMES;
-            }
-        }
-        let has_high_rate_lfo = self
-            .compiled
+    }
+
+    /// Whether a used LFO, step, or sample-and-hold source changes faster than one quantum.
+    fn has_fast_modulation_rate(&self, tempo_bpm: f64, sample_rate: f64) -> bool {
+        self.compiled
             .sources
             .iter()
-            .enumerate()
-            .any(|(index, source)| {
-                used(index)
-                    && matches!(&source.source, CompiledVoiceSource::Lfo(lfo)
-                    if rate_per_second(lfo.rate, lfo.rate_unit, tempo_bpm)
-                        >= HIGH_RATE_LFO_THRESHOLD_HZ)
-            });
-        if has_high_rate_lfo {
-            return SUB_QUANTUM_FRAMES;
-        }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let fast_segment_frames = (sample_rate * FAST_MOD_ENV_THRESHOLD_SECONDS)
-            .round()
-            .max(1.0) as usize;
-        if self
-            .voices
-            .iter()
-            .chain(&self.drain_voices)
-            .any(|voice| voice.has_fast_mod_envelope(&self.compiled, fast_segment_frames))
-        {
-            return SUB_QUANTUM_FRAMES;
-        }
-        let has_follower =
-            self.compiled
-                .instrument_sources
-                .iter()
-                .enumerate()
-                .any(|(index, source)| {
-                    matches!(
-                        source.source,
-                        CompiledInstrumentSourceKind::EnvelopeFollower(_)
-                    ) && self.compiled.routes.iter().any(|route| {
-                        matches!(
-                            route.source,
-                            crate::compiler::CompiledSourceRef::Instrument(handle)
-                                if handle.index() == index
-                        )
-                    })
-                });
-        if has_follower && has_external_input {
-            return SUB_QUANTUM_FRAMES;
-        }
-        let fast_step = self
-            .compiled
-            .sources
-            .iter()
-            .enumerate()
-            .any(|(index, source)| {
-                if !used(index) {
-                    return false;
+            .zip(&self.compiled.used_voice_sources)
+            .filter(|(_, used)| **used)
+            .any(|(source, _)| match &source.source {
+                CompiledVoiceSource::Lfo(lfo) => {
+                    rate_per_second(lfo.rate, lfo.rate_unit, tempo_bpm)
+                        >= HIGH_RATE_LFO_THRESHOLD_HZ
                 }
-                let rate = match &source.source {
-                    CompiledVoiceSource::Step(value) => {
-                        rate_per_second(value.rate, value.rate_unit, tempo_bpm)
+                CompiledVoiceSource::Step(CompiledStep {
+                    rate, rate_unit, ..
+                })
+                | CompiledVoiceSource::SampleHold(CompiledSampleHold {
+                    rate, rate_unit, ..
+                }) => {
+                    let rate = rate_per_second(*rate, *rate_unit, tempo_bpm);
+                    #[allow(clippy::cast_precision_loss)]
+                    {
+                        rate > 0.0 && sample_rate / rate <= QUANTUM_FRAMES as f64
                     }
-                    CompiledVoiceSource::SampleHold(value) => {
-                        rate_per_second(value.rate, value.rate_unit, tempo_bpm)
-                    }
-                    _ => return false,
-                };
-                if rate <= 0.0 {
-                    return false;
                 }
-                #[allow(clippy::cast_precision_loss)]
-                let step_frames = sample_rate / rate;
-                #[allow(clippy::cast_precision_loss)]
-                {
-                    step_frames <= QUANTUM_FRAMES as f64
-                }
-            });
-        if fast_step {
-            return SUB_QUANTUM_FRAMES;
-        }
-        QUANTUM_FRAMES
+                _ => false,
+            })
     }
 
     pub(crate) fn render_voice_span(
@@ -823,7 +762,7 @@ impl RuntimeGeneration {
                         .parameter_spans
                         .get(parameter.index())
                         .copied()
-                        .ok_or_else(invalid_state)?;
+                        .ok_or_else(ProcessError::invalid_state)?;
                     ValueSpan::linear(value.start, value.end)
                 }
                 CompiledInstrumentSourceKind::BeatPhase => phase_span(start_beats, end_beats),
@@ -846,7 +785,7 @@ impl RuntimeGeneration {
         shared: SharedParameterSpan<'_>,
     ) -> Result<(), ProcessError> {
         if targets.len() != compiled.global_processors.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         for (target, processor) in targets.iter_mut().zip(&compiled.global_processors) {
             *target = Self::evaluate_global_processor_target(compiled, processor, shared)?;
@@ -1075,7 +1014,7 @@ impl RuntimeGeneration {
                     shared,
                 )?,
             }),
-            CompiledProcessorKind::Bitcrusher(_) => Err(invalid_state()),
+            CompiledProcessorKind::Bitcrusher(_) => Err(ProcessError::invalid_state()),
         }
     }
 
@@ -1089,21 +1028,27 @@ impl RuntimeGeneration {
                 handle: handle.index(),
             },
         )?;
-        let base = shared.parameter(handle).ok_or_else(invalid_state)?;
+        let base = shared
+            .parameter(handle)
+            .ok_or_else(ProcessError::invalid_state)?;
         let mut start_domain_sum = 0.0;
         let mut end_domain_sum = 0.0;
         let routes = compiled
             .routes_for_checked(handle)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         for route in routes {
             let source = match route.source {
-                crate::compiler::CompiledSourceRef::Instrument(handle) => {
-                    shared.instrument_source(handle).ok_or_else(invalid_state)?
+                crate::compiler::CompiledSourceRef::Instrument(handle) => shared
+                    .instrument_source(handle)
+                    .ok_or_else(ProcessError::invalid_state)?,
+                crate::compiler::CompiledSourceRef::Voice(_) => {
+                    return Err(ProcessError::invalid_state());
                 }
-                crate::compiler::CompiledSourceRef::Voice(_) => return Err(invalid_state()),
             };
             let control = match route.depth_control {
-                Some(handle) => shared.instrument_source(handle).ok_or_else(invalid_state)?,
+                Some(handle) => shared
+                    .instrument_source(handle)
+                    .ok_or_else(ProcessError::invalid_state)?,
                 None => ValueSpan::linear(1.0, 1.0),
             };
             start_domain_sum +=
@@ -1113,7 +1058,7 @@ impl RuntimeGeneration {
         }
         let effective_maximum = compiled
             .effective_parameter_maximum(handle)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         evaluate_parameter_span(
             descriptor,
             base,
@@ -1265,11 +1210,9 @@ impl RuntimeGeneration {
             .compiled
             .sources
             .iter()
-            .map(|source| match &source.source {
-                CompiledVoiceSource::Lfo(lfo) => f64::from(lfo.phase),
-                _ => 0.0,
-            })
+            .map(|source| initial_free_run_phase(&source.source))
             .collect();
+        self.quantum_triggers = QuantumTriggers::new(&self.compiled, spec.sample_rate);
         self.free_run_lfo_spans = vec![None; self.compiled.sources.len()];
         self.free_run_lfo_segments = vec![SpanSegmenter::default(); self.compiled.sources.len()];
         let global_processors = StereoProcessorChain::new(&self.compiled.global_processors, spec)?;
@@ -1371,7 +1314,7 @@ impl RuntimeGeneration {
             );
             let global_result = {
                 if block.output.len() < 2 {
-                    Err(invalid_state())
+                    Err(ProcessError::invalid_state())
                 } else {
                     let (left_channels, right_channels) = block.output.split_at_mut(1);
                     let left = left_channels
@@ -1395,7 +1338,7 @@ impl RuntimeGeneration {
                                 )
                             }),
                         (Some(_), Some(_)) => Ok(()),
-                        _ => Err(invalid_state()),
+                        _ => Err(ProcessError::invalid_state()),
                     }
                 }
             };
@@ -1465,10 +1408,7 @@ impl InstrumentProcessor for RuntimeGeneration {
             .iter_mut()
             .zip(&self.compiled.sources)
         {
-            *state = match &source.source {
-                CompiledVoiceSource::Lfo(lfo) => f64::from(lfo.phase),
-                _ => 0.0,
-            };
+            *state = initial_free_run_phase(&source.source);
         }
         self.free_run_lfo_spans.fill(None);
         for segments in &mut self.free_run_lfo_segments {
@@ -1509,9 +1449,55 @@ impl InstrumentProcessor for RuntimeGeneration {
     }
 }
 
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: crate::process::ProcessorFailureKind::InvalidState,
+fn initial_free_run_phase(source: &CompiledVoiceSource) -> f64 {
+    match source {
+        CompiledVoiceSource::Lfo(lfo) => f64::from(lfo.phase),
+        _ => 0.0,
+    }
+}
+
+/// Compile-time facts that force sub-quantum rendering while they apply.
+#[derive(Debug, Clone, Copy, Default)]
+struct QuantumTriggers {
+    free_run_lfo: bool,
+    routed_envelope_follower: bool,
+    fast_envelope_frames: usize,
+}
+
+impl QuantumTriggers {
+    fn new(compiled: &CompiledInstrument, sample_rate: f64) -> Self {
+        let free_run_lfo = compiled
+            .sources
+            .iter()
+            .zip(&compiled.used_voice_sources)
+            .any(|(source, used)| {
+                *used
+                    && matches!(&source.source, CompiledVoiceSource::Lfo(lfo)
+                        if lfo.phase_mode == LfoPhaseMode::FreeRun)
+            });
+        let routed_envelope_follower =
+            compiled
+                .instrument_sources
+                .iter()
+                .enumerate()
+                .any(|(index, source)| {
+                    matches!(
+                        source.source,
+                        CompiledInstrumentSourceKind::EnvelopeFollower(_)
+                    ) && compiled.routes.iter().any(|route| {
+                        matches!(
+                            route.source,
+                            crate::compiler::CompiledSourceRef::Instrument(handle)
+                                if handle.index() == index
+                        )
+                    })
+                });
+        Self {
+            free_run_lfo,
+            routed_envelope_follower,
+            fast_envelope_frames: rounded_frame_count(sample_rate * FAST_MOD_ENV_THRESHOLD_SECONDS)
+                .max(1),
+        }
     }
 }
 

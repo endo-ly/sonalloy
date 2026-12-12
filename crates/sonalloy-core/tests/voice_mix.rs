@@ -376,18 +376,6 @@ fn polyphony_headroom_auto_scales_by_inverse_sqrt_polyphony() {
     {
         assert_relative_eq!(*reference * 0.25, *candidate, epsilon = 1.0e-6);
     }
-    let reference_peak = single_audio.channels[0]
-        .iter()
-        .copied()
-        .map(f32::abs)
-        .fold(0.0_f32, f32::max);
-    let candidate_peak = sixteen_audio.channels[0]
-        .iter()
-        .copied()
-        .map(f32::abs)
-        .fold(0.0_f32, f32::max);
-    let level_db = 20.0 * (candidate_peak / reference_peak).log10();
-    assert!((level_db + 12.04).abs() < 0.05, "headroom {level_db} dB");
 }
 
 #[test]
@@ -403,14 +391,14 @@ fn phase_mode_random_deterministic_varies_by_note_id_and_is_reproducible() {
     let repeated = render(&definition, 64, 256, &[note_on(0, 1, 60, 100)]);
     assert_eq!(first.channels, repeated.channels);
     let other_note = render(&definition, 64, 256, &[note_on(0, 2, 60, 100)]);
-    assert_ne!(first.channels, other_note.channels);
-    let steady = first.channels[0]
-        .iter()
-        .zip(&other_note.channels[0])
-        .skip(128)
-        .map(|(left, right)| (left - right).abs())
-        .fold(0.0_f32, f32::max);
-    assert!(steady > 1.0e-4, "phase difference {steady}");
+    let phase_difference = (phase_at(&first.channels[0][64..], 261.63)
+        - phase_at(&other_note.channels[0][64..], 261.63))
+    .rem_euclid(std::f64::consts::TAU);
+    let phase_difference = phase_difference.min(std::f64::consts::TAU - phase_difference);
+    assert!(
+        phase_difference > 0.1,
+        "note ids must start at distinct phases, difference {phase_difference} rad"
+    );
 
     let GeneratorDefinition::Oscillator(oscillator) = &mut definition.layers[0].generator else {
         panic!("reference generator must be an oscillator");
@@ -421,5 +409,25 @@ fn phase_mode_random_deterministic_varies_by_note_id_and_is_reproducible() {
     let repeated = render(&definition, 64, 256, &[note_on(0, 1, 60, 100)]);
     assert_eq!(first.channels, repeated.channels);
     let other_note = render(&definition, 64, 256, &[note_on(0, 2, 60, 100)]);
-    assert_ne!(first.channels, other_note.channels);
+    let difference = first.channels[0]
+        .iter()
+        .zip(&other_note.channels[0])
+        .map(|(left, right)| (left - right).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        difference > 0.05,
+        "hard-synced phases differ by {difference}"
+    );
+}
+
+fn phase_at(samples: &[f32], frequency_hz: f64) -> f64 {
+    let mut real = 0.0_f64;
+    let mut imaginary = 0.0_f64;
+    for (index, sample) in samples.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let phase = std::f64::consts::TAU * frequency_hz * index as f64 / 48_000.0;
+        real += f64::from(*sample) * phase.cos();
+        imaginary -= f64::from(*sample) * phase.sin();
+    }
+    imaginary.atan2(real)
 }

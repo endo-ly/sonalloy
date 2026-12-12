@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use super::super::smoothing::rounded_frame_count;
+use super::super::smoothing::{rounded_frame_count, settling_tau};
 use super::super::voice::{NoteRequest, PreparedLayerSelection, VoiceRuntime, VoiceState};
 use super::{
     CONTROL_SMOOTHING_TAU_SECONDS, HeldNote, MAX_MONOPHONIC_HELD_NOTES, RuntimeGeneration,
-    STEAL_FADE_OUT_SECONDS, invalid_state,
+    STEAL_FADE_OUT_SECONDS,
 };
 use crate::compiler::{
     CompiledChokeGroups, CompiledGenerator, CompiledPerformanceMode, CompiledSampleZone,
@@ -110,7 +110,7 @@ impl RuntimeGeneration {
             ..
         }) = event
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if revision != self.compiled.parameter_catalog_revision() {
             return Ok(());
@@ -123,13 +123,13 @@ impl RuntimeGeneration {
         let state = self
             .parameter_states
             .get_mut(parameter.index())
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         match event {
             ProcessEventKind::ParameterChange { normalized, .. } => {
                 let sample_rate = self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate;
                 state.set_target_tau(
                     normalized,
-                    f64::from(descriptor.smoothing_seconds) / 3.0,
+                    settling_tau(f64::from(descriptor.smoothing_seconds)),
                     sample_rate,
                 );
             }
@@ -138,7 +138,7 @@ impl RuntimeGeneration {
                 duration_frames,
                 ..
             } => state.start_ramp_from_current(to_normalized, duration_frames),
-            _ => return Err(invalid_state()),
+            _ => return Err(ProcessError::invalid_state()),
         }
         Ok(())
     }
@@ -166,33 +166,17 @@ impl RuntimeGeneration {
         request: NoteRequest,
         fade_frames: usize,
     ) -> Result<(), ProcessError> {
-        if self
-            .voices
-            .get(voice_index)
-            .is_some_and(|voice| voice.state() == VoiceState::Idle)
-        {
-            return self
-                .voices
-                .get_mut(voice_index)
-                .ok_or_else(invalid_state)?
-                .activate_note_immediately(&self.compiled, request, &self.note_layer_selection);
+        if self.voices[voice_index].state() != VoiceState::Idle {
+            let drain_index = select_drain_slot(&self.drain_voices);
+            self.drain_voices[drain_index].reset_to_idle(&self.compiled);
+            std::mem::swap(
+                &mut self.voices[voice_index],
+                &mut self.drain_voices[drain_index],
+            );
+            self.voices[voice_index].carry_over_free_run_phases(&self.drain_voices[drain_index])?;
+            self.drain_voices[drain_index].start_drain_fade(fade_frames);
         }
-        let drain_index = select_drain_slot(&self.drain_voices)?;
-        self.drain_voices[drain_index].reset_to_idle(&self.compiled);
-        let (voices, drain_voices) = (&mut self.voices, &mut self.drain_voices);
-        if let (Some(voice), Some(drain)) = (
-            voices.get_mut(voice_index),
-            drain_voices.get_mut(drain_index),
-        ) {
-            std::mem::swap(voice, drain);
-        } else {
-            return Err(invalid_state());
-        }
-        self.drain_voices[drain_index].start_drain_fade(fade_frames);
-        self.voices
-            .get_mut(voice_index)
-            .ok_or_else(invalid_state)?
-            .activate_note_immediately(&self.compiled, request, &self.note_layer_selection)
+        self.voices[voice_index].start_note(&self.compiled, request, &self.note_layer_selection)
     }
 
     fn choke_voice_index(
@@ -242,7 +226,7 @@ impl RuntimeGeneration {
             portamento_frames,
         } = self.compiled.performance.mode
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if connected
             && legato
@@ -253,7 +237,7 @@ impl RuntimeGeneration {
         {
             self.voices
                 .get_mut(0)
-                .ok_or_else(invalid_state)?
+                .ok_or_else(ProcessError::invalid_state)?
                 .transition_legato(&self.compiled, request, portamento_frames)?;
             return Ok(());
         }
@@ -264,7 +248,10 @@ impl RuntimeGeneration {
             self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate * STEAL_FADE_OUT_SECONDS,
         );
         self.choke_selected_layers(fade_frames);
-        let voice = self.voices.get_mut(0).ok_or_else(invalid_state)?;
+        let voice = self
+            .voices
+            .get_mut(0)
+            .ok_or_else(ProcessError::invalid_state)?;
         if connected {
             voice.retrigger_monophonic(
                 &self.compiled,
@@ -299,7 +286,7 @@ impl RuntimeGeneration {
             portamento_frames,
         } = self.compiled.performance.mode
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if let Some(note) = self.held_notes.last().copied() {
             let request = NoteRequest::new(
@@ -316,12 +303,12 @@ impl RuntimeGeneration {
             {
                 self.voices
                     .get_mut(0)
-                    .ok_or_else(invalid_state)?
+                    .ok_or_else(ProcessError::invalid_state)?
                     .transition_legato(&self.compiled, request, portamento_frames)?;
             } else if self.prepare_note_request(request)? {
                 self.voices
                     .get_mut(0)
-                    .ok_or_else(invalid_state)?
+                    .ok_or_else(ProcessError::invalid_state)?
                     .retrigger_monophonic(
                         &self.compiled,
                         request,
@@ -332,7 +319,7 @@ impl RuntimeGeneration {
         } else {
             self.voices
                 .get_mut(0)
-                .ok_or_else(invalid_state)?
+                .ok_or_else(ProcessError::invalid_state)?
                 .release_note(&self.compiled, note_id, self.sustain_down)?;
         }
         Ok(())
@@ -395,7 +382,7 @@ impl RuntimeGeneration {
 
     fn prepare_note_request(&mut self, note: NoteRequest) -> Result<bool, ProcessError> {
         if self.note_layer_selection.len() != self.compiled.layers.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.note_layer_selection
             .fill(PreparedLayerSelection::Inactive);
@@ -423,7 +410,7 @@ impl RuntimeGeneration {
                     *self
                         .note_layer_selection
                         .get_mut(layer_index)
-                        .ok_or_else(invalid_state)? = match layer.trigger.event {
+                        .ok_or_else(ProcessError::invalid_state)? = match layer.trigger.event {
                         LayerTriggerEvent::NoteOn => {
                             PreparedLayerSelection::Active { sample_zone: None }
                         }
@@ -443,7 +430,7 @@ impl RuntimeGeneration {
                         *self
                             .note_layer_selection
                             .get_mut(layer_index)
-                            .ok_or_else(invalid_state)? = match layer.trigger.event {
+                            .ok_or_else(ProcessError::invalid_state)? = match layer.trigger.event {
                             LayerTriggerEvent::NoteOn => PreparedLayerSelection::Active {
                                 sample_zone: Some(zone_index),
                             },
@@ -477,13 +464,16 @@ impl RuntimeGeneration {
         let Some(group_index) = first_zone.group else {
             return Ok(Some(first_index));
         };
-        let group = sample.groups.get(group_index).ok_or_else(invalid_state)?;
+        let group = sample
+            .groups
+            .get(group_index)
+            .ok_or_else(ProcessError::invalid_state)?;
         let counter = self
             .round_robin_counters
             .get(layer_index)
             .and_then(|counters| counters.get(group_index))
             .copied()
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let matching_count = group
             .enabled_member_zone_indices
             .iter()
@@ -497,8 +487,9 @@ impl RuntimeGeneration {
         if matching_count == 0 {
             return Ok(None);
         }
-        let divisor = u64::try_from(matching_count).map_err(|_| invalid_state())?;
-        let selected_offset = usize::try_from(counter % divisor).map_err(|_| invalid_state())?;
+        let divisor = u64::try_from(matching_count).map_err(|_| ProcessError::invalid_state())?;
+        let selected_offset =
+            usize::try_from(counter % divisor).map_err(|_| ProcessError::invalid_state())?;
         let selected = group
             .enabled_member_zone_indices
             .iter()
@@ -510,13 +501,13 @@ impl RuntimeGeneration {
                     .is_some_and(|zone| zone_matches(zone, note_number, velocity))
             })
             .nth(selected_offset)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let next_counter = counter.wrapping_add(1);
         *self
             .round_robin_counters
             .get_mut(layer_index)
             .and_then(|counters| counters.get_mut(group_index))
-            .ok_or_else(invalid_state)? = next_counter;
+            .ok_or_else(ProcessError::invalid_state)? = next_counter;
         Ok(Some(selected))
     }
 
@@ -529,18 +520,18 @@ impl RuntimeGeneration {
             return Ok(());
         }
         for event in events {
-            let (catalog_revision, parameter, from, to) = match event.kind {
+            let (catalog_revision, parameter, normalized) = match event.kind {
                 ProcessEventKind::ParameterChange {
                     catalog_revision,
                     parameter,
                     normalized,
-                } => (catalog_revision, parameter, normalized, normalized),
+                } => (catalog_revision, parameter, normalized),
                 ProcessEventKind::ParameterRamp {
                     catalog_revision,
                     parameter,
                     to_normalized,
                     ..
-                } => (catalog_revision, parameter, to_normalized, to_normalized),
+                } => (catalog_revision, parameter, to_normalized),
                 _ => continue,
             };
             if catalog_revision != self.compiled.parameter_catalog_revision() {
@@ -552,29 +543,26 @@ impl RuntimeGeneration {
                 },
             )?;
             descriptor
-                .denormalize(from)
-                .map_err(|_| ProcessError::InvalidEventValue)?;
-            descriptor
-                .denormalize(to)
+                .denormalize(normalized)
                 .map_err(|_| ProcessError::InvalidEventValue)?;
         }
         Ok(())
     }
 }
 
-fn select_drain_slot(drains: &[VoiceRuntime]) -> Result<usize, ProcessError> {
-    if let Some(index) = drains
-        .iter()
-        .position(|voice| voice.state() == VoiceState::Idle)
-    {
-        return Ok(index);
-    }
+/// Pick an idle drain slot, or the drain that is closest to finishing its fade.
+fn select_drain_slot(drains: &[VoiceRuntime]) -> usize {
     drains
         .iter()
-        .enumerate()
-        .min_by_key(|(_, voice)| voice.fade_out_remaining())
-        .map(|(index, _)| index)
-        .ok_or_else(invalid_state)
+        .position(|voice| voice.state() == VoiceState::Idle)
+        .unwrap_or_else(|| {
+            drains
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, voice)| voice.fade_out_remaining())
+                .map(|(index, _)| index)
+                .expect("the drain pool is allocated with at least one voice")
+        })
 }
 
 fn zone_matches(zone: &CompiledSampleZone, note_number: u8, velocity: u8) -> bool {
@@ -1869,95 +1857,54 @@ mod tests {
         let mut continue_runtime = phase_runtime(false);
         prepare(&mut reset_runtime);
         prepare(&mut continue_runtime);
-        let first_note = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 1,
-                note_number: 60,
-                velocity: 127,
-            },
-        }];
-        let _ = process(&mut reset_runtime, 64, 0, &first_note);
-        let _ = process(&mut continue_runtime, 64, 0, &first_note);
-        let retrigger = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 2,
-                note_number: 60,
-                velocity: 127,
-            },
-        }];
-        let reset_audio = process(&mut reset_runtime, 257, 64, &retrigger);
-        let continue_audio = process(&mut continue_runtime, 257, 64, &retrigger);
+        let note_on = |note_id| {
+            [ProcessEvent {
+                sample_offset: 0,
+                kind: ProcessEventKind::NoteOn {
+                    note_id,
+                    note_number: 60,
+                    velocity: 127,
+                },
+            }]
+        };
+        let note_off = |note_id| {
+            [ProcessEvent {
+                sample_offset: 0,
+                kind: ProcessEventKind::NoteOff { note_id },
+            }]
+        };
+        let _ = process(&mut reset_runtime, 64, 0, &note_on(1));
+        let _ = process(&mut continue_runtime, 64, 0, &note_on(1));
+        let reset_audio = process(&mut reset_runtime, 257, 64, &note_on(2));
+        let continue_audio = process(&mut continue_runtime, 257, 64, &note_on(2));
         assert_eq!(reset_runtime.voice_state(0), Some(VoiceState::Active));
         assert_eq!(continue_runtime.voice_state(0), Some(VoiceState::Active));
-        assert!(reset_audio[0].iter().all(|sample| sample.is_finite()));
-        assert!(continue_audio[0].iter().all(|sample| sample.is_finite()));
+        // After the 5 ms (240-frame) drain fade finishes, Reset has restarted from phase 0
+        // whereas FreeRun carried the stolen voice's phase forward.
+        assert!(
+            reset_audio[0][240..]
+                .iter()
+                .zip(&continue_audio[0][240..])
+                .any(|(reset, continued)| (reset - continued).abs() > 1.0e-2),
+            "FreeRun must carry phase across voice steal and differ from Reset"
+        );
 
         let mut triangle =
             phase_runtime_with_waveform(true, crate::definition::OscillatorWaveform::Triangle);
         prepare(&mut triangle);
-        let first_note = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 3,
-                note_number: 60,
-                velocity: 127,
-            },
-        }];
-        let first = process(&mut triangle, 64, 0, &first_note);
-        let note_off = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOff { note_id: 3 },
-        }];
-        let _ = process(&mut triangle, 64, 64, &note_off);
+        let first = process(&mut triangle, 64, 0, &note_on(3));
+        let _ = process(&mut triangle, 64, 64, &note_off(3));
         assert_eq!(triangle.voice_state(0), Some(VoiceState::Idle));
-        let second = process(
-            &mut triangle,
-            64,
-            128,
-            &[ProcessEvent {
-                sample_offset: 0,
-                kind: ProcessEventKind::NoteOn {
-                    note_id: 4,
-                    note_number: 60,
-                    velocity: 127,
-                },
-            }],
-        );
+        let second = process(&mut triangle, 64, 128, &note_on(4));
         for (first, second) in first[0].iter().zip(&second[0]) {
             assert_relative_eq!(*first, *second, epsilon = 1.0e-6);
         }
 
         let mut phase_continues = phase_runtime(false);
         prepare(&mut phase_continues);
-        let note_on = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 5,
-                note_number: 60,
-                velocity: 127,
-            },
-        }];
-        let first = process(&mut phase_continues, 64, 0, &note_on);
-        let note_off = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOff { note_id: 5 },
-        }];
-        let _ = process(&mut phase_continues, 64, 64, &note_off);
-        let continued = process(
-            &mut phase_continues,
-            64,
-            128,
-            &[ProcessEvent {
-                sample_offset: 0,
-                kind: ProcessEventKind::NoteOn {
-                    note_id: 6,
-                    note_number: 60,
-                    velocity: 127,
-                },
-            }],
-        );
+        let first = process(&mut phase_continues, 64, 0, &note_on(5));
+        let _ = process(&mut phase_continues, 64, 64, &note_off(5));
+        let continued = process(&mut phase_continues, 64, 128, &note_on(6));
         assert!(
             continued[0]
                 .iter()

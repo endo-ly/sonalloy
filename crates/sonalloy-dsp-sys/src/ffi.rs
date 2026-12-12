@@ -59,6 +59,10 @@ unsafe extern "C" {
         handle: *mut DspOscillator,
         phase: c_float,
     ) -> c_int;
+    pub(crate) fn sonalloy_dsp_oscillator_copy_state(
+        destination: *mut DspOscillator,
+        source: *const DspOscillator,
+    ) -> c_int;
     pub(crate) fn sonalloy_dsp_oscillator_process(
         handle: *mut DspOscillator,
         frequency_hz: c_float,
@@ -102,6 +106,10 @@ unsafe extern "C" {
     pub(crate) fn sonalloy_dsp_variable_oscillator_reset_phase(
         handle: *mut DspVariableOscillator,
         phase: c_float,
+    ) -> c_int;
+    pub(crate) fn sonalloy_dsp_variable_oscillator_copy_state(
+        destination: *mut DspVariableOscillator,
+        source: *const DspVariableOscillator,
     ) -> c_int;
     pub(crate) fn sonalloy_dsp_variable_oscillator_process(
         handle: *mut DspVariableOscillator,

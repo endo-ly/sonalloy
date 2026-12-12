@@ -1,12 +1,12 @@
 use crate::compiler::CompiledFormantProfile;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
 pub(crate) fn profile_pair(
     profiles: &[CompiledFormantProfile],
     position: f32,
 ) -> Result<(&CompiledFormantProfile, &CompiledFormantProfile, f32), ProcessError> {
     if profiles.is_empty() || !position.is_finite() || !(0.0..=1.0).contains(&position) {
-        return Err(invalid_state());
+        return Err(ProcessError::invalid_state());
     }
     if profiles.len() == 1 {
         return Ok((&profiles[0], &profiles[0], 0.0));
@@ -22,10 +22,4 @@ pub(crate) fn profile_pair(
 
 pub(crate) fn geometric_lerp(first: f32, second: f32, mix: f32) -> f32 {
     (first.ln() + (second.ln() - first.ln()) * mix).exp()
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
 }

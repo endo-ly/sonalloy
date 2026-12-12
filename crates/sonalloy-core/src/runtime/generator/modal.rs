@@ -10,7 +10,7 @@ use super::super::modulation::LayerGeneratorTargetSpan;
 use super::physical_exciter::{
     MIN_PHYSICAL_FREQUENCY_HZ, PhysicalExciterRuntime, valid_physical_frequency,
 };
-use super::{base_frequencies, ensure_finite, invalid_state, validate_generator_span};
+use super::{base_frequencies, ensure_finite, validate_generator_span};
 
 pub(crate) struct ModalRuntime {
     resonator: DspModalResonator,
@@ -29,7 +29,7 @@ impl ModalRuntime {
             || !compiled.effective_max_frequency.is_finite()
             || compiled.effective_max_frequency <= MIN_PHYSICAL_FREQUENCY_HZ
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let mut resonator =
             DspModalResonator::new().map_err(ProcessError::from_modal_resonator_error)?;
@@ -80,7 +80,7 @@ impl ModalRuntime {
             stereo_width,
         } = targets
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         #[allow(clippy::cast_possible_truncation)]
         let requested_sample_rate = sample_rate as f32;
@@ -92,7 +92,7 @@ impl ModalRuntime {
             || sample_rate <= 0.0
             || requested_sample_rate.total_cmp(&self.sample_rate).is_ne()
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         validate_generator_span(structure, MODAL_STRUCTURE)?;
         validate_generator_span(brightness, MODAL_BRIGHTNESS)?;

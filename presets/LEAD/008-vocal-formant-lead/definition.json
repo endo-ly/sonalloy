@@ -19,7 +19,10 @@
   "performance": {
     "mode": "polyphonic",
     "polyphony": 5,
-    "voice_stealing": "quietest_releasing_then_oldest"
+    "voice_stealing": "quietest_releasing_then_oldest",
+    "headroom": {
+      "mode": "none"
+    }
   },
   "layers": [
     {

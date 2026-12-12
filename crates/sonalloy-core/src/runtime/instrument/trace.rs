@@ -1,6 +1,6 @@
 use super::super::modulation::apply_domain_sum_with_maximum;
 use super::super::voice::VoiceRuntime;
-use super::{RuntimeGeneration, invalid_state, phase_fraction};
+use super::{RuntimeGeneration, phase_fraction};
 use crate::compiler::{CompiledInstrument, CompiledInstrumentSourceKind, CompiledSourceRef};
 use crate::parameter::{ParameterHandle, ParameterOwner, ParameterScale};
 use crate::process::{ProcessContext, ProcessError};
@@ -26,19 +26,19 @@ impl RuntimeGeneration {
         let base_normalized = self
             .parameter_states
             .get(handle.index())
-            .ok_or_else(invalid_state)?
+            .ok_or_else(ProcessError::invalid_state)?
             .current();
         let mut routes = Vec::new();
         let mut domain_sum = 0.0;
         for route in self
             .compiled
             .routes_for_checked(handle)
-            .ok_or_else(invalid_state)?
+            .ok_or_else(ProcessError::invalid_state)?
         {
             let raw = match route.source {
                 CompiledSourceRef::Voice(source) => voice
                     .and_then(|voice| voice.trace_source_value(&self.compiled, source))
-                    .ok_or_else(invalid_state)?,
+                    .ok_or_else(ProcessError::invalid_state)?,
                 CompiledSourceRef::Instrument(source) => {
                     self.trace_instrument_source(source, context)?
                 }
@@ -70,7 +70,7 @@ impl RuntimeGeneration {
         let effective_maximum = self
             .compiled
             .effective_parameter_maximum(handle)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         let evaluated = apply_domain_sum_with_maximum(
             descriptor,
             base_normalized,
@@ -112,7 +112,7 @@ impl RuntimeGeneration {
             .compiled
             .instrument_sources
             .get(handle.index())
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         Ok(match &source.source {
             CompiledInstrumentSourceKind::PitchBend => self.pitch_bend.current(),
             CompiledInstrumentSourceKind::ModWheel => self.mod_wheel.current(),
@@ -120,7 +120,7 @@ impl RuntimeGeneration {
             CompiledInstrumentSourceKind::Macro { parameter } => self
                 .parameter_states
                 .get(parameter.index())
-                .ok_or_else(invalid_state)?
+                .ok_or_else(ProcessError::invalid_state)?
                 .current(),
             CompiledInstrumentSourceKind::BeatPhase => phase_fraction(context.beat_position),
             CompiledInstrumentSourceKind::BarPhase => phase_fraction(context.bar_position),
@@ -128,7 +128,7 @@ impl RuntimeGeneration {
                 .instrument_source_states
                 .get(handle.index())
                 .and_then(Option::as_ref)
-                .ok_or_else(invalid_state)?
+                .ok_or_else(ProcessError::invalid_state)?
                 .value(),
         })
     }

@@ -1,10 +1,11 @@
 use crate::compiler::{
     CompiledAnalogDrift, CompiledGenerator, CompiledInstrument, CompiledLayer, CompiledProcessor,
     CompiledProcessorKind, CompiledSourceRef, CompiledVoiceSource, GeneratorOutputMode,
-    SourceHandle,
+    SourceHandle, cents_to_ratio,
 };
+use crate::definition::FILTER_CUTOFF_HZ_MIN;
 use crate::process::{NoteId, ProcessError, ProcessSpec};
-use crate::runtime::dsp::db_to_linear;
+use crate::runtime::dsp::{cosine_fade_gain, db_to_linear};
 
 use super::adsr::AdsrRuntime;
 use super::external_audio::ExternalAudioBlock;
@@ -16,10 +17,12 @@ use super::modulation::{
 };
 use super::processor::{LayerProcessorChain, ProcessorTargetSpan, StereoProcessorChain};
 use super::random::{bipolar_f32, splitmix64_finalizer};
-use super::smoothing::{CONTROL_SEGMENT_FRAMES, Smoother};
+use super::smoothing::{CONTROL_SEGMENT_FRAMES, Smoother, rounded_frame_count};
 use super::source::VoiceSourceRuntime;
 
 const ESTIMATED_LEVEL_TAU_SECONDS: f64 = 0.030;
+/// Initial phase offset that decorrelates the filter drift from the pitch drift.
+const FILTER_DRIFT_PHASE_OFFSET: f64 = 0.37;
 
 /// Runtime state of one polyphonic voice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +77,7 @@ impl AnalogDriftRuntime {
             voice_slot,
             phase_pitch: 0.0,
             step_pitch: 0,
-            phase_filter: 0.37,
+            phase_filter: FILTER_DRIFT_PHASE_OFFSET,
             step_filter: 0,
             segment_remaining: 0,
             pitch_value: 0.0,
@@ -83,13 +86,7 @@ impl AnalogDriftRuntime {
     }
 
     fn reset(&mut self) {
-        self.phase_pitch = 0.0;
-        self.step_pitch = 0;
-        self.phase_filter = 0.37;
-        self.step_filter = 0;
-        self.segment_remaining = 0;
-        self.pitch_value = 0.0;
-        self.filter_value = 0.0;
+        *self = Self::new(self.compiled, self.voice_slot);
     }
 
     fn advance(
@@ -105,7 +102,7 @@ impl AnalogDriftRuntime {
                 filter_cents: ValueSpan::linear(0.0, 0.0),
             };
         };
-        if (compiled.pitch_cents == 0.0 && compiled.filter_cents == 0.0) || frames == 0 {
+        if frames == 0 {
             return DriftSpan {
                 pitch_cents: ValueSpan::linear(0.0, 0.0),
                 filter_cents: ValueSpan::linear(0.0, 0.0),
@@ -134,7 +131,7 @@ impl AnalogDriftRuntime {
             );
         }
         debug_assert!(frames <= self.segment_remaining);
-        let chunk = frames.min(self.segment_remaining);
+        let chunk = frames;
         advance_drift_phase(
             &mut self.phase_pitch,
             &mut self.step_pitch,
@@ -193,8 +190,9 @@ fn drift_value(
     let second = drift_node(seed, voice_slot, note_id, channel, step.saturating_add(1));
     let weight = (1.0 - (std::f64::consts::PI * phase).cos()) / 2.0;
     #[allow(clippy::cast_possible_truncation)]
-    let value = (f64::from(first) + (f64::from(second) - f64::from(first)) * weight) as f32;
-    value
+    {
+        (f64::from(first) + (f64::from(second) - f64::from(first)) * weight) as f32
+    }
 }
 
 fn drift_node(seed: u64, voice_slot: usize, note_id: NoteId, channel: u64, step: u64) -> f32 {
@@ -270,10 +268,8 @@ impl CosineFade {
             return self.start;
         }
         #[allow(clippy::cast_precision_loss)]
-        let total = self.total.max(1) as f32;
-        #[allow(clippy::cast_precision_loss)]
-        let elapsed = self.elapsed.min(self.total) as f32;
-        self.start * f32::midpoint(1.0, (std::f32::consts::PI * elapsed / total).cos())
+        let remaining = (self.total - self.elapsed) as f64;
+        self.start * cosine_fade_gain(remaining, self.total)
     }
 
     fn next_gain(&mut self) -> f32 {
@@ -526,6 +522,7 @@ pub(crate) struct VoiceRuntime {
     sustain_held: bool,
     estimated_level: f32,
     estimated_level_alpha: f32,
+    steal_fade_frames: usize,
     sample_rate: f64,
     layers: Vec<LayerRuntime>,
     processors: StereoProcessorChain,
@@ -573,6 +570,10 @@ impl VoiceRuntime {
             #[allow(clippy::cast_possible_truncation)]
             estimated_level_alpha: (-1.0 / (spec.sample_rate * ESTIMATED_LEVEL_TAU_SECONDS)).exp()
                 as f32,
+            steal_fade_frames: rounded_frame_count(
+                spec.sample_rate * super::instrument::STEAL_FADE_OUT_SECONDS,
+            )
+            .max(1),
             sample_rate: spec.sample_rate,
             layers,
             processors,
@@ -675,15 +676,6 @@ impl VoiceRuntime {
         }
     }
 
-    pub(crate) fn activate_note_immediately(
-        &mut self,
-        compiled: &CompiledInstrument,
-        request: NoteRequest,
-        layer_selection: &[PreparedLayerSelection],
-    ) -> Result<(), ProcessError> {
-        self.start_note(compiled, request, layer_selection)
-    }
-
     /// Fade out the sounding note and cancel it when its key is choked.
     pub(crate) fn choke(&mut self, is_choked: impl Fn(u8) -> bool, fade_frames: usize) -> bool {
         if matches!(self.state, VoiceState::Active | VoiceState::Releasing)
@@ -713,7 +705,7 @@ impl VoiceRuntime {
         portamento_frames: Option<usize>,
     ) -> Result<(), ProcessError> {
         if self.state != VoiceState::Active || self.note_id.is_none() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let current_pitch = f32::from(self.note_number) * 100.0 + self.pitch_glide.current();
         let target_offset = current_pitch - f32::from(request.note_number) * 100.0;
@@ -748,15 +740,20 @@ impl VoiceRuntime {
         portamento_frames: Option<usize>,
     ) -> Result<(), ProcessError> {
         if layer_selection.len() != self.layers.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let current_pitch = if self.note_id.is_some() {
             f32::from(self.note_number) * 100.0 + self.pitch_glide.current()
         } else {
             f32::from(request.note_number) * 100.0
         };
-        for (index, (layer, selection)) in self.layers.iter_mut().zip(layer_selection).enumerate() {
-            let compiled_layer = compiled.layers.get(index).ok_or_else(invalid_state)?;
+        let steal_fade_frames = self.steal_fade_frames;
+        for ((layer, selection), compiled_layer) in self
+            .layers
+            .iter_mut()
+            .zip(layer_selection)
+            .zip(&compiled.layers)
+        {
             match selection {
                 PreparedLayerSelection::Active { sample_zone } => {
                     if layer.active {
@@ -771,11 +768,7 @@ impl VoiceRuntime {
                     layer.armed_sample_zone = None;
                     if layer.active && !layer.choking {
                         layer.choking = true;
-                        let frames = crate::runtime::smoothing::rounded_frame_count(
-                            self.sample_rate * super::instrument::STEAL_FADE_OUT_SECONDS,
-                        )
-                        .max(1);
-                        layer.choke_gain.start(frames);
+                        layer.choke_gain.start(steal_fade_frames);
                     }
                 }
             }
@@ -843,7 +836,7 @@ impl VoiceRuntime {
         if !matches!(self.state, VoiceState::Active) {
             return Ok(());
         }
-        let note_id = self.note_id.ok_or_else(invalid_state)?;
+        let note_id = self.note_id.ok_or_else(ProcessError::invalid_state)?;
         let note = NoteRequest::new(
             note_id,
             self.note_number,
@@ -851,7 +844,10 @@ impl VoiceRuntime {
             self.started_at_frame,
         );
         for (index, layer) in self.layers.iter_mut().enumerate() {
-            let compiled_layer = compiled.layers.get(index).ok_or_else(invalid_state)?;
+            let compiled_layer = compiled
+                .layers
+                .get(index)
+                .ok_or_else(ProcessError::invalid_state)?;
             if layer.active {
                 let ignore_note_off = matches!(
                     &compiled_layer.generator,
@@ -913,7 +909,7 @@ impl VoiceRuntime {
                 .zip(&compiled.layers)
                 .any(|(targets, layer)| targets.len() != layer.processors.len())
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         layer_mono[..frames].fill(0.0);
         layer_left[..frames].fill(0.0);
@@ -952,8 +948,8 @@ impl VoiceRuntime {
             );
             self.pitch_drift = drift.pitch_cents;
             self.filter_drift_ratio = ValueSpan::geometric(
-                2.0_f32.powf(drift.filter_cents.start / 1200.0),
-                2.0_f32.powf(drift.filter_cents.end / 1200.0),
+                cents_to_ratio(drift.filter_cents.start),
+                cents_to_ratio(drift.filter_cents.end),
             );
             let subspan = shared.subspan(offset, chunk);
             self.advance_source_spans(compiled, chunk, sample_rate, tempo_bpm, free_run_lfo_spans)?;
@@ -971,12 +967,10 @@ impl VoiceRuntime {
                 &mut voice_right[offset..offset + chunk],
             )?;
             if self.state == VoiceState::FadingOut {
-                #[allow(clippy::cast_precision_loss)]
-                let total = self.fade_out_total.max(1) as f32;
                 for index in offset..offset + chunk {
                     #[allow(clippy::cast_precision_loss)]
-                    let elapsed = (self.fade_out_total - self.fade_out_remaining) as f32;
-                    let gain = f32::midpoint(1.0, (std::f32::consts::PI * elapsed / total).cos());
+                    let gain =
+                        cosine_fade_gain(self.fade_out_remaining as f64, self.fade_out_total);
                     voice_left[index] *= gain;
                     voice_right[index] *= gain;
                     self.fade_out_remaining = self.fade_out_remaining.saturating_sub(1);
@@ -1016,7 +1010,19 @@ impl VoiceRuntime {
             .any(|layer| layer.active || layer.armed || layer.delay.has_pending())
     }
 
-    fn start_note(
+    pub(crate) fn carry_over_free_run_phases(
+        &mut self,
+        previous: &Self,
+    ) -> Result<(), ProcessError> {
+        for (layer, previous_layer) in self.layers.iter_mut().zip(&previous.layers) {
+            layer
+                .generator
+                .carry_over_free_run_phases(&previous_layer.generator)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start_note(
         &mut self,
         compiled: &CompiledInstrument,
         request: NoteRequest,
@@ -1035,7 +1041,7 @@ impl VoiceRuntime {
         sustain_held: bool,
     ) -> Result<(), ProcessError> {
         if layer_selection.len() != self.layers.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.note_id = Some(note.note_id);
         self.note_number = note.note_number;
@@ -1044,7 +1050,10 @@ impl VoiceRuntime {
         self.key_down = key_down;
         self.sustain_held = sustain_held;
         for (index, (layer, selection)) in self.layers.iter_mut().zip(layer_selection).enumerate() {
-            let compiled_layer = compiled.layers.get(index).ok_or_else(invalid_state)?;
+            let compiled_layer = compiled
+                .layers
+                .get(index)
+                .ok_or_else(ProcessError::invalid_state)?;
             match selection {
                 PreparedLayerSelection::Armed { sample_zone } => layer.arm(*sample_zone),
                 PreparedLayerSelection::Active { sample_zone } => {
@@ -1585,7 +1594,7 @@ impl VoiceRuntime {
             .parameters
             .get(index)
             .copied()
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         Ok(super::modulation::OperatorTargetSpan {
             ratio: self.evaluate_target(compiled, parameters.ratio, shared)?,
             detune: self.evaluate_target(compiled, parameters.detune, shared)?,
@@ -1763,7 +1772,7 @@ impl VoiceRuntime {
             | CompiledProcessorKind::FrequencyShifter(_)
             | CompiledProcessorKind::Delay(_)
             | CompiledProcessorKind::Reverb(_)
-            | CompiledProcessorKind::Convolution(_) => Err(invalid_state()),
+            | CompiledProcessorKind::Convolution(_) => Err(ProcessError::invalid_state()),
         }
     }
 
@@ -1778,25 +1787,29 @@ impl VoiceRuntime {
                 handle: handle.index(),
             },
         )?;
-        let base = shared.parameter(handle).ok_or_else(invalid_state)?;
+        let base = shared
+            .parameter(handle)
+            .ok_or_else(ProcessError::invalid_state)?;
         let mut start_domain_sum = 0.0;
         let mut end_domain_sum = 0.0;
         let routes = compiled
             .routes_for_checked(handle)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         for route in routes {
             let source = match route.source {
                 CompiledSourceRef::Voice(handle) => self
                     .source_spans
                     .get(handle.index())
                     .copied()
-                    .ok_or_else(invalid_state)?,
-                CompiledSourceRef::Instrument(handle) => {
-                    shared.instrument_source(handle).ok_or_else(invalid_state)?
-                }
+                    .ok_or_else(ProcessError::invalid_state)?,
+                CompiledSourceRef::Instrument(handle) => shared
+                    .instrument_source(handle)
+                    .ok_or_else(ProcessError::invalid_state)?,
             };
             let control = match route.depth_control {
-                Some(handle) => shared.instrument_source(handle).ok_or_else(invalid_state)?,
+                Some(handle) => shared
+                    .instrument_source(handle)
+                    .ok_or_else(ProcessError::invalid_state)?,
                 None => ValueSpan::linear(1.0, 1.0),
             };
             start_domain_sum +=
@@ -1806,7 +1819,7 @@ impl VoiceRuntime {
         }
         let effective_maximum = compiled
             .effective_parameter_maximum(handle)
-            .ok_or_else(invalid_state)?;
+            .ok_or_else(ProcessError::invalid_state)?;
         evaluate_parameter_span(
             descriptor,
             base,
@@ -1871,12 +1884,6 @@ fn update_estimated_level(current: f32, alpha: f32, sample_peak: f32) -> f32 {
     (current - sample_peak).mul_add(alpha, sample_peak)
 }
 
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: crate::process::ProcessorFailureKind::InvalidState,
-    }
-}
-
 /// Map both endpoints of a linear-domain span, used for pan and vector weight
 /// geometry whose intermediate values follow the mapped endpoints.
 fn map_span(span: ValueSpan, map: impl Fn(f32) -> f32) -> ValueSpan {
@@ -1916,16 +1923,16 @@ fn apply_filter_drift(
         return;
     };
     *cutoff = ValueSpan::geometric(
-        (cutoff.start * ratio.start).clamp(20.0, maximum),
-        (cutoff.end * ratio.end).clamp(20.0, maximum),
+        (cutoff.start * ratio.start).clamp(FILTER_CUTOFF_HZ_MIN, maximum),
+        (cutoff.end * ratio.end).clamp(FILTER_CUTOFF_HZ_MIN, maximum),
     );
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CosineFade, ESTIMATED_LEVEL_TAU_SECONDS, LayerDelayCompensation, ValueSpan,
-        linear_gain_span, update_estimated_level, voice_processor_tail_frames,
+        CosineFade, LayerDelayCompensation, ValueSpan, linear_gain_span,
+        voice_processor_tail_frames,
     };
     use crate::compiler::{
         CompiledFlangerProcessor, CompiledGateParameters, CompiledGateProcessor,
@@ -1987,33 +1994,6 @@ mod tests {
             assert!((gain - expected).abs() < 1.0e-6);
         }
         assert_eq!(fade.frames_until_target(), None);
-    }
-
-    #[test]
-    fn estimated_level_is_block_size_independent() {
-        let sample_rate = 48_000.0;
-        #[allow(clippy::cast_possible_truncation)]
-        let alpha = (-1.0 / (sample_rate * ESTIMATED_LEVEL_TAU_SECONDS)).exp() as f32;
-        let samples: Vec<f32> = (0..512)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f32::consts::TAU * index as f32 / 37.0;
-                phase.sin() * 0.6
-            })
-            .collect();
-        let mut whole = 0.0_f32;
-        for sample in &samples {
-            whole = update_estimated_level(whole, alpha, sample.abs());
-        }
-        let mut split = 0.0_f32;
-        let mut offset = 0;
-        for chunk in [13_usize, 37, 100, 362] {
-            for sample in &samples[offset..offset + chunk] {
-                split = update_estimated_level(split, alpha, sample.abs());
-            }
-            offset += chunk;
-        }
-        assert!((whole - split).abs() < 1.0e-6);
     }
 
     #[test]

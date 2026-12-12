@@ -480,6 +480,12 @@ float process_oscillator_sample(sonalloy_dsp_oscillator* handle) {
     return handle->oscillator.Process();
 }
 
+double ramp_position(uint32_t index, uint32_t frames) {
+    return frames == 0u
+        ? 0.0
+        : static_cast<double>(index) / static_cast<double>(frames);
+}
+
 /// Log-ratio of a positive ramp, used to interpolate log-scaled parameters
 /// geometrically. A log-scaled parameter moves linearly in normalized space,
 /// which is geometric in its native units. The ratio is kept in double
@@ -489,11 +495,21 @@ double geometric_ramp_log_ratio(double start, double end) {
     return std::log(end / start);
 }
 
-double geometric_ramp_value(double start, double log_ratio, uint32_t index, uint32_t frames) {
-    const double position = frames == 0u
-        ? 0.0
-        : static_cast<double>(index) / static_cast<double>(frames);
+double geometric_ramp_value(double start, double log_ratio, double position) {
     return start * std::exp(log_ratio * position);
+}
+
+float frequency_ramp_value(
+    float start,
+    float end,
+    bool geometric,
+    double log_ratio,
+    double position
+) {
+    if (geometric) {
+        return static_cast<float>(geometric_ramp_value(start, log_ratio, position));
+    }
+    return start + (end - start) * static_cast<float>(position);
 }
 
 }  // namespace
@@ -597,6 +613,26 @@ extern "C" int32_t sonalloy_dsp_oscillator_reset_phase(
         if (handle->waveform == SONALLOY_DSP_WAVEFORM_TRIANGLE) {
             handle->triangle_phase = static_cast<double>(phase);
         }
+        return SONALLOY_DSP_OK;
+    } catch (...) {
+        return SONALLOY_DSP_NATIVE_EXCEPTION;
+    }
+}
+
+extern "C" int32_t sonalloy_dsp_oscillator_copy_state(
+    sonalloy_dsp_oscillator* destination,
+    const sonalloy_dsp_oscillator* source
+) {
+    if (destination == nullptr || source == nullptr) {
+        return SONALLOY_DSP_NULL_HANDLE;
+    }
+    if (!destination->prepared || !source->prepared) {
+        return SONALLOY_DSP_NOT_PREPARED;
+    }
+    try {
+        destination->oscillator = source->oscillator;
+        destination->triangle_phase = source->triangle_phase;
+        destination->triangle_phase_inc = source->triangle_phase_inc;
         return SONALLOY_DSP_OK;
     } catch (...) {
         return SONALLOY_DSP_NATIVE_EXCEPTION;
@@ -746,33 +782,21 @@ extern "C" int32_t sonalloy_dsp_oscillator_process_ramp(
             throw std::runtime_error("native ramp process test exception");
         }
 #endif
-        if (start_frequency_hz > 0.0f && end_frequency_hz > 0.0f) {
-            const double log_ratio = geometric_ramp_log_ratio(
+        const bool geometric = start_frequency_hz > 0.0f && end_frequency_hz > 0.0f;
+        const double log_ratio = geometric
+            ? geometric_ramp_log_ratio(start_frequency_hz, end_frequency_hz)
+            : 0.0;
+        for (uint32_t index = 0; index < frames; ++index) {
+            const double position = ramp_position(index, frames);
+            const float frequency_hz = frequency_ramp_value(
                 start_frequency_hz,
-                end_frequency_hz
+                end_frequency_hz,
+                geometric,
+                log_ratio,
+                position
             );
-            for (uint32_t index = 0; index < frames; ++index) {
-                set_oscillator_frequency(
-                    handle,
-                    static_cast<float>(geometric_ramp_value(
-                        start_frequency_hz,
-                        log_ratio,
-                        index,
-                        frames
-                    ))
-                );
-                output[index] = process_oscillator_sample(handle);
-            }
-        } else {
-            for (uint32_t index = 0; index < frames; ++index) {
-                const float position = frames <= 1u
-                    ? 0.0f
-                    : static_cast<float>(index) / static_cast<float>(frames);
-                const float frequency_hz = start_frequency_hz +
-                    (end_frequency_hz - start_frequency_hz) * position;
-                set_oscillator_frequency(handle, frequency_hz);
-                output[index] = process_oscillator_sample(handle);
-            }
+            set_oscillator_frequency(handle, frequency_hz);
+            output[index] = process_oscillator_sample(handle);
         }
         return SONALLOY_DSP_OK;
     } catch (...) {
@@ -832,20 +856,16 @@ extern "C" int32_t sonalloy_dsp_oscillator_process_ramp_with_pulse_width(
             ? geometric_ramp_log_ratio(start_frequency_hz, end_frequency_hz)
             : 0.0;
         for (uint32_t index = 0; index < frames; ++index) {
-            const double position = frames == 0u
-                ? 0.0
-                : static_cast<double>(index) / static_cast<double>(frames);
+            const double position = ramp_position(index, frames);
             const float pulse_width = start_pulse_width +
                 (end_pulse_width - start_pulse_width) * static_cast<float>(position);
-            const float frequency_hz = geometric
-                ? static_cast<float>(geometric_ramp_value(
-                    start_frequency_hz,
-                    log_ratio,
-                    index,
-                    frames
-                ))
-                : start_frequency_hz +
-                    (end_frequency_hz - start_frequency_hz) * static_cast<float>(position);
+            const float frequency_hz = frequency_ramp_value(
+                start_frequency_hz,
+                end_frequency_hz,
+                geometric,
+                log_ratio,
+                position
+            );
             set_oscillator_frequency(handle, frequency_hz);
             handle->oscillator.SetPw(pulse_width);
             output[index] = process_oscillator_sample(handle);
@@ -955,6 +975,31 @@ extern "C" int32_t sonalloy_dsp_variable_oscillator_reset_phase(
     }
 }
 
+extern "C" int32_t sonalloy_dsp_variable_oscillator_copy_state(
+    sonalloy_dsp_variable_oscillator* destination,
+    const sonalloy_dsp_variable_oscillator* source
+) {
+    if (destination == nullptr || source == nullptr) {
+        return SONALLOY_DSP_NULL_HANDLE;
+    }
+    if (!destination->prepared || !source->prepared) {
+        return SONALLOY_DSP_NOT_PREPARED;
+    }
+    try {
+        destination->master_increment = source->master_increment;
+        destination->slave_increment = source->slave_increment;
+        destination->master_phase = source->master_phase;
+        destination->slave_phase = source->slave_phase;
+        destination->next_sample = source->next_sample;
+        destination->previous_pw = source->previous_pw;
+        destination->pulse_width = source->pulse_width;
+        destination->high = source->high;
+        return SONALLOY_DSP_OK;
+    } catch (...) {
+        return SONALLOY_DSP_NATIVE_EXCEPTION;
+    }
+}
+
 extern "C" int32_t sonalloy_dsp_variable_oscillator_process(
     sonalloy_dsp_variable_oscillator* handle,
     float master_frequency_hz,
@@ -1047,26 +1092,14 @@ extern "C" int32_t sonalloy_dsp_variable_oscillator_process_ramp(
             end_slave_frequency_hz
         );
         for (uint32_t index = 0; index < frames; ++index) {
-            const double position = frames == 0u
-                ? 0.0
-                : static_cast<double>(index) / static_cast<double>(frames);
+            const double position = ramp_position(index, frames);
             const double pulse_width = static_cast<double>(start_pulse_width) +
                 (static_cast<double>(end_pulse_width) -
                  static_cast<double>(start_pulse_width)) * position;
             set_variable_frequencies(
                 handle,
-                geometric_ramp_value(
-                    start_master_frequency_hz,
-                    master_log_ratio,
-                    index,
-                    frames
-                ),
-                geometric_ramp_value(
-                    start_slave_frequency_hz,
-                    slave_log_ratio,
-                    index,
-                    frames
-                )
+                geometric_ramp_value(start_master_frequency_hz, master_log_ratio, position),
+                geometric_ramp_value(start_slave_frequency_hz, slave_log_ratio, position)
             );
             handle->pulse_width = clamp_variable_pulse_width(
                 pulse_width,

@@ -9,6 +9,11 @@ pub(crate) struct Smoother {
     remaining: usize,
 }
 
+/// Exponential time constant that settles within 5 % of a step after `seconds`.
+pub(crate) fn settling_tau(seconds: f64) -> f64 {
+    seconds / 3.0
+}
+
 /// Convergence threshold at which a smoother snaps to its target.
 const SNAP_EPSILON: f32 = 1.0e-6;
 
@@ -84,8 +89,9 @@ impl Smoother {
         }
         let ratio = elapsed.min(self.total) as f64 / self.total as f64;
         #[allow(clippy::cast_possible_truncation)]
-        let value = (f64::from(self.start) * (1.0 - ratio) + f64::from(self.target) * ratio) as f32;
-        value
+        {
+            (f64::from(self.start) * (1.0 - ratio) + f64::from(self.target) * ratio) as f32
+        }
     }
 }
 
@@ -170,6 +176,14 @@ struct LinearSegment {
 }
 
 impl LinearSegment {
+    fn new((start, end): (f32, f32)) -> Self {
+        Self {
+            start,
+            end,
+            consumed: 0,
+        }
+    }
+
     fn current(&self) -> f32 {
         if self.consumed == 0 {
             return self.start;
@@ -204,29 +218,16 @@ impl SpanSegmenter {
         mut next_segment: impl FnMut() -> (f32, f32),
     ) -> (f32, f32) {
         debug_assert!(frames > 0);
-        let start = if let Some(segment) = self.segment {
-            segment.current()
-        } else {
-            let (start, end) = next_segment();
-            self.segment = Some(LinearSegment {
-                start,
-                end,
-                consumed: 0,
-            });
-            start
-        };
+        let start = self
+            .segment
+            .get_or_insert_with(|| LinearSegment::new(next_segment()))
+            .current();
         let mut value = start;
         let mut remaining = frames;
         while remaining > 0 {
-            if self.segment.is_none() {
-                let (start, end) = next_segment();
-                self.segment = Some(LinearSegment {
-                    start,
-                    end,
-                    consumed: 0,
-                });
-            }
-            let segment = self.segment.as_mut().expect("segment is initialized");
+            let segment = self
+                .segment
+                .get_or_insert_with(|| LinearSegment::new(next_segment()));
             let consume = (CONTROL_SEGMENT_FRAMES - segment.consumed).min(remaining);
             segment.consumed += consume;
             remaining -= consume;

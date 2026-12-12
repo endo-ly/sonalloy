@@ -1,10 +1,11 @@
 use crate::compiler::{CompiledDriveProcessor, GeneratorOutputMode};
 use crate::definition::DriveTopologyDefinition;
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{ProcessError, ProcessSpec};
 
 use super::super::dsp::{
-    Adaa1State, Adaa2State, DcBlocker, HardClipShaper, MonoOversampler, OversamplingFactor,
-    SinWavefolder, SvfCoefficients, SvfFilter, SvfMode, TanhShaper, TubeShaper,
+    Adaa1State, Adaa2State, DEFAULT_DC_BLOCKER_CUTOFF_HZ, DcBlocker, HardClipShaper,
+    MonoOversampler, OversamplingFactor, SinWavefolder, SvfCoefficients, SvfFilter, SvfMode,
+    TanhShaper, TubeShaper,
 };
 use super::ValueSpan;
 
@@ -34,7 +35,7 @@ impl DriveChannel {
         Self {
             pre: SvfFilter::default(),
             post: SvfFilter::default(),
-            dc_blocker: DcBlocker::new(sample_rate, 10.0),
+            dc_blocker: DcBlocker::new(sample_rate, DEFAULT_DC_BLOCKER_CUTOFF_HZ),
             adaa1: Adaa1State::default(),
             adaa2: Adaa2State::default(),
             oversampler: MonoOversampler::new(oversampling),
@@ -56,11 +57,8 @@ impl DriveRuntime {
         compiled: &CompiledDriveProcessor,
         spec: ProcessSpec,
         output_mode: GeneratorOutputMode,
-    ) -> Result<Self, ProcessError> {
-        if spec.max_block_size == 0 {
-            return Err(invalid_state());
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             topology: compiled.topology,
             pre_coefficients: SvfCoefficients::compute(
                 spec.sample_rate,
@@ -88,7 +86,7 @@ impl DriveRuntime {
                     OversamplingFactor::from(compiled.oversampling),
                 )
             }),
-        })
+        }
     }
 
     pub(crate) fn process_mono(
@@ -99,7 +97,7 @@ impl DriveRuntime {
     ) -> Result<(), ProcessError> {
         let frames = buffer.len();
         if frames > self.dry_left.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.dry_left[..frames].copy_from_slice(buffer);
         let Self {
@@ -130,11 +128,11 @@ impl DriveRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         if frames > self.dry_left.len() || frames > self.dry_right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         self.dry_left[..frames].copy_from_slice(left);
         self.dry_right[..frames].copy_from_slice(right);
@@ -148,7 +146,9 @@ impl DriveRuntime {
             right: right_channel,
             ..
         } = self;
-        let right_channel = right_channel.as_mut().ok_or_else(invalid_state)?;
+        let right_channel = right_channel
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
         process_channel(
             left_channel,
             *topology,
@@ -193,7 +193,7 @@ fn process_channel(
     let frames = buffer.len();
     for sample in buffer.iter_mut() {
         if !sample.is_finite() {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         *sample = channel.pre.process_with_coeffs(*sample, pre_coefficients);
     }
@@ -202,16 +202,8 @@ fn process_channel(
         let wet = channel
             .post
             .process_with_coeffs(channel.dc_blocker.process(*sample), post_coefficients);
-        let amount = amount.value_at(index, frames);
         let mix = mix.value_at(index, frames);
-        if !amount.is_finite() || !mix.is_finite() {
-            return Err(non_finite());
-        }
-        let output = dry[index] + (wet - dry[index]) * (amount * mix);
-        if !output.is_finite() {
-            return Err(non_finite());
-        }
-        *sample = output;
+        *sample = ProcessError::finite(dry[index] + (wet - dry[index]) * mix)?;
     }
     Ok(())
 }
@@ -240,7 +232,7 @@ fn apply_nonlinear(
     if buffer.iter().all(|sample| sample.is_finite()) {
         Ok(())
     } else {
-        Err(non_finite())
+        Err(ProcessError::non_finite())
     }
 }
 
@@ -251,14 +243,13 @@ fn shaped_sample(
     adaa1: &mut Adaa1State,
     adaa2: &mut Adaa2State,
 ) -> f32 {
-    let amount = amount.clamp(0.0, 1.0);
     let gain = match topology {
         DriveTopologyDefinition::Fold => 1.0 + amount * 9.0,
         DriveTopologyDefinition::SoftClip
         | DriveTopologyDefinition::Tube
         | DriveTopologyDefinition::HardClip => 1.0 + amount * 15.0,
     };
-    let shaped = match topology {
+    match topology {
         DriveTopologyDefinition::SoftClip => {
             let normalization = 1.0 / gain.min(4.0).tanh();
             adaa1.process(&TanhShaper, gain * input) * normalization
@@ -266,19 +257,6 @@ fn shaped_sample(
         DriveTopologyDefinition::Tube => adaa1.process(&TubeShaper, gain * input + 0.15 * amount),
         DriveTopologyDefinition::HardClip => adaa2.process(&HardClipShaper, gain * input),
         DriveTopologyDefinition::Fold => adaa2.process(&SinWavefolder, gain * input),
-    };
-    input + (shaped - input) * amount
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 
@@ -323,7 +301,6 @@ mod tests {
             ProcessSpec::new(SAMPLE_RATE, block_size, 0, 2).expect("valid process spec"),
             GeneratorOutputMode::Mono,
         )
-        .expect("drive prepares")
     }
 
     fn alias_energy(samples: &[f32]) -> f64 {
@@ -376,6 +353,28 @@ mod tests {
                 "{topology:?}: {plain_aliases} -> {oversampled_aliases}"
             );
         }
+    }
+
+    #[test]
+    fn full_mix_outputs_only_the_shaped_signal() {
+        let mut drive = runtime(
+            DriveTopologyDefinition::SoftClip,
+            OversamplingModeDefinition::None,
+            9_600,
+        );
+        let mut buffer = sine(1_000.0, 9_600, SAMPLE_RATE, 0.5, 0.0);
+        drive
+            .process_mono(span(0.0), span(1.0), &mut buffer)
+            .expect("drive renders");
+
+        let peak = buffer[4_800..]
+            .iter()
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        let expected = 0.5_f32.tanh() / 1.0_f32.tanh();
+        assert!(
+            (peak - expected).abs() < expected * 0.02,
+            "peak {peak}, expected {expected}"
+        );
     }
 
     #[test]

@@ -291,12 +291,10 @@ mod tests {
         let mut second = Adaa2State::default();
         for input in [-0.75_f32, -0.75 + 1.0e-8, -0.75 - 1.0e-8] {
             let output = first.process(&TubeShaper, input);
-            assert!(output.is_finite());
             assert!((output - reference(&TubeShaper, input)).abs() < 2.0e-5);
         }
         for input in [0.25_f32, 0.25 + 1.0e-8, 0.25 - 1.0e-8] {
             let output = second.process(&HardClipShaper, input);
-            assert!(output.is_finite());
             assert!((output - reference(&HardClipShaper, input)).abs() < 2.0e-5);
         }
     }

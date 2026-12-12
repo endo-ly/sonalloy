@@ -2,13 +2,12 @@ use crate::compiler::CompiledAdditive;
 use crate::definition::{MAX_PARTIALS, PhaseMode};
 use crate::parameter::generator::{ADDITIVE_INHARMONICITY, ADDITIVE_MORPH, ADDITIVE_SPECTRUM_TILT};
 use crate::process::{NoteId, ProcessError, ProcessSpec};
+use crate::runtime::dsp::db_to_linear;
 
 use super::super::adsr::AdsrRuntime;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::partial_bank::{PartialBankRuntime, alias_fade};
-use super::{
-    base_frequencies, deterministic_phase, ensure_finite, invalid_state, validate_generator_span,
-};
+use super::{base_frequencies, deterministic_phase, ensure_finite, validate_generator_span};
 
 const INHARMONICITY_MAX: f32 = 0.0005;
 
@@ -31,7 +30,7 @@ impl AdditiveRuntime {
     ) -> Result<Self, ProcessError> {
         let partial_count = compiled.partials.len();
         if !(1..=MAX_PARTIALS).contains(&partial_count) {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let mut initial_phases = [0.0_f32; MAX_PARTIALS];
         let mut ratios = [1.0_f32; MAX_PARTIALS];
@@ -63,6 +62,12 @@ impl AdditiveRuntime {
             partial_count,
             phase_mode: compiled.phase_mode,
         })
+    }
+
+    pub(super) fn carry_over_free_run_phases(&mut self, previous: &Self) {
+        if self.phase_mode == PhaseMode::FreeRun {
+            self.bank.copy_phases_from(&previous.bank);
+        }
     }
 
     pub(super) fn start(&mut self, note_id: NoteId, layer_index: usize) {
@@ -109,10 +114,10 @@ impl AdditiveRuntime {
             inharmonicity,
         } = targets
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         if mono.len() < frames || !sample_rate.is_finite() || sample_rate <= 0.0 {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         validate_generator_span(morph, ADDITIVE_MORPH)?;
         validate_generator_span(spectrum_tilt, ADDITIVE_SPECTRUM_TILT)?;
@@ -169,20 +174,20 @@ impl AdditiveRuntime {
             let ratio = self.ratios[index];
             let amplitude = self.amplitudes_a[index]
                 + (self.amplitudes_b[index] - self.amplitudes_a[index]) * morph;
-            let tilt_gain = 10.0_f32.powf(spectrum_tilt * ratio.log2() / 20.0);
+            let tilt_gain = db_to_linear(spectrum_tilt * ratio.log2());
             let effective_ratio = effective_ratio(ratio, b)?;
             let frequency = f64::from(base_frequency) * f64::from(effective_ratio);
             let alias_gain = alias_fade(frequency, sample_rate);
             let gain = amplitude * tilt_gain * alias_gain;
             if !gain.is_finite() {
-                return Err(super::non_finite());
+                return Err(ProcessError::non_finite());
             }
             self.target_gains[index] = gain;
             self.target_ratios[index] = effective_ratio;
             energy += gain * gain;
         }
         if !energy.is_finite() {
-            return Err(super::non_finite());
+            return Err(ProcessError::non_finite());
         }
         let normalization = 1.0 / energy.sqrt().max(1.0);
         for gain in &mut self.target_gains[..self.partial_count] {

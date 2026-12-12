@@ -1,3 +1,4 @@
+use crate::runtime::dsp::db_to_linear;
 use ebur128::{EbuR128, Mode as EbuMode};
 use realfft::RealFftPlanner;
 use rustfft::num_complex::Complex;
@@ -277,7 +278,7 @@ pub fn analyze_rendered_audio(
         return Err(AudioAnalysisError::InvalidFftSize);
     }
 
-    let activity_threshold = 10.0_f32.powf(ACTIVITY_THRESHOLD_DBFS / 20.0);
+    let activity_threshold = db_to_linear(ACTIVITY_THRESHOLD_DBFS);
     let mut finite = true;
     let mut peak = 0.0_f32;
     let mut sum_squares = 0.0_f64;
@@ -1222,6 +1223,7 @@ fn segment_metrics(
 #[cfg(test)]
 mod tests {
     use super::{AudioAnalysisError, AudioAnalysisOptions, RenderedAudio, analyze_rendered_audio};
+    use crate::runtime::dsp::db_to_linear;
 
     const SAMPLE_RATE: u32 = 48_000;
 
@@ -1306,7 +1308,7 @@ mod tests {
                 &[
                     (1_000.0, 0.5),
                     (2_000.0, 0.05),
-                    (3_000.0, 0.5 * 10.0_f32.powf(-26.0 / 20.0)),
+                    (3_000.0, 0.5 * db_to_linear(-26.0)),
                 ],
             )),
             options,
@@ -1314,7 +1316,7 @@ mod tests {
         let spurious = analyze(
             &mono(components(
                 frames,
-                &[(1_000.0, 0.5), (2_350.0, 0.5 * 10.0_f32.powf(-30.0 / 20.0))],
+                &[(1_000.0, 0.5), (2_350.0, 0.5 * db_to_linear(-30.0))],
             )),
             options,
         );

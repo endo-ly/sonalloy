@@ -1,7 +1,8 @@
 //! Runtime state and advancement for voice-scoped modulation sources.
 
 use crate::compiler::{
-    CompiledMseg, CompiledSampleHold, CompiledSmoothRandom, CompiledStep, CompiledVoiceSource,
+    CompiledLfo, CompiledMseg, CompiledSampleHold, CompiledSmoothRandom, CompiledStep,
+    CompiledVoiceSource,
 };
 use crate::definition::{
     LfoPhaseMode, ModulationDurationUnit, ModulationRateUnit, ModulationSegmentCurve,
@@ -11,10 +12,10 @@ use crate::process::{NoteId, ProcessError};
 use super::adsr::AdsrRuntime;
 use super::modulation::ValueSpan;
 use super::random::{bipolar_f32, splitmix64_finalizer, unit_f32};
-use super::smoothing::ExponentialSmoother;
+use super::smoothing::{ExponentialSmoother, settling_tau};
 
-/// Time constant used to smooth note-dependent sources across a legato transition.
-pub(crate) const LEGATO_SOURCE_SMOOTHING_TAU_SECONDS: f64 = 0.003_333_333_333_333_333_5;
+/// Time in which note-dependent sources settle across a legato transition.
+const LEGATO_SOURCE_SETTLE_SECONDS: f64 = 0.010;
 
 const LFO_PHASE_SALT: u64 = 0x4C46_4F5F_5048_4153;
 
@@ -35,7 +36,7 @@ pub(crate) enum VoiceSourceRuntime {
     /// Held step sequence state.
     Step {
         phase: f64,
-        step_index: usize,
+        step_index: u64,
         slew: ExponentialSmoother,
     },
     /// Sample-and-hold state.
@@ -86,7 +87,7 @@ impl VoiceSourceRuntime {
             CompiledVoiceSource::Step(value) => Self::Step {
                 phase: 0.0,
                 step_index: 0,
-                slew: ExponentialSmoother::new(value.values.first().copied().unwrap_or_default()),
+                slew: ExponentialSmoother::new(value.values[0]),
             },
             CompiledVoiceSource::SampleHold(_) => Self::SampleHold {
                 phase: 0.0,
@@ -111,15 +112,9 @@ impl VoiceSourceRuntime {
     pub(crate) fn retrigger(&mut self, source: &CompiledVoiceSource, note: NoteId) {
         match (source, self) {
             (CompiledVoiceSource::Envelope(_), Self::Envelope(envelope)) => envelope.retrigger(),
-            (CompiledVoiceSource::Lfo(value), Self::Lfo { phase }) => match value.phase_mode {
-                LfoPhaseMode::Reset => *phase = value.phase,
-                LfoPhaseMode::FreeRun => {}
-                LfoPhaseMode::RandomDeterministic => {
-                    *phase = unit_f32(splitmix64_finalizer(
-                        note ^ value.source_hash ^ LFO_PHASE_SALT,
-                    ));
-                }
-            },
+            (CompiledVoiceSource::Lfo(value), Self::Lfo { phase }) => {
+                restart_lfo_phase(value, phase, note);
+            }
             _ => {}
         }
     }
@@ -146,15 +141,9 @@ impl VoiceSourceRuntime {
             (CompiledVoiceSource::KeyTracking, Self::KeyTracking(value)) => {
                 value.reset(f32::from(note_number) / 127.0 * 2.0 - 1.0);
             }
-            (CompiledVoiceSource::Lfo(value), Self::Lfo { phase }) => match value.phase_mode {
-                LfoPhaseMode::Reset => *phase = value.phase,
-                LfoPhaseMode::FreeRun => {}
-                LfoPhaseMode::RandomDeterministic => {
-                    *phase = unit_f32(splitmix64_finalizer(
-                        note ^ value.source_hash ^ LFO_PHASE_SALT,
-                    ));
-                }
-            },
+            (CompiledVoiceSource::Lfo(value), Self::Lfo { phase }) => {
+                restart_lfo_phase(value, phase, note);
+            }
             (CompiledVoiceSource::Envelope(_), Self::Envelope(envelope)) => envelope.note_on(),
             (CompiledVoiceSource::Random(value), Self::Random(random)) => {
                 random.reset(deterministic_random(value.seed, note, value.source_hash, 0));
@@ -176,7 +165,7 @@ impl VoiceSourceRuntime {
             ) => {
                 *phase = 0.0;
                 *step_index = 0;
-                slew.reset(value.values.first().copied().unwrap_or_default());
+                slew.reset(value.values[0]);
             }
             (
                 CompiledVoiceSource::SampleHold(value),
@@ -212,17 +201,17 @@ impl VoiceSourceRuntime {
         match (source, self) {
             (CompiledVoiceSource::Velocity, Self::Velocity(value)) => value.set_target_tau(
                 f32::from(velocity) / 127.0,
-                LEGATO_SOURCE_SMOOTHING_TAU_SECONDS,
+                settling_tau(LEGATO_SOURCE_SETTLE_SECONDS),
                 sample_rate,
             ),
             (CompiledVoiceSource::KeyTracking, Self::KeyTracking(value)) => value.set_target_tau(
                 f32::from(note_number) / 127.0 * 2.0 - 1.0,
-                LEGATO_SOURCE_SMOOTHING_TAU_SECONDS,
+                settling_tau(LEGATO_SOURCE_SETTLE_SECONDS),
                 sample_rate,
             ),
             (CompiledVoiceSource::Random(value), Self::Random(random)) => random.set_target_tau(
                 deterministic_random(value.seed, note, value.source_hash, 0),
-                LEGATO_SOURCE_SMOOTHING_TAU_SECONDS,
+                settling_tau(LEGATO_SOURCE_SETTLE_SECONDS),
                 sample_rate,
             ),
             _ => {}
@@ -473,42 +462,40 @@ impl MsegRuntime {
     }
 }
 
+fn restart_lfo_phase(lfo: &CompiledLfo, phase: &mut f32, note: NoteId) {
+    match lfo.phase_mode {
+        LfoPhaseMode::Reset => *phase = lfo.phase,
+        LfoPhaseMode::FreeRun => {}
+        LfoPhaseMode::RandomDeterministic => {
+            *phase = unit_f32(splitmix64_finalizer(
+                note ^ lfo.source_hash ^ LFO_PHASE_SALT,
+            ));
+        }
+    }
+}
+
 fn advance_step(
     source: &CompiledStep,
     phase: &mut f64,
-    step_index: &mut usize,
+    step_index: &mut u64,
     slew: &mut ExponentialSmoother,
     frames: usize,
     sample_rate: f64,
     tempo_bpm: f64,
 ) -> f32 {
     let increment = rate_per_second(source.rate, source.rate_unit, tempo_bpm) / sample_rate;
-    if source.values.is_empty() || increment <= 0.0 || !increment.is_finite() {
-        return slew.current();
-    }
-    let mut remaining = frames;
-    while remaining > 0 {
-        let to_boundary = frames_to_boundary(*phase, increment);
-        let chunk = to_boundary.min(remaining);
-        slew.span(chunk);
-        remaining -= chunk;
-        if chunk == to_boundary {
-            let total = *phase + frames_as_f64(chunk) * increment;
-            let steps = whole_steps_as_usize(total + 1.0e-9).max(1);
-            let rest = total - steps_as_f64(steps);
-            *phase = if rest.abs() < 1.0e-9 {
-                0.0
-            } else {
-                rest.clamp(0.0, 1.0 - f64::EPSILON)
-            };
-            *step_index = (*step_index + steps) % source.values.len();
-            let next = source.values[*step_index];
-            set_step_target(slew, next, source.slew_seconds, sample_rate);
-        } else {
-            *phase += frames_as_f64(chunk) * increment;
-        }
-    }
-    slew.current()
+    advance_stepped(
+        SteppedTimeline {
+            phase,
+            step_index,
+            slew,
+            increment,
+            slew_seconds: source.slew_seconds,
+            sample_rate,
+        },
+        frames,
+        |index| step_value(source, index),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -523,6 +510,44 @@ fn advance_sample_hold(
     note: NoteId,
 ) -> f32 {
     let increment = rate_per_second(source.rate, source.rate_unit, tempo_bpm) / sample_rate;
+    advance_stepped(
+        SteppedTimeline {
+            phase,
+            step_index,
+            slew,
+            increment,
+            slew_seconds: source.slew_seconds,
+            sample_rate,
+        },
+        frames,
+        |index| deterministic_random(source.seed, note, source.source_hash, index),
+    )
+}
+
+/// Mutable state and timing shared by held step sources.
+struct SteppedTimeline<'a> {
+    phase: &'a mut f64,
+    step_index: &'a mut u64,
+    slew: &'a mut ExponentialSmoother,
+    increment: f64,
+    slew_seconds: f32,
+    sample_rate: f64,
+}
+
+/// Advance a held step source by `frames`, slewing toward `value_at(step)` at each boundary.
+fn advance_stepped(
+    timeline: SteppedTimeline<'_>,
+    frames: usize,
+    value_at: impl Fn(u64) -> f32,
+) -> f32 {
+    let SteppedTimeline {
+        phase,
+        step_index,
+        slew,
+        increment,
+        slew_seconds,
+        sample_rate,
+    } = timeline;
     if increment <= 0.0 || !increment.is_finite() {
         return slew.current();
     }
@@ -542,13 +567,20 @@ fn advance_sample_hold(
                 rest.clamp(0.0, 1.0 - f64::EPSILON)
             };
             *step_index = step_index.saturating_add(steps);
-            let next = deterministic_random(source.seed, note, source.source_hash, *step_index);
-            set_step_target(slew, next, source.slew_seconds, sample_rate);
+            set_step_target(slew, value_at(*step_index), slew_seconds, sample_rate);
         } else {
             *phase += frames_as_f64(chunk) * increment;
         }
     }
     slew.current()
+}
+
+fn step_value(source: &CompiledStep, index: u64) -> f32 {
+    let length = source.values.len() as u64;
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        source.values[(index % length) as usize]
+    }
 }
 
 fn frames_to_boundary(phase: f64, increment: f64) -> usize {
@@ -564,7 +596,7 @@ fn set_step_target(
     if slew_seconds <= 0.0 {
         slew.reset(value);
     } else {
-        slew.set_target_tau(value, f64::from(slew_seconds) / 3.0, sample_rate);
+        slew.set_target_tau(value, settling_tau(f64::from(slew_seconds)), sample_rate);
     }
 }
 
@@ -645,18 +677,8 @@ pub(super) fn ceil_boundary_frames(value: f64) -> usize {
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn whole_steps_as_usize(value: f64) -> usize {
-    value.max(0.0).floor() as usize
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn whole_steps_as_u64(value: f64) -> u64 {
     value.max(0.0).floor() as u64
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn steps_as_f64(steps: usize) -> f64 {
-    steps as f64
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -995,14 +1017,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn step_and_sample_hold_slew_eliminates_step_discontinuity() {
-        let step = CompiledVoiceSource::Step(CompiledStep {
+    fn slewed_step() -> CompiledVoiceSource {
+        CompiledVoiceSource::Step(CompiledStep {
             values: vec![-1.0, 1.0].into_boxed_slice(),
             rate: 100.0,
             rate_unit: ModulationRateUnit::PerSecond,
             slew_seconds: 0.02,
-        });
+        })
+    }
+
+    #[test]
+    fn step_slew_eliminates_step_discontinuity() {
+        let step = slewed_step();
         let mut runtime = VoiceSourceRuntime::new(&step);
         runtime.note_on(&step, 1, 60, 100);
         let mut previous = runtime.current_value(&step).expect("initial step value");
@@ -1019,7 +1045,11 @@ mod tests {
             }
         }
         assert!(max_delta < 0.05, "max delta {max_delta}");
+    }
 
+    #[test]
+    fn step_slew_is_block_size_independent() {
+        let step = slewed_step();
         let trajectory = |block: usize| {
             let mut runtime = VoiceSourceRuntime::new(&step);
             runtime.note_on(&step, 1, 60, 100);

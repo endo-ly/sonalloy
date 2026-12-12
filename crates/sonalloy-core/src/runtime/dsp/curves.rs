@@ -11,13 +11,20 @@ pub(crate) fn smoothstep(value: f32) -> f32 {
 }
 
 /// Octave width of the crossfade between adjacent harmonic bands.
-pub(crate) const OCTAVE_CROSSFADE_WIDTH: f64 = 1.5 / 12.0;
+const OCTAVE_CROSSFADE_WIDTH: f64 = 1.5 / 12.0;
 
-/// Fade-in weight for a boundary `distance` octaves below the next band.
-pub(crate) fn octave_crossfade(distance: f64) -> f32 {
+/// Blend between band `safe - 1` and the band-limited `safe` band, where `distance` is the
+/// octave margin past the boundary of `safe - 1`.
+///
+/// Returns the lower band, the upper band, and the weight of the upper band. `safe` must be at
+/// least one.
+pub(crate) fn octave_band_blend(safe: usize, distance: f64) -> (usize, usize, f32) {
+    if distance >= OCTAVE_CROSSFADE_WIDTH {
+        return (safe, safe, 0.0);
+    }
     #[allow(clippy::cast_possible_truncation)]
     let progress = (distance / OCTAVE_CROSSFADE_WIDTH) as f32;
-    smoothstep(progress)
+    (safe - 1, safe, smoothstep(progress))
 }
 
 /// Raised-cosine fade gain from `remaining` frames over `fade_frames`.

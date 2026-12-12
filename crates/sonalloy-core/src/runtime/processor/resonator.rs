@@ -1,5 +1,6 @@
 use crate::compiler::{CompiledResonatorProcessor, GeneratorOutputMode};
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
+use crate::runtime::dsp::db_to_linear;
 
 use super::super::dsp::DcBlocker;
 use super::super::fractional_delay::{
@@ -72,9 +73,7 @@ impl ResonatorRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         process_channel(
             &mut self.left,
@@ -86,9 +85,7 @@ impl ResonatorRuntime {
             mix,
             left,
         )?;
-        let right_channel = self.right.as_mut().ok_or(ProcessError::ProcessorFailure {
-            kind: ProcessorFailureKind::InvalidState,
-        })?;
+        let right_channel = self.right.as_mut().ok_or(ProcessError::invalid_state())?;
         process_channel(
             right_channel,
             self.sample_rate,
@@ -154,34 +151,30 @@ fn process_channel(
             || frequency <= 0.0
             || decay <= 0.0
         {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::NonFinite,
-            });
+            return Err(ProcessError::non_finite());
         }
 
+        let damping_coefficient = damping * 0.85;
         let delay_frames = compensated_delay(
             channel,
             f64::from(sample_rate),
             f64::from(frequency),
-            f64::from(damping),
+            f64::from(damping_coefficient),
         )?
         .clamp(1.0, f64::from(max_delay));
         #[allow(clippy::cast_possible_truncation)]
         let delayed = channel
             .delay
             .read_with(&mut channel.reader, delay_frames as f32)?;
-        let damping_coefficient = damping.clamp(0.0, 1.0) * 0.85;
         channel.damping_state =
             (1.0 - damping_coefficient) * delayed + damping_coefficient * channel.damping_state;
         let dc_free = channel.dc_blocker.process(channel.damping_state);
-        let feedback = 10.0_f32.powf(-3.0 / (decay * frequency));
+        let feedback = db_to_linear(-60.0 / (decay * frequency));
         let next = soft_limit(input + feedback * dc_free);
         channel.delay.write(next)?;
         let output = input + (dc_free - input) * mix;
         if !output.is_finite() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::NonFinite,
-            });
+            return Err(ProcessError::non_finite());
         }
         buffer[index] = output;
     }
@@ -192,11 +185,11 @@ fn compensated_delay(
     channel: &ResonatorChannel,
     sample_rate: f64,
     frequency: f64,
-    damping: f64,
+    damping_coefficient: f64,
 ) -> Result<f64, ProcessError> {
     let omega = std::f64::consts::TAU * frequency / sample_rate;
-    let coefficient = damping.clamp(0.0, 1.0) * 0.85;
-    let phase_delay = (coefficient * omega.sin()).atan2(1.0 - coefficient * omega.cos()) / omega;
+    let phase_delay =
+        (damping_coefficient * omega.sin()).atan2(1.0 - damping_coefficient * omega.cos()) / omega;
     let dc_delay = -channel.dc_blocker.phase_lead_rad(omega) / omega;
     let target = sample_rate / frequency - phase_delay - dc_delay;
     let mut delay = target;

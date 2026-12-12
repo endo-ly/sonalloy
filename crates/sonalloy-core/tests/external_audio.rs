@@ -467,6 +467,7 @@ fn external_render_is_finite_across_sample_rates_and_block_sizes() {
     let events = events();
     let time_map = sonalloy_core::MusicalTimeMap::constant(120.0).expect("tempo map");
     for (sample_rate, frames) in [(44_100.0, 4_410), (48_000.0, 4_800), (96_000.0, 9_600)] {
+        let mut reference: Option<Vec<Vec<f32>>> = None;
         for block_size in [32, 64, 257, 1_024] {
             let instrument = compiled_at(&definition, sample_rate, block_size);
             let rendered = render_instrument_with_input(
@@ -485,6 +486,29 @@ fn external_render_is_finite_across_sample_rates_and_block_sizes() {
                     .all(|sample| sample.is_finite()),
                 "non-finite output at {sample_rate} Hz and block size {block_size}"
             );
+            assert!(
+                rendered
+                    .channels
+                    .iter()
+                    .flatten()
+                    .any(|sample| sample.abs() > 1.0e-4),
+                "silent output at {sample_rate} Hz and block size {block_size}"
+            );
+            if let Some(expected) = &reference {
+                for (expected_channel, actual_channel) in expected.iter().zip(&rendered.channels) {
+                    let max_diff = expected_channel
+                        .iter()
+                        .zip(actual_channel)
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0.0_f32, f32::max);
+                    assert!(
+                        max_diff < 1.0e-5,
+                        "block size {block_size} at {sample_rate} Hz diverged by {max_diff}"
+                    );
+                }
+            } else {
+                reference = Some(rendered.channels);
+            }
         }
     }
 }

@@ -1,5 +1,5 @@
 use crate::compiler::CompiledTransientShaperProcessor;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 use crate::runtime::dsp::{attack_release, db_to_linear, level_to_db, one_pole, smoothstep};
 
 use super::ValueSpan;
@@ -44,7 +44,7 @@ impl TransientShaperRuntime {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
         for index in 0..frames {
@@ -57,7 +57,7 @@ impl TransientShaperRuntime {
                 || !sustain_value.is_finite()
                 || !mix_value.is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             let input_db = level_to_db(input_level).max(DETECTOR_FLOOR_DB);
             self.fast_db = attack_release(
@@ -98,7 +98,7 @@ impl TransientShaperRuntime {
                 || !left[index].is_finite()
                 || !right[index].is_finite()
             {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         Ok(())
@@ -108,18 +108,6 @@ impl TransientShaperRuntime {
         self.fast_db = DETECTOR_FLOOR_DB;
         self.slow_db = DETECTOR_FLOOR_DB;
         self.smoothed_gain_db = 0.0;
-    }
-}
-
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
     }
 }
 

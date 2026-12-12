@@ -1,4 +1,3 @@
-pub(crate) mod biquad;
 mod bitcrusher;
 mod chorus;
 mod compressor;
@@ -14,6 +13,7 @@ mod frequency_shifter;
 mod gate;
 mod ladder;
 mod limiter;
+mod modulation_fx;
 mod phaser;
 mod resonator;
 mod reverb;
@@ -24,7 +24,7 @@ mod transient_shaper;
 mod vocoder;
 
 use crate::compiler::{CompiledProcessor, CompiledProcessorKind, GeneratorOutputMode};
-use crate::process::{ProcessError, ProcessSpec, ProcessorFailureKind};
+use crate::process::{ProcessError, ProcessSpec};
 use crate::runtime::external_audio::ExternalAudioBlock;
 
 use super::modulation::ValueSpan;
@@ -36,7 +36,7 @@ pub(crate) use convolution::ConvolutionRuntime;
 pub(crate) use delay::StereoDelayRuntime;
 pub(crate) use drive::DriveRuntime;
 pub(crate) use envelope_transfer::EnvelopeTransferRuntime;
-pub(crate) use eq::EqRuntime;
+pub(crate) use eq::{EqRuntime, EqSpans};
 pub(crate) use filter::SvfProcessorRuntime;
 pub(crate) use flanger::FlangerRuntime;
 pub(crate) use formant::FormantProcessorRuntime;
@@ -44,6 +44,7 @@ pub(crate) use frequency_shifter::FrequencyShifterRuntime;
 pub(crate) use gate::GateRuntime;
 pub(crate) use ladder::LadderFilterRuntime;
 pub(crate) use limiter::LimiterRuntime;
+use modulation_fx::ModulationFxSpans;
 pub(crate) use phaser::PhaserRuntime;
 pub(crate) use resonator::ResonatorRuntime;
 pub(crate) use reverb::ReverbRuntime;
@@ -201,7 +202,7 @@ impl LayerProcessorChain {
                 }
                 CompiledProcessorKind::LadderFilter(value) => {
                     runtime.push(LayerProcessorRuntime::LadderFilter(Box::new(
-                        LadderFilterRuntime::new(value, spec),
+                        LadderFilterRuntime::new(value, spec, output_mode),
                     )));
                 }
                 CompiledProcessorKind::Drive(value) => {
@@ -209,7 +210,7 @@ impl LayerProcessorChain {
                         value,
                         spec,
                         output_mode,
-                    )?)));
+                    ))));
                 }
                 CompiledProcessorKind::Eq(value) => {
                     #[allow(clippy::cast_possible_truncation)]
@@ -218,7 +219,7 @@ impl LayerProcessorChain {
                         value,
                         sample_rate,
                         output_mode,
-                    )?)));
+                    ))));
                 }
                 CompiledProcessorKind::Resonator(value) => {
                     runtime.push(LayerProcessorRuntime::Resonator(ResonatorRuntime::new(
@@ -253,9 +254,7 @@ impl LayerProcessorChain {
                 | CompiledProcessorKind::EnvelopeTransfer(_)
                 | CompiledProcessorKind::SpectralMorph(_)
                 | CompiledProcessorKind::TransientShaper(_) => {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 }
             }
         }
@@ -270,9 +269,7 @@ impl LayerProcessorChain {
         buffer: &mut [f32],
     ) -> Result<(), ProcessError> {
         if self.processors.len() != targets.len() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         for (processor, target) in self.processors.iter_mut().zip(targets) {
             match (processor, *target) {
@@ -302,11 +299,13 @@ impl LayerProcessorChain {
                         high_q,
                     },
                 ) => runtime.process_mono(
-                    low_gain_db,
-                    mid_gain_db,
-                    high_gain_db,
-                    low_q,
-                    high_q,
+                    EqSpans {
+                        low_gain_db,
+                        mid_gain_db,
+                        high_gain_db,
+                        low_q,
+                        high_q,
+                    },
                     buffer,
                 )?,
                 (
@@ -336,9 +335,7 @@ impl LayerProcessorChain {
                     },
                 ) => runtime.process_mono(bit_depth, sample_rate_ratio, mix, buffer)?,
                 _ => {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 }
             }
         }
@@ -352,9 +349,7 @@ impl LayerProcessorChain {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if self.processors.len() != targets.len() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         for (processor, target) in self.processors.iter_mut().zip(targets) {
             match (processor, *target) {
@@ -384,11 +379,13 @@ impl LayerProcessorChain {
                         high_q,
                     },
                 ) => runtime.process_stereo(
-                    low_gain_db,
-                    mid_gain_db,
-                    high_gain_db,
-                    low_q,
-                    high_q,
+                    EqSpans {
+                        low_gain_db,
+                        mid_gain_db,
+                        high_gain_db,
+                        low_q,
+                        high_q,
+                    },
                     left,
                     right,
                 )?,
@@ -433,9 +430,7 @@ impl LayerProcessorChain {
                     },
                 ) => runtime.process_stereo(bit_depth, sample_rate_ratio, mix, left, right)?,
                 _ => {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 }
             }
         }
@@ -797,7 +792,7 @@ impl StereoProcessorChain {
                 }
                 CompiledProcessorKind::LadderFilter(value) => {
                     runtime.push(StereoProcessorRuntime::LadderFilter(Box::new(
-                        LadderFilterRuntime::new(value, spec),
+                        LadderFilterRuntime::new(value, spec, GeneratorOutputMode::Stereo),
                     )));
                 }
                 CompiledProcessorKind::Drive(value) => {
@@ -805,7 +800,7 @@ impl StereoProcessorChain {
                         value,
                         spec,
                         GeneratorOutputMode::Stereo,
-                    )?)));
+                    ))));
                 }
                 CompiledProcessorKind::Eq(value) => {
                     #[allow(clippy::cast_possible_truncation)]
@@ -814,7 +809,7 @@ impl StereoProcessorChain {
                         value,
                         sample_rate,
                         GeneratorOutputMode::Stereo,
-                    )?)));
+                    ))));
                 }
                 CompiledProcessorKind::Resonator(value) => {
                     runtime.push(StereoProcessorRuntime::Resonator(ResonatorRuntime::new(
@@ -842,7 +837,7 @@ impl StereoProcessorChain {
                     #[allow(clippy::cast_possible_truncation)]
                     let sample_rate = spec.sample_rate as f32;
                     runtime.push(StereoProcessorRuntime::FrequencyShifter(Box::new(
-                        FrequencyShifterRuntime::new(value.stereo_mode, sample_rate)?,
+                        FrequencyShifterRuntime::new(value.stereo_mode, sample_rate),
                     )));
                 }
                 CompiledProcessorKind::Delay(value) => {
@@ -893,9 +888,7 @@ impl StereoProcessorChain {
                     runtime.push(StereoProcessorRuntime::Limiter(LimiterRuntime::new(value)));
                 }
                 CompiledProcessorKind::Bitcrusher(_) => {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 }
             }
         }
@@ -914,9 +907,7 @@ impl StereoProcessorChain {
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if self.processors.len() != targets.len() {
-            return Err(ProcessError::ProcessorFailure {
-                kind: ProcessorFailureKind::InvalidState,
-            });
+            return Err(ProcessError::invalid_state());
         }
         for (processor, target) in self.processors.iter_mut().zip(targets) {
             match (processor, *target) {
@@ -946,11 +937,13 @@ impl StereoProcessorChain {
                         high_q,
                     },
                 ) => runtime.process_stereo(
-                    low_gain_db,
-                    mid_gain_db,
-                    high_gain_db,
-                    low_q,
-                    high_q,
+                    EqSpans {
+                        low_gain_db,
+                        mid_gain_db,
+                        high_gain_db,
+                        low_q,
+                        high_q,
+                    },
                     left,
                     right,
                 )?,
@@ -995,7 +988,17 @@ impl StereoProcessorChain {
                         width,
                         mix,
                     },
-                ) => runtime.process(rate_hz, depth, feedback, width, mix, left, right)?,
+                ) => runtime.process(
+                    ModulationFxSpans {
+                        rate_hz,
+                        depth,
+                        feedback,
+                        width,
+                        mix,
+                    },
+                    left,
+                    right,
+                )?,
                 (
                     StereoProcessorRuntime::Flanger(runtime),
                     ProcessorTargetSpan::Flanger {
@@ -1005,7 +1008,17 @@ impl StereoProcessorChain {
                         width,
                         mix,
                     },
-                ) => runtime.process(rate_hz, depth, feedback, width, mix, left, right)?,
+                ) => runtime.process(
+                    ModulationFxSpans {
+                        rate_hz,
+                        depth,
+                        feedback,
+                        width,
+                        mix,
+                    },
+                    left,
+                    right,
+                )?,
                 (
                     StereoProcessorRuntime::Phaser(runtime),
                     ProcessorTargetSpan::Phaser {
@@ -1015,7 +1028,17 @@ impl StereoProcessorChain {
                         width,
                         mix,
                     },
-                ) => runtime.process(rate_hz, depth, feedback, width, mix, left, right)?,
+                ) => runtime.process(
+                    ModulationFxSpans {
+                        rate_hz,
+                        depth,
+                        feedback,
+                        width,
+                        mix,
+                    },
+                    left,
+                    right,
+                )?,
                 (
                     StereoProcessorRuntime::FrequencyShifter(runtime),
                     ProcessorTargetSpan::FrequencyShifter { shift_hz, mix },
@@ -1107,9 +1130,7 @@ impl StereoProcessorChain {
                     },
                 ) => runtime.process(ceiling_db, input_gain_db, left, right)?,
                 _ => {
-                    return Err(ProcessError::ProcessorFailure {
-                        kind: ProcessorFailureKind::InvalidState,
-                    });
+                    return Err(ProcessError::invalid_state());
                 }
             }
         }
@@ -1148,7 +1169,7 @@ impl StereoProcessorChain {
 mod tests {
     use super::test_support::span;
     use super::{
-        BitcrusherRuntime, CompressorRuntime, DriveRuntime, EqRuntime, ExternalAudioBlock,
+        BitcrusherRuntime, CompressorRuntime, DriveRuntime, EqRuntime, EqSpans, ExternalAudioBlock,
         GeneratorOutputMode, ResonatorRuntime,
     };
     use crate::compiler::{
@@ -1199,11 +1220,10 @@ mod tests {
                     },
                     ProcessSpec::new(48_000.0, 64, 0, 2).expect("valid process spec"),
                     GeneratorOutputMode::Mono,
-                )
-                .expect("drive prepares");
+                );
                 for buffer in [left, right] {
                     runtime
-                        .process_mono(span(0.0), span(1.0), buffer)
+                        .process_mono(span(1.0), span(0.0), buffer)
                         .expect("drive processes");
                 }
             }),
@@ -1245,16 +1265,17 @@ mod tests {
                         high_q: ParameterHandle::new(4),
                     },
                 };
-                let mut runtime = EqRuntime::new(&compiled, 48_000.0, GeneratorOutputMode::Mono)
-                    .expect("EQ prepares");
+                let mut runtime = EqRuntime::new(&compiled, 48_000.0, GeneratorOutputMode::Mono);
                 for buffer in [left, right] {
                     runtime
                         .process_mono(
-                            span(0.0),
-                            span(0.0),
-                            span(0.0),
-                            span(0.707),
-                            span(0.707),
+                            EqSpans {
+                                low_gain_db: span(0.0),
+                                mid_gain_db: span(0.0),
+                                high_gain_db: span(0.0),
+                                low_q: span(0.707),
+                                high_q: span(0.707),
+                            },
                             buffer,
                         )
                         .expect("EQ processes");

@@ -20,7 +20,10 @@
   "performance": {
     "mode": "polyphonic",
     "polyphony": 24,
-    "voice_stealing": "quietest_releasing_then_oldest"
+    "voice_stealing": "quietest_releasing_then_oldest",
+    "headroom": {
+      "mode": "none"
+    }
   },
   "layers": [
     {
@@ -33,7 +36,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": -6,
+      "gain_db": -1,
       "pan": -0.18,
       "tuning_cents": -1.6,
       "envelope": {
@@ -75,7 +78,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": -6,
+      "gain_db": -1,
       "pan": 0.18,
       "tuning_cents": 1.9,
       "envelope": {
@@ -117,7 +120,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": -9,
+      "gain_db": -4,
       "pan": 0,
       "tuning_cents": -1200,
       "envelope": {
@@ -160,7 +163,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": -37,
+      "gain_db": -32,
       "pan": 0,
       "tuning_cents": 0,
       "envelope": {
@@ -196,7 +199,7 @@
         "velocity_min": 1,
         "velocity_max": 127
       },
-      "gain_db": -30,
+      "gain_db": -25,
       "pan": 0,
       "tuning_cents": 0,
       "envelope": {
@@ -270,7 +273,7 @@
       "id": "ceiling",
       "ceiling_db": -1,
       "release_ms": 120,
-      "input_gain_db": 8
+      "input_gain_db": 3
     }
   ],
   "modulation": {

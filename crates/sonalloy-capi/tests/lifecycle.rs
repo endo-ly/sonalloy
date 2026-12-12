@@ -90,7 +90,6 @@ fn c_api_lifecycle_process_update_and_reclaim() {
         bool_value: 0,
         reserved: 0,
         value: 0.0,
-        target_value: 0.0,
         duration_frames: 0,
     };
     assert_eq!(
@@ -359,16 +358,6 @@ fn c_api_lifecycle_process_update_and_reclaim() {
         ),
         SonalloyResult::Ok
     );
-    let mut from = 0.0;
-    assert_eq!(
-        sonalloy_capi::sonalloy_compiled_parameter_normalize(
-            compiled,
-            gain_handle,
-            gain_descriptor.default,
-            &raw mut from,
-        ),
-        SonalloyResult::Ok
-    );
     let mut to = 0.0;
     assert_eq!(
         sonalloy_capi::sonalloy_compiled_parameter_normalize(
@@ -383,8 +372,7 @@ fn c_api_lifecycle_process_update_and_reclaim() {
         event_type: 8,
         parameter_catalog_revision: outcome.parameter_catalog_revision,
         parameter_handle: gain_handle,
-        value: from,
-        target_value: to,
+        value: to,
         duration_frames: 64,
         ..note_on
     };

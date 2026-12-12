@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use crate::definition::MAX_PARTIALS;
-use crate::process::{ProcessError, ProcessorFailureKind};
-
-use super::{invalid_state, non_finite};
+use crate::process::ProcessError;
 
 const ALIAS_FADE_START_RATIO: f64 = 0.40;
 const ALIAS_FADE_END_RATIO: f64 = 0.45;
@@ -54,7 +52,7 @@ impl PartialBankRuntime {
                 .iter()
                 .any(|phase| !phase.is_finite() || !(0.0..=1.0).contains(phase))
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         Ok(Self {
             phases: std::array::from_fn(|index| f64::from(initial_phases[index])),
@@ -85,6 +83,10 @@ impl PartialBankRuntime {
         }
     }
 
+    pub(super) fn copy_phases_from(&mut self, source: &Self) {
+        self.phases = source.phases;
+    }
+
     pub(super) fn reset(&mut self) {
         self.reset_phases();
         self.reset_controls();
@@ -103,7 +105,7 @@ impl PartialBankRuntime {
             let gain = target_gains[index];
             let ratio = target_ratios[index];
             if !gain.is_finite() || !ratio.is_finite() || ratio <= 0.0 {
-                return Err(invalid_input());
+                return Err(ProcessError::invalid_input());
             }
             if self.initialized {
                 #[allow(clippy::cast_precision_loss)]
@@ -137,13 +139,13 @@ impl PartialBankRuntime {
         for index in 0..self.active_count {
             let envelope = envelope_gain(index);
             if !envelope.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             #[allow(clippy::cast_possible_truncation)]
             let phase = self.phases[index] as f32;
             let value = lookup_sine(&self.sine_table, phase) * self.gains[index] * envelope;
             if !value.is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
             output += value;
             let frequency = f64::from(base_frequency) * f64::from(self.ratio_factors[index]);
@@ -159,7 +161,7 @@ impl PartialBankRuntime {
             self.phases[index] = phase;
         }
         if !output.is_finite() {
-            return Err(non_finite());
+            return Err(ProcessError::non_finite());
         }
         Ok(output)
     }
@@ -214,30 +216,13 @@ fn spectral_control_interval(sample_rate: f64) -> usize {
     frames.max(1)
 }
 
-fn invalid_input() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidInput,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::{PartialBankRuntime, alias_fade, lookup_sine, spectral_control_interval};
+    use crate::compiler::build_sine_table as sine_table;
     use crate::definition::MAX_PARTIALS;
-
-    const TEST_SINE_TABLE_LENGTH: usize = 4096;
-
-    fn sine_table() -> Arc<[f32]> {
-        let mut table = Vec::with_capacity(TEST_SINE_TABLE_LENGTH + 1);
-        #[allow(clippy::cast_precision_loss)]
-        for index in 0..=TEST_SINE_TABLE_LENGTH {
-            let phase = index as f32 / TEST_SINE_TABLE_LENGTH as f32;
-            table.push((std::f32::consts::TAU * phase).sin());
-        }
-        Arc::from(table.into_boxed_slice())
-    }
 
     #[test]
     fn alias_fade_is_c1_continuous_and_monotonic() {
@@ -266,10 +251,11 @@ mod tests {
     #[test]
     fn lookup_table_stays_within_the_requested_error() {
         let table = sine_table();
+        let table_length = table.len() - 1;
         let mut maximum_error = 0.0_f32;
-        for index in 0..=(TEST_SINE_TABLE_LENGTH * 16) {
+        for index in 0..=(table_length * 16) {
             #[allow(clippy::cast_precision_loss)]
-            let phase = index as f32 / (TEST_SINE_TABLE_LENGTH * 16) as f32;
+            let phase = index as f32 / (table_length * 16) as f32;
             maximum_error = maximum_error
                 .max((lookup_sine(&table, phase) - (std::f32::consts::TAU * phase).sin()).abs());
         }

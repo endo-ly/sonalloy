@@ -1,11 +1,11 @@
 use crate::compiler::CompiledChorusProcessor;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
+use super::super::dsp::{BiquadCoefficients, BiquadState, OnePoleState, one_pole_coeff};
 use super::super::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
 };
-use super::ValueSpan;
-use super::biquad::{BiquadCoefficients, BiquadState, OnePoleState, one_pole_coeff};
+use super::modulation_fx::{ModulationFxSpans, StereoLfo, dry_wet};
 
 const CHORUS_TAPS: usize = 3;
 const TAP_PHASE_OFFSETS: [f32; CHORUS_TAPS] = [0.0, 1.0 / 3.0, 2.0 / 3.0];
@@ -16,13 +16,12 @@ const WET_HPF_HZ: f32 = 120.0;
 const WET_LPF_HZ: f32 = 6_500.0;
 
 pub(crate) struct ChorusRuntime {
-    sample_rate: f32,
     delay_frames: f32,
     left: FractionalDelayLine,
     right: FractionalDelayLine,
     left_readers: [FractionalDelayReader; CHORUS_TAPS],
     right_readers: [FractionalDelayReader; CHORUS_TAPS],
-    phase: f32,
+    lfo: StereoLfo,
     high_pass_left: OnePoleState,
     high_pass_right: OnePoleState,
     high_pass_coeff: f32,
@@ -34,7 +33,6 @@ pub(crate) struct ChorusRuntime {
 impl ChorusRuntime {
     pub(crate) fn new(compiled: &CompiledChorusProcessor) -> Result<Self, ProcessError> {
         Ok(Self {
-            sample_rate: compiled.sample_rate,
             delay_frames: compiled.delay_frames,
             left: FractionalDelayLine::new(compiled.max_delay_frames),
             right: FractionalDelayLine::new(compiled.max_delay_frames),
@@ -42,7 +40,7 @@ impl ChorusRuntime {
                 CHORUS_TAPS],
             right_readers: [FractionalDelayReader::new(DelayInterpolationMode::Thiran1);
                 CHORUS_TAPS],
-            phase: 0.0,
+            lfo: StereoLfo::new(compiled.sample_rate),
             high_pass_left: OnePoleState::default(),
             high_pass_right: OnePoleState::default(),
             high_pass_coeff: one_pole_coeff(WET_HPF_HZ, compiled.sample_rate),
@@ -56,46 +54,29 @@ impl ChorusRuntime {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn process(
         &mut self,
-        rate_hz: ValueSpan,
-        depth: ValueSpan,
-        feedback: ValueSpan,
-        width: ValueSpan,
-        mix: ValueSpan,
+        spans: ModulationFxSpans,
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
         if left.len() != right.len() {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
-        for index in 0..left.len() {
-            let rate = rate_hz.value_at(index, left.len());
-            let depth = depth.value_at(index, left.len());
-            let feedback = feedback.value_at(index, left.len()).clamp(0.0, 0.85);
-            let width = width.value_at(index, left.len());
-            let mix = mix.value_at(index, left.len());
-            if ![rate, depth, feedback, width, mix]
-                .into_iter()
-                .all(f32::is_finite)
-            {
-                return Err(non_finite());
-            }
+        let frames = left.len();
+        for index in 0..frames {
+            let controls = spans.at(index, frames);
             let input_left = left[index];
             let input_right = right[index];
             let mut wet_left = 0.0;
             let mut wet_right = 0.0;
             for tap in 0..CHORUS_TAPS {
-                let left_phase = self.phase + TAP_PHASE_OFFSETS[tap];
-                let right_phase = left_phase + 0.5 * width;
-                let left_lfo = (std::f32::consts::TAU * left_phase).sin();
-                let right_lfo = (std::f32::consts::TAU * right_phase).sin();
+                let (left_lfo, right_lfo) = self.lfo.values(TAP_PHASE_OFFSETS[tap], controls.width);
                 let left_delay = (self.delay_frames
-                    * (TAP_DELAY_RATIOS[tap] + TAP_DEPTH * depth * left_lfo))
+                    * (TAP_DELAY_RATIOS[tap] + TAP_DEPTH * controls.depth * left_lfo))
                     .max(2.0);
                 let right_delay = (self.delay_frames
-                    * (TAP_DELAY_RATIOS[tap] + TAP_DEPTH * depth * right_lfo))
+                    * (TAP_DELAY_RATIOS[tap] + TAP_DEPTH * controls.depth * right_lfo))
                     .max(2.0);
                 wet_left += self
                     .left
@@ -118,16 +99,14 @@ impl ChorusRuntime {
             let filtered_right = self
                 .low_pass_right
                 .process(self.low_pass_coeff, high_passed_right)?;
-            let feedback_left = (filtered_left * feedback).tanh();
-            let feedback_right = (filtered_right * feedback).tanh();
-            self.left.write(input_left + feedback_left)?;
-            self.right.write(input_right + feedback_right)?;
-            left[index] = input_left * (1.0 - mix) + filtered_left * mix;
-            right[index] = input_right * (1.0 - mix) + filtered_right * mix;
-            if !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
-            }
-            self.phase = (self.phase + rate / self.sample_rate).fract();
+            self.left
+                .write(input_left + (filtered_left * controls.feedback).tanh())?;
+            self.right
+                .write(input_right + (filtered_right * controls.feedback).tanh())?;
+            left[index] = ProcessError::finite(dry_wet(input_left, filtered_left, controls.mix))?;
+            right[index] =
+                ProcessError::finite(dry_wet(input_right, filtered_right, controls.mix))?;
+            self.lfo.advance(controls.rate_hz);
         }
         Ok(())
     }
@@ -141,7 +120,7 @@ impl ChorusRuntime {
         for reader in &mut self.right_readers {
             reader.reset();
         }
-        self.phase = 0.0;
+        self.lfo.reset();
         self.high_pass_left.reset();
         self.high_pass_right.reset();
         self.low_pass_left.reset();
@@ -149,20 +128,9 @@ impl ChorusRuntime {
     }
 }
 
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
-    }
-}
-
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::modulation_fx::ModulationFxSpans;
     use super::ChorusRuntime;
     use crate::compiler::{CompiledChorusProcessor, CompiledModulationDelayParameters};
     use crate::parameter::ParameterHandle;
@@ -197,11 +165,13 @@ mod tests {
     ) {
         runtime
             .process(
-                span(0.4),
-                span(depth),
-                span(feedback),
-                span(0.5),
-                span(mix),
+                ModulationFxSpans {
+                    rate_hz: span(0.4),
+                    depth: span(depth),
+                    feedback: span(feedback),
+                    width: span(0.5),
+                    mix: span(mix),
+                },
                 left,
                 right,
             )
@@ -220,13 +190,7 @@ mod tests {
     }
 
     fn sine(frequency: f32, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f32::consts::TAU * frequency * index as f32 / 48_000.0;
-                phase.sin()
-            })
-            .collect()
+        super::super::test_support::sine(f64::from(frequency), frames, 48_000.0, 1.0, 0.0)
     }
 
     #[test]

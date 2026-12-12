@@ -21,7 +21,7 @@ use thiserror::Error;
 
 use crate::correlation::zero_mean_correlation;
 use crate::definition::{AssetReference, MonoChannelMode, SampleNormalizationMeasure};
-use crate::runtime::dsp::{OCTAVE_CROSSFADE_WIDTH, octave_crossfade};
+use crate::runtime::dsp::octave_band_blend;
 use crate::runtime::interpolation::cubic_interpolate;
 
 const DOWNMIX_PHASE_CORRELATION_WARNING_THRESHOLD: f32 = -0.5;
@@ -267,10 +267,7 @@ impl PreparedAudioMipmaps {
         let position = ratio.log2().min(max_level as f64);
         let safe_level = position.ceil() as usize;
         let distance = position - (safe_level - 1) as f64;
-        if distance >= OCTAVE_CROSSFADE_WIDTH {
-            return (safe_level, safe_level, 0.0);
-        }
-        (safe_level - 1, safe_level, octave_crossfade(distance))
+        octave_band_blend(safe_level, distance)
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
@@ -1411,14 +1408,14 @@ mod tests {
         )
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn sine(frames: usize, frequency: f64, amplitude: f32, sample_rate: f64) -> Vec<f32> {
-        (0..frames)
-            .map(|frame| {
-                let phase = std::f64::consts::TAU * frequency * frame as f64 / sample_rate;
-                amplitude * phase.sin() as f32
-            })
-            .collect()
+        crate::runtime::processor::test_support::sine(
+            frequency,
+            frames,
+            sample_rate,
+            amplitude,
+            0.0,
+        )
     }
 
     #[allow(clippy::cast_precision_loss)]

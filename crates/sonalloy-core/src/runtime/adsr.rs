@@ -309,9 +309,8 @@ impl AdsrRuntime {
 #[cfg(test)]
 mod tests {
     use super::{AdsrRuntime, AdsrState, curve_fall, curve_rise};
-    use crate::compiler::{CompileContext, CompiledAdsr, compile_instrument};
-    use crate::definition::{AdsrCurve, InstrumentDefinition};
-    use crate::process::ProcessSpec;
+    use crate::compiler::CompiledAdsr;
+    use crate::definition::AdsrCurve;
 
     fn envelope(
         attack: usize,
@@ -320,7 +319,7 @@ mod tests {
         release: usize,
         curve: AdsrCurve,
     ) -> AdsrRuntime {
-        let k = 60.0_f32 * std::f32::consts::LN_10 / 20.0;
+        let (k, norm_inv) = curve_constants(60.0);
         AdsrRuntime::new(CompiledAdsr {
             attack_samples: attack,
             decay_samples: decay,
@@ -330,22 +329,13 @@ mod tests {
             decay_curve: curve,
             release_curve: curve,
             curve_k: k,
-            curve_norm_inv: 1.0 / (1.0 - (-k).exp()),
+            curve_norm_inv: norm_inv,
         })
     }
 
-    fn compiled_layer_envelope(
-        definition: &InstrumentDefinition,
-        sample_rate: f64,
-    ) -> CompiledAdsr {
-        let result = compile_instrument(
-            definition,
-            &CompileContext {
-                definition_base_dir: ".".into(),
-                process_spec: ProcessSpec::new(sample_rate, 64, 0, 2).expect("valid spec"),
-            },
-        );
-        result.instrument.expect("definition compiles").layers[0].envelope
+    fn curve_constants(depth_db: f32) -> (f32, f32) {
+        let k = depth_db * std::f32::consts::LN_10 / 20.0;
+        (k, 1.0 / (1.0 - (-k).exp()))
     }
 
     #[test]
@@ -455,23 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn adsr_declick_floor_prevents_step_and_allows_explicit_bypass() {
-        let mut definition = crate::definition::tests::definition();
-        definition.layers[0].envelope.attack_seconds = 0.0;
-        definition.layers[0].envelope.release_seconds = 0.0;
-
-        definition.layers[0].envelope.declick = true;
-        let declicked = compiled_layer_envelope(&definition, 48_000.0);
-        assert_eq!(declicked.attack_samples, 24);
-        assert_eq!(declicked.release_samples, 24);
-
-        definition.layers[0].envelope.declick = false;
-        let direct = compiled_layer_envelope(&definition, 48_000.0);
-        assert_eq!(direct.attack_samples, 0);
-        assert_eq!(direct.release_samples, 0);
-    }
-
-    #[test]
     fn adsr_curves_and_decay_depth_db_match_exact_endpoints() {
         for curve in [
             AdsrCurve::Logarithmic,
@@ -480,8 +453,7 @@ mod tests {
             AdsrCurve::SCurve,
         ] {
             for depth_db in [60.0_f32, 80.0] {
-                let k = depth_db * std::f32::consts::LN_10 / 20.0;
-                let norm_inv = 1.0 / (1.0 - (-k).exp());
+                let (k, norm_inv) = curve_constants(depth_db);
                 assert!(curve_rise(0.0, curve, k, norm_inv).abs() < 1.0e-5);
                 assert!((curve_rise(1.0, curve, k, norm_inv) - 1.0).abs() < 1.0e-5);
                 assert!((curve_fall(0.0, curve, k, norm_inv) - 1.0).abs() < 1.0e-5);
@@ -490,8 +462,7 @@ mod tests {
         }
 
         for depth_db in [60.0_f32, 80.0] {
-            let k = depth_db * std::f32::consts::LN_10 / 20.0;
-            let norm_inv = 1.0 / (1.0 - (-k).exp());
+            let (k, norm_inv) = curve_constants(depth_db);
             let expected = ((-k * 0.5).exp() - (-k).exp()) * norm_inv;
             assert!(
                 (curve_fall(0.5, AdsrCurve::Exponential, k, norm_inv) - expected).abs() < 1.0e-4

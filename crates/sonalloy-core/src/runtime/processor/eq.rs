@@ -1,10 +1,10 @@
 use crate::compiler::{CompiledEqProcessor, GeneratorOutputMode};
 use crate::definition::EqSlopeDefinition;
-use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::process::ProcessError;
 
+use super::super::dsp::{BiquadCoefficients, BiquadState};
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
 use super::ValueSpan;
-use super::biquad::{BiquadCoefficients, BiquadState};
 
 const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const CASCADE_Q: [f32; 2] = [0.541_196_1, 1.306_562_9];
@@ -16,83 +16,39 @@ struct FilterSection {
 
 impl FilterSection {
     fn new(sample_rate: f32, mode: SvfMode, cutoff_hz: f32, slope: EqSlopeDefinition) -> Self {
-        let (coefficients, stages) = match slope {
-            EqSlopeDefinition::Db12 => (
-                [
-                    SvfCoefficients::compute(
-                        f64::from(sample_rate),
-                        mode,
-                        cutoff_hz,
-                        BUTTERWORTH_Q,
-                        0.0,
-                    ),
-                    SvfCoefficients::compute(
-                        f64::from(sample_rate),
-                        mode,
-                        cutoff_hz,
-                        BUTTERWORTH_Q,
-                        0.0,
-                    ),
-                ],
-                1,
-            ),
-            EqSlopeDefinition::Db24 => (
-                [
-                    SvfCoefficients::compute(
-                        f64::from(sample_rate),
-                        mode,
-                        cutoff_hz,
-                        CASCADE_Q[0],
-                        0.0,
-                    ),
-                    SvfCoefficients::compute(
-                        f64::from(sample_rate),
-                        mode,
-                        cutoff_hz,
-                        CASCADE_Q[1],
-                        0.0,
-                    ),
-                ],
-                2,
-            ),
-        };
-        Self {
-            coefficients,
-            stages,
+        let stage = |q| SvfCoefficients::compute(f64::from(sample_rate), mode, cutoff_hz, q, 0.0);
+        match slope {
+            EqSlopeDefinition::Db12 => Self {
+                coefficients: [stage(BUTTERWORTH_Q), SvfCoefficients::default()],
+                stages: 1,
+            },
+            EqSlopeDefinition::Db24 => Self {
+                coefficients: [stage(CASCADE_Q[0]), stage(CASCADE_Q[1])],
+                stages: 2,
+            },
         }
     }
 
     fn process(&self, states: &mut [SvfFilter; 2], input: f32) -> f32 {
-        let mut value = input;
-        for (stage, state) in states.iter_mut().enumerate().take(self.stages) {
-            value = state.process_with_coeffs(value, &self.coefficients[stage]);
-        }
-        value
+        states
+            .iter_mut()
+            .zip(&self.coefficients)
+            .take(self.stages)
+            .fold(input, |value, (state, coefficients)| {
+                state.process_with_coeffs(value, coefficients)
+            })
     }
 }
 
-struct EqChannel {
-    high_pass: [SvfFilter; 2],
-    low: BiquadState,
-    mid: BiquadState,
-    high: BiquadState,
-    low_pass: [SvfFilter; 2],
-}
-
-impl EqChannel {
-    fn new() -> Self {
-        Self {
-            high_pass: [SvfFilter::default(); 2],
-            low: BiquadState::default(),
-            mid: BiquadState::default(),
-            high: BiquadState::default(),
-            low_pass: [SvfFilter::default(); 2],
-        }
-    }
-
-    fn reset(&mut self) {
-        *self = Self::new();
-    }
+/// Fixed band layout shared by every channel.
+struct EqBands {
+    sample_rate: f32,
+    low_frequency_hz: f32,
+    mid_frequency_hz: f32,
+    mid_q: f32,
+    high_frequency_hz: f32,
+    high_pass: Option<FilterSection>,
+    low_pass: Option<FilterSection>,
 }
 
 #[derive(Clone, Copy)]
@@ -102,180 +58,7 @@ struct BandCoefficients {
     high: BiquadCoefficients,
 }
 
-pub(crate) struct EqRuntime {
-    sample_rate: f32,
-    low_frequency_hz: f32,
-    mid_frequency_hz: f32,
-    mid_q: f32,
-    high_frequency_hz: f32,
-    high_pass: Option<FilterSection>,
-    low_pass: Option<FilterSection>,
-    left: EqChannel,
-    right: Option<EqChannel>,
-}
-
-impl EqRuntime {
-    pub(crate) fn new(
-        compiled: &CompiledEqProcessor,
-        sample_rate: f32,
-        output_mode: GeneratorOutputMode,
-    ) -> Result<Self, ProcessError> {
-        if !sample_rate.is_finite() || sample_rate <= 0.0 {
-            return Err(invalid_state());
-        }
-        let high_pass = compiled.high_pass_hz.map(|cutoff_hz| {
-            FilterSection::new(
-                sample_rate,
-                SvfMode::HighPass,
-                cutoff_hz,
-                compiled.high_pass_slope,
-            )
-        });
-        let low_pass = compiled.low_pass_hz.map(|cutoff_hz| {
-            FilterSection::new(
-                sample_rate,
-                SvfMode::LowPass,
-                cutoff_hz,
-                compiled.low_pass_slope,
-            )
-        });
-        Ok(Self {
-            sample_rate,
-            low_frequency_hz: compiled.low_frequency_hz,
-            mid_frequency_hz: compiled.mid_frequency_hz,
-            mid_q: compiled.mid_q,
-            high_frequency_hz: compiled.high_frequency_hz,
-            high_pass,
-            low_pass,
-            left: EqChannel::new(),
-            right: matches!(output_mode, GeneratorOutputMode::Stereo).then(EqChannel::new),
-        })
-    }
-
-    pub(crate) fn process_mono(
-        &mut self,
-        low_gain_db: ValueSpan,
-        mid_gain_db: ValueSpan,
-        high_gain_db: ValueSpan,
-        low_q: ValueSpan,
-        high_q: ValueSpan,
-        buffer: &mut [f32],
-    ) -> Result<(), ProcessError> {
-        let frames = buffer.len();
-        let constant =
-            self.constant_coefficients(low_gain_db, mid_gain_db, high_gain_db, low_q, high_q)?;
-        for (index, sample) in buffer.iter_mut().enumerate() {
-            let coefficients = match constant {
-                Some(coefficients) => coefficients,
-                None => self.coefficients(
-                    low_gain_db.value_at(index, frames),
-                    mid_gain_db.value_at(index, frames),
-                    high_gain_db.value_at(index, frames),
-                    low_q.value_at(index, frames),
-                    high_q.value_at(index, frames),
-                )?,
-            };
-            *sample = self.process_sample(*sample, coefficients, false)?;
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn process_stereo(
-        &mut self,
-        low_gain_db: ValueSpan,
-        mid_gain_db: ValueSpan,
-        high_gain_db: ValueSpan,
-        low_q: ValueSpan,
-        high_q: ValueSpan,
-        left: &mut [f32],
-        right: &mut [f32],
-    ) -> Result<(), ProcessError> {
-        if left.len() != right.len() {
-            return Err(invalid_state());
-        }
-        let frames = left.len();
-        let constant =
-            self.constant_coefficients(low_gain_db, mid_gain_db, high_gain_db, low_q, high_q)?;
-        for index in 0..frames {
-            let coefficients = match constant {
-                Some(coefficients) => coefficients,
-                None => self.coefficients(
-                    low_gain_db.value_at(index, frames),
-                    mid_gain_db.value_at(index, frames),
-                    high_gain_db.value_at(index, frames),
-                    low_q.value_at(index, frames),
-                    high_q.value_at(index, frames),
-                )?,
-            };
-            left[index] = self.process_sample(left[index], coefficients, false)?;
-            right[index] = self.process_sample(right[index], coefficients, true)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.left.reset();
-        if let Some(right) = &mut self.right {
-            right.reset();
-        }
-    }
-
-    fn process_sample(
-        &mut self,
-        input: f32,
-        coefficients: BandCoefficients,
-        right_channel: bool,
-    ) -> Result<f32, ProcessError> {
-        let channel = if right_channel {
-            self.right.as_mut().ok_or_else(invalid_state)?
-        } else {
-            &mut self.left
-        };
-        let mut value = input;
-        if let Some(section) = &self.high_pass {
-            value = section.process(&mut channel.high_pass, value);
-        }
-        value = channel.low.process(coefficients.low, value)?;
-        value = channel.mid.process(coefficients.mid, value)?;
-        value = channel.high.process(coefficients.high, value)?;
-        if let Some(section) = &self.low_pass {
-            value = section.process(&mut channel.low_pass, value);
-        }
-        if value.is_finite() {
-            Ok(value)
-        } else {
-            Err(non_finite())
-        }
-    }
-
-    fn constant_coefficients(
-        &self,
-        low_gain_db: ValueSpan,
-        mid_gain_db: ValueSpan,
-        high_gain_db: ValueSpan,
-        low_q: ValueSpan,
-        high_q: ValueSpan,
-    ) -> Result<Option<BandCoefficients>, ProcessError> {
-        if low_gain_db.is_constant()
-            && mid_gain_db.is_constant()
-            && high_gain_db.is_constant()
-            && low_q.is_constant()
-            && high_q.is_constant()
-        {
-            self.coefficients(
-                low_gain_db.start,
-                mid_gain_db.start,
-                high_gain_db.start,
-                low_q.start,
-                high_q.start,
-            )
-            .map(Some)
-        } else {
-            Ok(None)
-        }
-    }
-
+impl EqBands {
     fn coefficients(
         &self,
         low_gain_db: f32,
@@ -307,21 +90,181 @@ impl EqRuntime {
     }
 }
 
-fn invalid_state() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::InvalidState,
+/// Gain and Q spans of the three equalizer bands for one render span.
+#[derive(Clone, Copy)]
+pub(crate) struct EqSpans {
+    pub(crate) low_gain_db: ValueSpan,
+    pub(crate) mid_gain_db: ValueSpan,
+    pub(crate) high_gain_db: ValueSpan,
+    pub(crate) low_q: ValueSpan,
+    pub(crate) high_q: ValueSpan,
+}
+
+impl EqSpans {
+    /// Resolve per-frame band coefficients, evaluating them once when every span is constant.
+    fn resolver(
+        self,
+        bands: &EqBands,
+        frames: usize,
+    ) -> Result<impl FnMut(usize) -> Result<BandCoefficients, ProcessError> + '_, ProcessError>
+    {
+        let constant = if self.low_gain_db.is_constant()
+            && self.mid_gain_db.is_constant()
+            && self.high_gain_db.is_constant()
+            && self.low_q.is_constant()
+            && self.high_q.is_constant()
+        {
+            Some(bands.coefficients(
+                self.low_gain_db.start,
+                self.mid_gain_db.start,
+                self.high_gain_db.start,
+                self.low_q.start,
+                self.high_q.start,
+            )?)
+        } else {
+            None
+        };
+        Ok(move |index| match constant {
+            Some(coefficients) => Ok(coefficients),
+            None => bands.coefficients(
+                self.low_gain_db.value_at(index, frames),
+                self.mid_gain_db.value_at(index, frames),
+                self.high_gain_db.value_at(index, frames),
+                self.low_q.value_at(index, frames),
+                self.high_q.value_at(index, frames),
+            ),
+        })
     }
 }
 
-fn non_finite() -> ProcessError {
-    ProcessError::ProcessorFailure {
-        kind: ProcessorFailureKind::NonFinite,
+struct EqChannel {
+    high_pass: [SvfFilter; 2],
+    low: BiquadState,
+    mid: BiquadState,
+    high: BiquadState,
+    low_pass: [SvfFilter; 2],
+}
+
+impl EqChannel {
+    fn new() -> Self {
+        Self {
+            high_pass: [SvfFilter::default(); 2],
+            low: BiquadState::default(),
+            mid: BiquadState::default(),
+            high: BiquadState::default(),
+            low_pass: [SvfFilter::default(); 2],
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    fn process(
+        &mut self,
+        bands: &EqBands,
+        input: f32,
+        coefficients: BandCoefficients,
+    ) -> Result<f32, ProcessError> {
+        let mut value = input;
+        if let Some(section) = &bands.high_pass {
+            value = section.process(&mut self.high_pass, value);
+        }
+        value = self.low.process(coefficients.low, value)?;
+        value = self.mid.process(coefficients.mid, value)?;
+        value = self.high.process(coefficients.high, value)?;
+        if let Some(section) = &bands.low_pass {
+            value = section.process(&mut self.low_pass, value);
+        }
+        ProcessError::finite(value)
+    }
+}
+
+pub(crate) struct EqRuntime {
+    bands: EqBands,
+    left: EqChannel,
+    right: Option<EqChannel>,
+}
+
+impl EqRuntime {
+    pub(crate) fn new(
+        compiled: &CompiledEqProcessor,
+        sample_rate: f32,
+        output_mode: GeneratorOutputMode,
+    ) -> Self {
+        let section = |cutoff_hz: Option<f32>, mode, slope| {
+            cutoff_hz.map(|cutoff_hz| FilterSection::new(sample_rate, mode, cutoff_hz, slope))
+        };
+        Self {
+            bands: EqBands {
+                sample_rate,
+                low_frequency_hz: compiled.low_frequency_hz,
+                mid_frequency_hz: compiled.mid_frequency_hz,
+                mid_q: compiled.mid_q,
+                high_frequency_hz: compiled.high_frequency_hz,
+                high_pass: section(
+                    compiled.high_pass_hz,
+                    SvfMode::HighPass,
+                    compiled.high_pass_slope,
+                ),
+                low_pass: section(
+                    compiled.low_pass_hz,
+                    SvfMode::LowPass,
+                    compiled.low_pass_slope,
+                ),
+            },
+            left: EqChannel::new(),
+            right: matches!(output_mode, GeneratorOutputMode::Stereo).then(EqChannel::new),
+        }
+    }
+
+    pub(crate) fn process_mono(
+        &mut self,
+        spans: EqSpans,
+        buffer: &mut [f32],
+    ) -> Result<(), ProcessError> {
+        let mut coefficients = spans.resolver(&self.bands, buffer.len())?;
+        for (index, sample) in buffer.iter_mut().enumerate() {
+            *sample = self
+                .left
+                .process(&self.bands, *sample, coefficients(index)?)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn process_stereo(
+        &mut self,
+        spans: EqSpans,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) -> Result<(), ProcessError> {
+        if left.len() != right.len() {
+            return Err(ProcessError::invalid_state());
+        }
+        let right_channel = self
+            .right
+            .as_mut()
+            .ok_or_else(ProcessError::invalid_state)?;
+        let mut coefficients = spans.resolver(&self.bands, left.len())?;
+        for (index, (left, right)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+            let current = coefficients(index)?;
+            *left = self.left.process(&self.bands, *left, current)?;
+            *right = right_channel.process(&self.bands, *right, current)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.left.reset();
+        if let Some(right) = &mut self.right {
+            right.reset();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::EqRuntime;
+    use super::{EqRuntime, EqSpans};
     use crate::compiler::{CompiledEqParameters, CompiledEqProcessor, GeneratorOutputMode};
     use crate::definition::EqSlopeDefinition;
     use crate::parameter::ParameterHandle;
@@ -367,7 +310,6 @@ mod tests {
             48_000.0,
             GeneratorOutputMode::Mono,
         )
-        .expect("EQ prepares")
     }
 
     fn attenuation_db(
@@ -382,11 +324,13 @@ mod tests {
         let mut buffer = input.clone();
         runtime
             .process_mono(
-                span(0.0),
-                span(0.0),
-                span(0.0),
-                span(std::f32::consts::FRAC_1_SQRT_2),
-                span(std::f32::consts::FRAC_1_SQRT_2),
+                EqSpans {
+                    low_gain_db: span(0.0),
+                    mid_gain_db: span(0.0),
+                    high_gain_db: span(0.0),
+                    low_q: span(std::f32::consts::FRAC_1_SQRT_2),
+                    high_q: span(std::f32::consts::FRAC_1_SQRT_2),
+                },
                 &mut buffer,
             )
             .expect("EQ renders");
@@ -451,21 +395,25 @@ mod tests {
             runtime(None, EqSlopeDefinition::Db12, None, EqSlopeDefinition::Db12);
         low_runtime
             .process_mono(
-                span(12.0),
-                span(0.0),
-                span(0.0),
-                span(0.5),
-                span(std::f32::consts::FRAC_1_SQRT_2),
+                EqSpans {
+                    low_gain_db: span(12.0),
+                    mid_gain_db: span(0.0),
+                    high_gain_db: span(0.0),
+                    low_q: span(0.5),
+                    high_q: span(std::f32::consts::FRAC_1_SQRT_2),
+                },
                 &mut low,
             )
             .expect("low Q renders");
         high_runtime
             .process_mono(
-                span(12.0),
-                span(0.0),
-                span(0.0),
-                span(4.0),
-                span(std::f32::consts::FRAC_1_SQRT_2),
+                EqSpans {
+                    low_gain_db: span(12.0),
+                    mid_gain_db: span(0.0),
+                    high_gain_db: span(0.0),
+                    low_q: span(4.0),
+                    high_q: span(std::f32::consts::FRAC_1_SQRT_2),
+                },
                 &mut high,
             )
             .expect("high Q renders");
@@ -504,11 +452,13 @@ mod tests {
                 let end = offset + buffer.len();
                 runtime
                     .process_mono(
-                        subspan(low_gain, offset, end, frames),
-                        subspan(mid_gain, offset, end, frames),
-                        subspan(high_gain, offset, end, frames),
-                        subspan(low_q, offset, end, frames),
-                        subspan(high_q, offset, end, frames),
+                        EqSpans {
+                            low_gain_db: subspan(low_gain, offset, end, frames),
+                            mid_gain_db: subspan(mid_gain, offset, end, frames),
+                            high_gain_db: subspan(high_gain, offset, end, frames),
+                            low_q: subspan(low_q, offset, end, frames),
+                            high_q: subspan(high_q, offset, end, frames),
+                        },
                         buffer,
                     )
                     .expect("EQ renders");

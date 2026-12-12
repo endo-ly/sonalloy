@@ -13,7 +13,7 @@ use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::physical_exciter::{
     MIN_PHYSICAL_FREQUENCY_HZ, PhysicalExciterRuntime, pick_delay_frames, valid_physical_frequency,
 };
-use super::{base_frequencies, ensure_finite, invalid_state, non_finite, validate_generator_span};
+use super::{base_frequencies, ensure_finite, validate_generator_span};
 
 const LOOP_DC_BLOCK_HZ: f64 = 5.0;
 const DISPERSION_STAGES: usize = 4;
@@ -168,7 +168,7 @@ impl PhysicalStringRuntime {
             || !compiled.effective_max_frequency.is_finite()
             || compiled.effective_max_frequency <= MIN_PHYSICAL_FREQUENCY_HZ
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let max_delay_frames = ((spec.sample_rate / f64::from(MIN_PHYSICAL_FREQUENCY_HZ)).ceil()
@@ -235,7 +235,7 @@ impl PhysicalStringRuntime {
             body_resonance,
         } = targets
         else {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         };
         let requested_sample_rate = sample_rate as f32;
         if mono.len() < frames
@@ -248,7 +248,7 @@ impl PhysicalStringRuntime {
                 .total_cmp(&self.sample_rate_f32)
                 .is_ne()
         {
-            return Err(invalid_state());
+            return Err(ProcessError::invalid_state());
         }
         validate_generator_span(decay_seconds, PHYSICAL_STRING_DECAY_SECONDS)?;
         validate_generator_span(brightness, PHYSICAL_STRING_BRIGHTNESS)?;
@@ -310,7 +310,7 @@ impl PhysicalStringRuntime {
             right[index] = dry_right * gain + wet_right * body * BODY_LEVEL_COMPENSATION;
             *sample = f32::midpoint(left[index], right[index]);
             if !(*sample).is_finite() || !left[index].is_finite() || !right[index].is_finite() {
-                return Err(non_finite());
+                return Err(ProcessError::non_finite());
             }
         }
         ensure_finite(&mono[..frames])?;
@@ -471,7 +471,7 @@ fn evaluate_coefficients(
     }
     let delay_frames = delay.max(f64::from(MINIMUM_DELAY_FRAMES)) as f32;
     if !delay_frames.is_finite() || delay_frames + 3.0 >= max_delay_frames {
-        return Err(invalid_state());
+        return Err(ProcessError::invalid_state());
     }
 
     let loop_gain = db_to_linear(-60.0 / (frequency * decay_seconds));
@@ -480,11 +480,11 @@ fn evaluate_coefficients(
         / (1.0 - 2.0 * lowpass_coefficient * cos_omega + lowpass_coefficient * lowpass_coefficient)
             .sqrt();
     if !loop_gain.is_finite() || !lowpass_magnitude.is_finite() || lowpass_magnitude <= 0.0 {
-        return Err(non_finite());
+        return Err(ProcessError::non_finite());
     }
     let feedback = (loop_gain / lowpass_magnitude).min(MAX_FEEDBACK);
     if !feedback.is_finite() {
-        return Err(non_finite());
+        return Err(ProcessError::non_finite());
     }
     Ok(PhysicalStringCoefficients {
         delay_frames,
