@@ -158,14 +158,14 @@ PortamentoはConnected TransitionとHeld Noteへの復帰にだけ適用され�
 |---|---|
 | **Base Parameter** | Descriptorで変換したControl値をParameter Smootherへ入れ、各ParameterのSmoothing時間を時定数とする1次IIRでTargetへ近づける。Exponential Smoothingは4 Frameの線形Segmentとして描画するため、Blockの分割方法によらず同じSample値になる |
 | **Route** | 同じTargetについてDefinition順に、Curve後のSourceへDepthを掛けて加算する。`depth_control: "mod_wheel"`があるRouteは、さらに共有Mod Wheelを倍率として使う。Linear TargetはNative Domain、Log2 TargetはOctave Domainで合計し、Targetの定義域に従って適用する |
-| **Parameter Span** | 最大32 Frame単位で全Voiceへ同じ値を渡す。高速なLFO、短いModulation Envelope、Envelope Follower、32 Frame以下のStep、動作中のParameter Smoothingがあるときは4 Frame単位へ細分化し、Analog Drift有効時は1 Frame単位で評価する。Span境界は絶対Frame位置に整列する |
+| **Parameter Span** | 最大32 Frame単位で全Voiceへ同じ値を渡す。高速なLFO、短いModulation Envelope、Envelope Follower、32 Frame以下のStep、動作中のParameter Smoothing、Analog Driftがあるときは4 Frame単位へ細分化する。Span境界とAnalog Driftの評価点は絶対Frame位置の4 Frame格子に整列する |
 | **Sourceの所属** | `velocity`・`key_tracking`・LFO・Modulation Envelope・Random・MSEG・Step・Sample & Hold・Smooth RandomはVoiceごと。Pitch Bend・Mod Wheel・Aftertouch・Macro・Beat Phase・Bar Phaseは全Voiceで共有するInstrument Source |
 | **Note Off伝播** | Layer ADSR・Operator ADSR・Modulation Envelopeへ伝える。LFOとRandomはVoiceの終了まで保持し、終了時に初期値へ戻す |
 | **Reset** | Base Parameter、Macro、Vector Axis、External Control、Held Note、Portamentoを定義の初期状態へ戻す |
 
 ### Analog Drift
 
-`analog_drift`を指定すると、Voiceごとに決定論的なPitchとFilterの揺らぎを加えます。`seed`、`voice_slot`、`note_id`、Channelから作る乱数を`rate_hz`で補間し、`pitch_cents`をLayer Tuningへ、`filter_cents`をFilter系ProcessorのCutoffへ乗算します。Driftは1 Frameごとに評価し、Blockの分割方法によらず同じSample値になります。
+`analog_drift`を指定すると、Voiceごとに決定論的なPitchとFilterの揺らぎを加えます。`seed`、`voice_slot`、`note_id`、Channelから作る乱数を`rate_hz`で補間し、`pitch_cents`をLayer Tuningへ、`filter_cents`をFilter系ProcessorのCutoffへ乗算します。Driftは絶対4 Frame格子で評価し、その4 Frame区間では一定値として適用するため、Blockの分割方法によらず同じSample値になります。
 
 ### LFO位相モード
 

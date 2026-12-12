@@ -345,7 +345,7 @@ fn analog_drift_is_deterministic_and_block_size_independent() {
         rate_hz: 2.0,
         seed: 0x414E_414C_4F47_4452,
     });
-    let events = [note_on(0, 1, 60, 100)];
+    let events = [note_on(3, 1, 60, 100)];
     let first = render(&definition, 64, 24_000, &events);
     let second = render(&definition, 64, 24_000, &events);
     assert_eq!(first.channels, second.channels);

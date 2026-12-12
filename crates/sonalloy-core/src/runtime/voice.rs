@@ -15,7 +15,7 @@ use super::modulation::{
 };
 use super::processor::{LayerProcessorChain, ProcessorTargetSpan, StereoProcessorChain};
 use super::random::{bipolar_f32, splitmix64_finalizer};
-use super::smoothing::{CONTROL_SEGMENT_FRAMES, Smoother, SpanSegmenter};
+use super::smoothing::{CONTROL_SEGMENT_FRAMES, Smoother};
 use super::source::VoiceSourceRuntime;
 
 const ESTIMATED_LEVEL_TAU_SECONDS: f64 = 0.030;
@@ -61,8 +61,9 @@ struct AnalogDriftRuntime {
     step_pitch: u64,
     phase_filter: f64,
     step_filter: u64,
-    pitch_segment: SpanSegmenter,
-    filter_segment: SpanSegmenter,
+    segment_remaining: usize,
+    pitch_value: f32,
+    filter_value: f32,
 }
 
 impl AnalogDriftRuntime {
@@ -74,8 +75,9 @@ impl AnalogDriftRuntime {
             step_pitch: 0,
             phase_filter: 0.37,
             step_filter: 0,
-            pitch_segment: SpanSegmenter::default(),
-            filter_segment: SpanSegmenter::default(),
+            segment_remaining: 0,
+            pitch_value: 0.0,
+            filter_value: 0.0,
         }
     }
 
@@ -84,75 +86,91 @@ impl AnalogDriftRuntime {
         self.step_pitch = 0;
         self.phase_filter = 0.37;
         self.step_filter = 0;
-        self.pitch_segment.reset();
-        self.filter_segment.reset();
+        self.segment_remaining = 0;
+        self.pitch_value = 0.0;
+        self.filter_value = 0.0;
     }
 
-    fn advance(&mut self, frames: usize, sample_rate: f64, note_id: NoteId) -> DriftSpan {
+    fn advance(
+        &mut self,
+        frames: usize,
+        sample_rate: f64,
+        note_id: NoteId,
+        absolute_frame: u64,
+    ) -> DriftSpan {
         let Some(compiled) = self.compiled else {
             return DriftSpan {
                 pitch_cents: ValueSpan::linear(0.0, 0.0),
                 filter_cents: ValueSpan::linear(0.0, 0.0),
             };
         };
-        let voice_slot = self.voice_slot;
-        let (pitch, filter) = {
-            let pitch_segment = &mut self.pitch_segment;
-            let phase_pitch = &mut self.phase_pitch;
-            let step_pitch = &mut self.step_pitch;
-            let filter_segment = &mut self.filter_segment;
-            let phase_filter = &mut self.phase_filter;
-            let step_filter = &mut self.step_filter;
-            let pitch = pitch_segment.span(frames, || {
-                next_drift_segment(
-                    phase_pitch,
-                    step_pitch,
-                    compiled,
-                    voice_slot,
-                    note_id,
-                    0,
-                    sample_rate,
-                )
-            });
-            let filter = filter_segment.span(frames, || {
-                next_drift_segment(
-                    phase_filter,
-                    step_filter,
-                    compiled,
-                    voice_slot,
-                    note_id,
-                    1,
-                    sample_rate,
-                )
-            });
-            (pitch, filter)
-        };
+        if (compiled.pitch_cents == 0.0 && compiled.filter_cents == 0.0) || frames == 0 {
+            return DriftSpan {
+                pitch_cents: ValueSpan::linear(0.0, 0.0),
+                filter_cents: ValueSpan::linear(0.0, 0.0),
+            };
+        }
+        if self.segment_remaining == 0 {
+            let quantum = CONTROL_SEGMENT_FRAMES as u64;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let to_grid = (quantum - (absolute_frame % quantum)) as usize;
+            self.segment_remaining = to_grid;
+            self.pitch_value = drift_value(
+                compiled.seed,
+                self.voice_slot,
+                note_id,
+                0,
+                self.step_pitch,
+                self.phase_pitch,
+            );
+            self.filter_value = drift_value(
+                compiled.seed,
+                self.voice_slot,
+                note_id,
+                1,
+                self.step_filter,
+                self.phase_filter,
+            );
+        }
+        debug_assert!(frames <= self.segment_remaining);
+        let chunk = frames.min(self.segment_remaining);
+        advance_drift_phase(
+            &mut self.phase_pitch,
+            &mut self.step_pitch,
+            compiled,
+            chunk,
+            sample_rate,
+        );
+        advance_drift_phase(
+            &mut self.phase_filter,
+            &mut self.step_filter,
+            compiled,
+            chunk,
+            sample_rate,
+        );
+        self.segment_remaining -= chunk;
         DriftSpan {
             pitch_cents: ValueSpan::linear(
-                pitch.0 * compiled.pitch_cents,
-                pitch.1 * compiled.pitch_cents,
+                self.pitch_value * compiled.pitch_cents,
+                self.pitch_value * compiled.pitch_cents,
             ),
             filter_cents: ValueSpan::linear(
-                filter.0 * compiled.filter_cents,
-                filter.1 * compiled.filter_cents,
+                self.filter_value * compiled.filter_cents,
+                self.filter_value * compiled.filter_cents,
             ),
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn next_drift_segment(
+fn advance_drift_phase(
     phase: &mut f64,
     step: &mut u64,
     compiled: CompiledAnalogDrift,
-    voice_slot: usize,
-    note_id: NoteId,
-    channel: u64,
+    frames: usize,
     sample_rate: f64,
-) -> (f32, f32) {
-    let start = drift_value(compiled.seed, voice_slot, note_id, channel, *step, *phase);
+) {
     #[allow(clippy::cast_precision_loss)]
-    let advance = CONTROL_SEGMENT_FRAMES as f64 * f64::from(compiled.rate_hz) / sample_rate;
+    let advance = frames as f64 * f64::from(compiled.rate_hz) / sample_rate;
     *phase += advance;
     let whole = phase.floor();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -160,8 +178,6 @@ fn next_drift_segment(
         *step = step.saturating_add(whole as u64);
     }
     *phase -= whole;
-    let end = drift_value(compiled.seed, voice_slot, note_id, channel, *step, *phase);
-    (start, end)
 }
 
 fn drift_value(
@@ -856,6 +872,7 @@ impl VoiceRuntime {
     pub(crate) fn render_span(
         &mut self,
         frames: usize,
+        absolute_frame: u64,
         sample_rate: f64,
         tempo_bpm: f64,
         compiled: &CompiledInstrument,
@@ -917,7 +934,12 @@ impl VoiceRuntime {
                 }
                 chunk = 1.min(frames - offset);
             }
-            let drift = self.analog_drift.advance(chunk, sample_rate, note_id);
+            let drift = self.analog_drift.advance(
+                chunk,
+                sample_rate,
+                note_id,
+                absolute_frame + offset as u64,
+            );
             self.pitch_drift = drift.pitch_cents;
             self.filter_drift_ratio = ValueSpan::geometric(
                 2.0_f32.powf(drift.filter_cents.start / 1200.0),

@@ -38,8 +38,6 @@ pub(crate) const QUANTUM_FRAMES: usize = 32;
 pub(crate) const SUB_QUANTUM_FRAMES: usize = 4;
 const HIGH_RATE_LFO_THRESHOLD_HZ: f64 = 20.0;
 const FAST_MOD_ENV_THRESHOLD_SECONDS: f64 = 0.010;
-/// Analog drift is evaluated per frame so its frequency curve does not depend on block splits.
-const ANALOG_DRIFT_QUANTUM_FRAMES: usize = 1;
 pub(crate) const STEAL_FADE_OUT_SECONDS: f64 = 0.005;
 const MAX_MONOPHONIC_HELD_NOTES: usize = 128;
 
@@ -319,6 +317,7 @@ impl RuntimeGeneration {
         output: &mut [&mut [f32]],
         start: usize,
         end: usize,
+        absolute_frame: u64,
         sample_rate: f64,
         tempo_bpm: f64,
         free_run_lfo_spans: &[Option<ValueSpan>],
@@ -347,6 +346,7 @@ impl RuntimeGeneration {
                 }
                 voice.render_span(
                     frames,
+                    absolute_frame,
                     sample_rate,
                     tempo_bpm,
                     compiled,
@@ -501,7 +501,7 @@ impl RuntimeGeneration {
                 .analog_drift
                 .is_some_and(|drift| drift.pitch_cents > 0.0 || drift.filter_cents > 0.0)
             {
-                return ANALOG_DRIFT_QUANTUM_FRAMES;
+                return SUB_QUANTUM_FRAMES;
             }
         }
         let has_high_rate_lfo = self
@@ -630,6 +630,7 @@ impl RuntimeGeneration {
                 output,
                 start,
                 end,
+                context.absolute_frame + start as u64,
                 spec.sample_rate,
                 context.tempo_bpm,
                 &self.free_run_lfo_spans,
