@@ -283,6 +283,7 @@ mod tests {
     };
     use crate::compiler::{
         CompiledFormant, CompiledFormantBand, CompiledFormantParameters, CompiledFormantProfile,
+        build_sine_table,
     };
     use crate::definition::PhaseMode;
     use crate::parameter::ParameterHandle;
@@ -322,15 +323,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
     fn alias_fade_attenuates_high_partials_after_normalization() {
-        const TABLE_LENGTH: usize = 4_096;
-        let sine_table = std::sync::Arc::from(
-            (0..=TABLE_LENGTH)
-                .map(|index| (std::f32::consts::TAU * index as f32 / TABLE_LENGTH as f32).sin())
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        );
         let band = CompiledFormantBand {
             frequency_hz: 700.0,
             bandwidth_hz: 130.0,
@@ -351,7 +344,7 @@ mod tests {
                 spectral_tilt: ParameterHandle::new(3),
                 aspiration: ParameterHandle::new(4),
             },
-            sine_table,
+            sine_table: build_sine_table(),
             layer_hash: 1,
         };
         let spec = ProcessSpec::new(48_000.0, 64, 0, 2).expect("spec");

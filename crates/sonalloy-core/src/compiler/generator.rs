@@ -49,7 +49,7 @@ use crate::parameter::{ParameterCatalog, ParameterHandle, layer_generator_parame
 pub(crate) const GRANULAR_GRAIN_POOL_LIMIT: usize = 64;
 pub(crate) const PHASE_DOMAIN_FREQUENCY_LIMIT_RATIO: f64 = 0.24;
 
-fn build_sine_table() -> Arc<[f32]> {
+pub(crate) fn build_sine_table() -> Arc<[f32]> {
     const SINE_TABLE_LENGTH: usize = 4096;
     let mut table = Vec::with_capacity(SINE_TABLE_LENGTH + 1);
     #[allow(clippy::cast_precision_loss)]

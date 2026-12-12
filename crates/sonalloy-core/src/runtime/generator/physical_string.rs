@@ -617,7 +617,7 @@ mod tests {
         let expected_scale = COUPLING_SCALE * COUPLING_SCALE;
         assert!(
             ratio > expected_scale * 0.2,
-            "Givens rotation theta={COUPLING_SCALE} should move roughly theta^2={expected_scale} of the energy, got {ratio}"
+            "coupling moved {ratio} of the energy, below 20% of theta^2={expected_scale}"
         );
     }
 
