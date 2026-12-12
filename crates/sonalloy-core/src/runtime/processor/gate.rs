@@ -1,11 +1,9 @@
-use crate::compiler::{CompiledDynamicsDetector, CompiledGateProcessor};
+use crate::compiler::{CompiledDynamicsDetector, CompiledGateProcessor, db_to_linear};
 use crate::process::{ProcessError, ProcessorFailureKind};
-use crate::runtime::dsp::StereoIntegerDelay;
+use crate::runtime::dsp::{StereoIntegerDelay, level_to_db, one_pole, smoothstep};
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
 use super::ValueSpan;
-
-const DETECTOR_FLOOR_LINEAR: f32 = 1.0e-12;
 
 pub(crate) struct GateRuntime {
     detector: f32,
@@ -78,8 +76,8 @@ impl GateRuntime {
             } else {
                 self.detector_release_coeff
             };
-            self.detector = input_level + detector_coeff * (self.detector - input_level);
-            let detector_db = 20.0 * self.detector.max(DETECTOR_FLOOR_LINEAR).log10();
+            self.detector = one_pole(self.detector, input_level, detector_coeff);
+            let detector_db = level_to_db(self.detector);
             if !self.open && detector_db >= threshold {
                 self.open = true;
                 self.hold_remaining = self.hold_frames;
@@ -98,15 +96,13 @@ impl GateRuntime {
             } else {
                 self.release_coeff
             };
-            self.gate_state =
-                (target_state + coefficient * (self.gate_state - target_state)).clamp(0.0, 1.0);
+            self.gate_state = one_pole(self.gate_state, target_state, coefficient).clamp(0.0, 1.0);
             if range.abs() <= f32::EPSILON {
                 left[index] = carrier_left;
                 right[index] = carrier_right;
             } else {
-                let shaped = self.gate_state * self.gate_state * (3.0 - 2.0 * self.gate_state);
-                let gain_db = range.clamp(-96.0, 0.0) * (1.0 - shaped);
-                let gain = 10.0_f32.powf(gain_db / 20.0);
+                let gain_db = range * (1.0 - smoothstep(self.gate_state));
+                let gain = db_to_linear(gain_db);
                 left[index] = carrier_left * gain;
                 right[index] = carrier_right * gain;
             }
@@ -150,6 +146,7 @@ mod tests {
         CompiledDynamicsDetector, CompiledGateParameters, CompiledGateProcessor,
     };
     use crate::parameter::ParameterHandle;
+    use crate::runtime::dsp::level_to_db;
     use crate::runtime::external_audio::ExternalAudioBlock;
 
     fn compiled(latency_frames: usize) -> CompiledGateProcessor {
@@ -259,7 +256,7 @@ mod tests {
             let mut left = [input];
             let mut right = [input];
             process(&mut runtime, &mut left, &mut right);
-            let gain_db = 20.0 * (left[0] / input).log10();
+            let gain_db = level_to_db(left[0] / input);
             if index < 4_000 {
                 opening.push((runtime.gate_state, gain_db));
             } else {

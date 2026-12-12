@@ -304,7 +304,7 @@ mod tests {
         let mut runtime =
             FormantProcessorRuntime::new(&profiles, 48_000.0, FormantTopologyDefinition::Parallel)
                 .expect("formant prepares");
-        let mut buffer = sine(220.0, 24_000, 48_000.0, 0.5);
+        let mut buffer = sine(220.0, 24_000, 48_000.0, 0.5, 0.0);
         runtime
             .process_mono(
                 ValueSpan::linear(0.0, 1.0),
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn cascade_and_parallel_produce_distinct_responses() {
         let profiles = profiles();
-        let input = sine(220.0, 4_096, 48_000.0, 0.5);
+        let input = sine(220.0, 4_096, 48_000.0, 0.5, 0.0);
         let mut parallel = input.clone();
         let mut cascade = input;
         FormantProcessorRuntime::new(&profiles, 48_000.0, FormantTopologyDefinition::Parallel)

@@ -1,15 +1,14 @@
-use crate::compiler::CompiledTransientShaperProcessor;
+use crate::compiler::{CompiledTransientShaperProcessor, db_to_linear};
 use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::runtime::dsp::{level_to_db, one_pole, smoothstep};
 
 use super::ValueSpan;
 
-const DETECTOR_FLOOR_LINEAR: f32 = 1.584_893_2e-5;
 const DETECTOR_FLOOR_DB: f32 = -96.0;
 const DIFF_SCALE_DB: f32 = 12.0;
 const MAX_SHAPING_GAIN_DB: f32 = 12.0;
 const FLOOR_TAPER_LOW_DB: f32 = -72.0;
 const FLOOR_TAPER_HIGH_DB: f32 = -60.0;
-const MAX_SHAPING_GAIN_LIMIT: f32 = 24.0;
 
 pub(crate) struct TransientShaperRuntime {
     fast_db: f32,
@@ -52,10 +51,7 @@ impl TransientShaperRuntime {
             let attack_value = attack.value_at(index, frames);
             let sustain_value = sustain.value_at(index, frames);
             let mix_value = mix.value_at(index, frames);
-            let input_level = left[index]
-                .abs()
-                .max(right[index].abs())
-                .max(DETECTOR_FLOOR_LINEAR);
+            let input_level = left[index].abs().max(right[index].abs());
             if !input_level.is_finite()
                 || !attack_value.is_finite()
                 || !sustain_value.is_finite()
@@ -63,19 +59,19 @@ impl TransientShaperRuntime {
             {
                 return Err(non_finite());
             }
-            let input_db = 20.0 * input_level.log10();
-            self.fast_db = envelope_db(
-                self.fast_db,
-                input_db,
-                self.fast_attack_coeff,
-                self.fast_release_coeff,
-            );
-            self.slow_db = envelope_db(
-                self.slow_db,
-                input_db,
-                self.slow_attack_coeff,
-                self.slow_release_coeff,
-            );
+            let input_db = level_to_db(input_level).max(DETECTOR_FLOOR_DB);
+            let fast_coeff = if input_db > self.fast_db {
+                self.fast_attack_coeff
+            } else {
+                self.fast_release_coeff
+            };
+            let slow_coeff = if input_db > self.slow_db {
+                self.slow_attack_coeff
+            } else {
+                self.slow_release_coeff
+            };
+            self.fast_db = one_pole(self.fast_db, input_db, fast_coeff);
+            self.slow_db = one_pole(self.slow_db, input_db, slow_coeff);
             let diff_db = self.fast_db - self.slow_db;
             let transient = (diff_db.max(0.0) / DIFF_SCALE_DB).clamp(0.0, 1.0);
             let sustain_component = ((-diff_db).max(0.0) / DIFF_SCALE_DB).clamp(0.0, 1.0);
@@ -83,14 +79,15 @@ impl TransientShaperRuntime {
             let taper = ((activity_db - FLOOR_TAPER_LOW_DB)
                 / (FLOOR_TAPER_HIGH_DB - FLOOR_TAPER_LOW_DB))
                 .clamp(0.0, 1.0);
-            let floor_weight = taper * taper * (3.0 - 2.0 * taper);
             let shaping_db = attack_value * transient * MAX_SHAPING_GAIN_DB
                 + sustain_value * sustain_component * MAX_SHAPING_GAIN_DB;
-            let target_gain_db =
-                floor_weight * shaping_db.clamp(-MAX_SHAPING_GAIN_LIMIT, MAX_SHAPING_GAIN_LIMIT);
-            self.smoothed_gain_db =
-                target_gain_db + self.gain_smooth_coeff * (self.smoothed_gain_db - target_gain_db);
-            let gain = 10.0_f32.powf(self.smoothed_gain_db / 20.0);
+            let target_gain_db = smoothstep(taper) * shaping_db;
+            self.smoothed_gain_db = one_pole(
+                self.smoothed_gain_db,
+                target_gain_db,
+                self.gain_smooth_coeff,
+            );
+            let gain = db_to_linear(self.smoothed_gain_db);
             let dry_left = left[index];
             let dry_right = right[index];
             left[index] = dry_left * (1.0 - mix_value) + dry_left * gain * mix_value;
@@ -114,15 +111,6 @@ impl TransientShaperRuntime {
     }
 }
 
-fn envelope_db(current: f32, input: f32, attack_coeff: f32, release_coeff: f32) -> f32 {
-    let coefficient = if input > current {
-        attack_coeff
-    } else {
-        release_coeff
-    };
-    input + coefficient * (current - input)
-}
-
 fn invalid_state() -> ProcessError {
     ProcessError::ProcessorFailure {
         kind: ProcessorFailureKind::InvalidState,
@@ -137,10 +125,11 @@ fn non_finite() -> ProcessError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{assert_block_size_and_reset_determinism, span};
+    use super::super::test_support::{assert_block_size_and_reset_determinism, sine, span};
     use super::TransientShaperRuntime;
     use crate::compiler::{CompiledTransientShaperParameters, CompiledTransientShaperProcessor};
     use crate::parameter::ParameterHandle;
+    use crate::runtime::dsp::level_to_db;
 
     const SAMPLE_RATE: f64 = 48_000.0;
 
@@ -157,16 +146,6 @@ mod tests {
                 mix: ParameterHandle::new(2),
             },
         }
-    }
-
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    fn sine(frequency_hz: f64, frames: usize, amplitude: f32) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64 / SAMPLE_RATE;
-                amplitude * (0.5 + 0.5 * phase.sin()) as f32
-            })
-            .collect()
     }
 
     fn process(
@@ -188,7 +167,7 @@ mod tests {
         let mut left = input.clone();
         let mut right = input;
         process(&mut runtime, 1.0, 0.0, 1.0, &mut left, &mut right);
-        20.0 * (left[index] / amplitude).log10()
+        level_to_db(left[index] / amplitude)
     }
 
     #[test]
@@ -240,7 +219,7 @@ mod tests {
 
     #[test]
     fn block_sizes_and_reset_reproduce_the_same_output() {
-        let input: Vec<f32> = sine(220.0, 1_024, 0.4);
+        let input = sine(220.0, 1_024, SAMPLE_RATE, 0.4, 0.0);
         assert_block_size_and_reset_determinism(
             &input,
             &[1, 16, 17, 32, 256],

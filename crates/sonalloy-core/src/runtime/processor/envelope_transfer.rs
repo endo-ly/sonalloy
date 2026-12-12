@@ -1,5 +1,8 @@
-use crate::compiler::{CompiledEnvelopeDetectionMode, CompiledEnvelopeTransferProcessor};
+use crate::compiler::{
+    CompiledEnvelopeDetectionMode, CompiledEnvelopeTransferProcessor, db_to_linear,
+};
 use crate::process::{ProcessError, ProcessorFailureKind};
+use crate::runtime::dsp::{RmsDetector, one_pole};
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
 use super::ValueSpan;
@@ -8,10 +11,9 @@ pub(crate) struct EnvelopeTransferRuntime {
     attack_coeff: f32,
     release_coeff: f32,
     detection_mode: CompiledEnvelopeDetectionMode,
-    rms_coeff: f32,
     curve: f32,
     envelope: f32,
-    rms_state: f32,
+    rms: RmsDetector,
     external_input: ExternalInputDelay,
 }
 
@@ -21,10 +23,9 @@ impl EnvelopeTransferRuntime {
             attack_coeff: compiled.attack_coeff,
             release_coeff: compiled.release_coeff,
             detection_mode: compiled.detection_mode,
-            rms_coeff: compiled.rms_coeff,
             curve: compiled.curve,
             envelope: 0.0,
-            rms_state: 0.0,
+            rms: RmsDetector::new(compiled.rms_coeff),
             external_input: ExternalInputDelay::new(compiled.external_input_alignment_frames),
         }
     }
@@ -43,7 +44,7 @@ impl EnvelopeTransferRuntime {
         }
         let frames = left.len();
         for index in 0..frames {
-            let input_gain = 10.0_f32.powf(input_gain_db.value_at(index, frames) / 20.0);
+            let input_gain = db_to_linear(input_gain_db.value_at(index, frames));
             let floor = floor_db.value_at(index, frames);
             let mix_value = mix.value_at(index, frames);
             let (external_left, external_right) = self.external_input.next(external, index);
@@ -51,15 +52,10 @@ impl EnvelopeTransferRuntime {
                 CompiledEnvelopeDetectionMode::Peak => {
                     external_left.abs().max(external_right.abs())
                 }
-                CompiledEnvelopeDetectionMode::Rms => {
-                    let power = f32::midpoint(
-                        external_left * external_left,
-                        external_right * external_right,
-                    );
-                    self.rms_state =
-                        self.rms_coeff * self.rms_state + (1.0 - self.rms_coeff) * power;
-                    self.rms_state.sqrt()
-                }
+                CompiledEnvelopeDetectionMode::Rms => self.rms.process(f32::midpoint(
+                    external_left * external_left,
+                    external_right * external_right,
+                )),
             };
             let target = (raw * input_gain).tanh();
             let coefficient = if target > self.envelope {
@@ -67,14 +63,9 @@ impl EnvelopeTransferRuntime {
             } else {
                 self.release_coeff
             };
-            self.envelope = (target + coefficient * (self.envelope - target)).clamp(0.0, 1.0);
-            let floor_clamped = floor.clamp(-96.0, 0.0);
-            let gain = if floor_clamped.abs() <= f32::EPSILON {
-                1.0
-            } else {
-                let shaped = self.envelope.powf(self.curve);
-                10.0_f32.powf(floor_clamped * (1.0 - shaped) / 20.0)
-            };
+            self.envelope = one_pole(self.envelope, target, coefficient).clamp(0.0, 1.0);
+            let shaped = self.envelope.powf(self.curve);
+            let gain = db_to_linear(floor * (1.0 - shaped));
             let wet_left = left[index] * gain;
             let wet_right = right[index] * gain;
             left[index] = left[index] * (1.0 - mix_value) + wet_left * mix_value;
@@ -94,7 +85,7 @@ impl EnvelopeTransferRuntime {
 
     pub(crate) fn reset(&mut self) {
         self.envelope = 0.0;
-        self.rms_state = 0.0;
+        self.rms.reset();
         self.external_input.reset();
     }
 }
@@ -113,7 +104,7 @@ fn non_finite() -> ProcessError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{assert_block_size_and_reset_determinism, span};
+    use super::super::test_support::{assert_block_size_and_reset_determinism, sine, span};
     use super::EnvelopeTransferRuntime;
     use crate::compiler::{
         CompiledEnvelopeDetectionMode, CompiledEnvelopeTransferParameters,
@@ -136,16 +127,6 @@ mod tests {
             },
             external_input_alignment_frames: 0,
         }
-    }
-
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    fn sine(frequency_hz: f64, frames: usize, amplitude: f32) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64 / 48_000.0;
-                amplitude * phase.sin() as f32
-            })
-            .collect()
     }
 
     fn process(
@@ -260,7 +241,7 @@ mod tests {
         let frames = 1_024;
         let mut external = vec![0.0_f32; frames];
         external[100] = 1.0;
-        let input: Vec<f32> = sine(220.0, frames, 0.5);
+        let input = sine(220.0, frames, 48_000.0, 0.5, 0.0);
         assert_block_size_and_reset_determinism(
             &input,
             &[1, 16, 17, 32, 256],

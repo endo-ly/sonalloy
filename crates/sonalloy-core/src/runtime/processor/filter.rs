@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn block_partitioning_and_reset_do_not_change_the_output() {
-        let source = sine(440.0, 128, 48_000.0, 0.5);
+        let source = sine(440.0, 128, 48_000.0, 0.5, 0.0);
         assert_block_size_and_reset_determinism(
             &source,
             &[1, 7, 32],
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn ramped_cutoff_is_independent_of_span_partitioning() {
-        let source = sine(440.0, 64, 48_000.0, 0.5);
+        let source = sine(440.0, 64, 48_000.0, 0.5, 0.0);
         let mut whole_runtime = runtime();
         let mut whole = source.clone();
         whole_runtime
@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn stereo_processing_matches_independent_mono_processing() {
-        let source = sine(440.0, 64, 48_000.0, 0.5);
+        let source = sine(440.0, 64, 48_000.0, 0.5, 0.0);
         let mut reversed = source.clone();
         reversed.reverse();
         let cutoff = ValueSpan::geometric(500.0, 4_000.0);

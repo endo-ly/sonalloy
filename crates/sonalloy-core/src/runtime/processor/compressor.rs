@@ -1,32 +1,26 @@
 use crate::compiler::{
     CompiledCompressorDetectionMode, CompiledCompressorProcessor, CompiledDynamicsDetector,
-    CompiledTptHpf,
+    CompiledTptHpf, db_to_linear,
 };
 use crate::process::{ProcessError, ProcessorFailureKind};
-use crate::runtime::dsp::SvfFilter;
+use crate::runtime::dsp::{ProgramDependentRelease, RmsDetector, SvfFilter, level_to_db, one_pole};
 use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 
 use super::ValueSpan;
 
-const RELEASE_PROGRAM_DIVISOR_DB: f32 = 6.0;
-
 pub(crate) struct CompressorRuntime {
     attack_coeff: f32,
     release_coeff: f32,
-    release_fast_coeff: f32,
-    release_slow_coeff: f32,
-    program_coeff: f32,
     auto_release: bool,
     knee_db: f32,
     detection_mode: CompiledCompressorDetectionMode,
-    rms_coeff: f32,
     sidechain_hpf: Option<CompiledTptHpf>,
     hpf_left: SvfFilter,
     hpf_right: SvfFilter,
     stereo_link: f32,
-    rms_state: [f32; 2],
+    rms: [RmsDetector; 2],
     reduction_db: [f32; 2],
-    program_db: [f32; 2],
+    release: [ProgramDependentRelease; 2],
     external_input: Option<ExternalInputDelay>,
 }
 
@@ -35,20 +29,20 @@ impl CompressorRuntime {
         Self {
             attack_coeff: compiled.attack_coeff,
             release_coeff: compiled.release_coeff,
-            release_fast_coeff: compiled.release_fast_coeff,
-            release_slow_coeff: compiled.release_slow_coeff,
-            program_coeff: compiled.program_coeff,
             auto_release: compiled.auto_release,
             knee_db: compiled.knee_db,
             detection_mode: compiled.detection_mode,
-            rms_coeff: compiled.rms_coeff,
             sidechain_hpf: compiled.sidechain_hpf,
             hpf_left: SvfFilter::default(),
             hpf_right: SvfFilter::default(),
             stereo_link: compiled.stereo_link,
-            rms_state: [0.0; 2],
+            rms: [RmsDetector::new(compiled.rms_coeff); 2],
             reduction_db: [0.0; 2],
-            program_db: [0.0; 2],
+            release: [ProgramDependentRelease::new(
+                compiled.program_coeff,
+                compiled.release_fast_coeff,
+                compiled.release_slow_coeff,
+            ); 2],
             external_input: (compiled.detector == CompiledDynamicsDetector::ExternalAudio)
                 .then(|| ExternalInputDelay::new(compiled.external_input_alignment_frames)),
         }
@@ -96,41 +90,27 @@ impl CompressorRuntime {
             let (level_left, level_right) = self.detect(detector_left, detector_right);
             let linked = level_left.max(level_right);
             let lambda = self.stereo_link;
-            let effective_left = ((1.0 - lambda) * level_left + lambda * linked).max(f32::EPSILON);
-            let effective_right =
-                ((1.0 - lambda) * level_right + lambda * linked).max(f32::EPSILON);
+            let effective_left = (1.0 - lambda) * level_left + lambda * linked;
+            let effective_right = (1.0 - lambda) * level_right + lambda * linked;
             let targets = [
-                compression_reduction(
-                    20.0 * effective_left.log10(),
-                    threshold,
-                    ratio,
-                    self.knee_db,
-                ),
-                compression_reduction(
-                    20.0 * effective_right.log10(),
-                    threshold,
-                    ratio,
-                    self.knee_db,
-                ),
+                compression_reduction(level_to_db(effective_left), threshold, ratio, self.knee_db),
+                compression_reduction(level_to_db(effective_right), threshold, ratio, self.knee_db),
             ];
             for (channel, target) in targets.into_iter().enumerate() {
-                self.program_db[channel] = self.program_coeff * self.program_db[channel]
-                    + (1.0 - self.program_coeff) * self.reduction_db[channel];
+                let release = &mut self.release[channel];
+                release.advance(self.reduction_db[channel]);
                 let coefficient = if target < self.reduction_db[channel] {
                     self.attack_coeff
                 } else if self.auto_release {
-                    let beta =
-                        (-self.program_db[channel] / RELEASE_PROGRAM_DIVISOR_DB).clamp(0.0, 1.0);
-                    self.release_fast_coeff
-                        + beta * (self.release_slow_coeff - self.release_fast_coeff)
+                    release.release_coeff()
                 } else {
                     self.release_coeff
                 };
                 self.reduction_db[channel] =
-                    coefficient * self.reduction_db[channel] + (1.0 - coefficient) * target;
+                    one_pole(self.reduction_db[channel], target, coefficient);
             }
-            let wet_gain_left = 10.0_f32.powf((self.reduction_db[0] + makeup) / 20.0);
-            let wet_gain_right = 10.0_f32.powf((self.reduction_db[1] + makeup) / 20.0);
+            let wet_gain_left = db_to_linear(self.reduction_db[0] + makeup);
+            let wet_gain_right = db_to_linear(self.reduction_db[1] + makeup);
             left[index] = input_left * (1.0 - mix) + input_left * wet_gain_left * mix;
             right[index] = input_right * (1.0 - mix) + input_right * wet_gain_right * mix;
             if !self.reduction_db[0].is_finite()
@@ -145,9 +125,13 @@ impl CompressorRuntime {
     }
 
     pub(crate) fn reset(&mut self) {
-        self.rms_state = [0.0; 2];
+        for detector in &mut self.rms {
+            detector.reset();
+        }
+        for release in &mut self.release {
+            release.reset();
+        }
         self.reduction_db = [0.0; 2];
-        self.program_db = [0.0; 2];
         self.hpf_left.reset();
         self.hpf_right.reset();
         if let Some(external_input) = self.external_input.as_mut() {
@@ -170,26 +154,15 @@ impl CompressorRuntime {
     fn detect(&mut self, left: f32, right: f32) -> (f32, f32) {
         match self.detection_mode {
             CompiledCompressorDetectionMode::Peak => (left.abs(), right.abs()),
-            CompiledCompressorDetectionMode::Rms => {
-                let rms = self.accumulate_rms(left, right);
-                (rms[0].sqrt(), rms[1].sqrt())
-            }
-            CompiledCompressorDetectionMode::PeakRms => {
-                let rms = self.accumulate_rms(left, right);
-                (
-                    f32::midpoint(left.abs(), rms[0].sqrt()),
-                    f32::midpoint(right.abs(), rms[1].sqrt()),
-                )
-            }
+            CompiledCompressorDetectionMode::Rms => (
+                self.rms[0].process(left * left),
+                self.rms[1].process(right * right),
+            ),
+            CompiledCompressorDetectionMode::PeakRms => (
+                f32::midpoint(left.abs(), self.rms[0].process(left * left)),
+                f32::midpoint(right.abs(), self.rms[1].process(right * right)),
+            ),
         }
-    }
-
-    fn accumulate_rms(&mut self, left: f32, right: f32) -> [f32; 2] {
-        let power = [left * left, right * right];
-        for (state, power) in self.rms_state.iter_mut().zip(power) {
-            *state = self.rms_coeff * *state + (1.0 - self.rms_coeff) * power;
-        }
-        self.rms_state
     }
 }
 
@@ -219,7 +192,7 @@ fn non_finite() -> ProcessError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{assert_block_size_and_reset_determinism, span};
+    use super::super::test_support::{assert_block_size_and_reset_determinism, sine, span};
     use super::CompressorRuntime;
     use crate::compiler::{
         CompiledCompressorDetectionMode, CompiledCompressorParameters, CompiledCompressorProcessor,
@@ -252,16 +225,6 @@ mod tests {
                 mix: ParameterHandle::new(3),
             },
         }
-    }
-
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    fn sine(frequency_hz: f64, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64 / SAMPLE_RATE;
-                phase.sin() as f32
-            })
-            .collect()
     }
 
     fn process(runtime: &mut CompressorRuntime, left: &mut [f32], right: &mut [f32]) {
@@ -314,7 +277,7 @@ mod tests {
 
     #[test]
     fn sidechain_high_pass_removes_low_frequency_gain_reduction() {
-        let low_tone = sine(40.0, 4_800);
+        let low_tone = sine(40.0, 4_800, SAMPLE_RATE, 1.0, 0.0);
         let mut filtered = CompressorRuntime::new(&CompiledCompressorProcessor {
             sidechain_hpf: Some(CompiledTptHpf::butterworth(120.0, SAMPLE_RATE)),
             ..compiled()
@@ -390,7 +353,7 @@ mod tests {
 
     #[test]
     fn block_sizes_and_reset_reproduce_the_same_output() {
-        let input: Vec<f32> = sine(220.0, 1_024);
+        let input = sine(220.0, 1_024, SAMPLE_RATE, 1.0, 0.0);
         assert_block_size_and_reset_determinism(
             &input,
             &[1, 16, 17, 32, 256],

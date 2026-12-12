@@ -1,20 +1,16 @@
-use crate::compiler::CompiledLimiterProcessor;
+use crate::compiler::{CompiledLimiterProcessor, db_to_linear};
 use crate::process::{ProcessError, ProcessorFailureKind};
-use crate::runtime::dsp::{StereoIntegerDelay, TruePeakChannel};
+use crate::runtime::dsp::{
+    ProgramDependentRelease, StereoIntegerDelay, TruePeakChannel, level_to_db, one_pole,
+};
 
 use super::ValueSpan;
-
-const DETECTOR_FLOOR_LINEAR: f32 = 1.0e-12;
-const RELEASE_PROGRAM_DIVISOR_DB: f32 = 6.0;
 
 pub(crate) struct LimiterRuntime {
     true_peak: bool,
     hold_frames: usize,
-    release_fast_coeff: f32,
-    release_slow_coeff: f32,
-    program_coeff: f32,
+    release: ProgramDependentRelease,
     envelope_db: f32,
-    program_db: f32,
     hold_remaining: usize,
     peak_window: FixedMaxDeque,
     smooth_buf: Vec<f32>,
@@ -30,11 +26,12 @@ impl LimiterRuntime {
         Self {
             true_peak: compiled.true_peak,
             hold_frames: compiled.hold_frames,
-            release_fast_coeff: compiled.release_fast_coeff,
-            release_slow_coeff: compiled.release_slow_coeff,
-            program_coeff: compiled.program_coeff,
+            release: ProgramDependentRelease::new(
+                compiled.program_coeff,
+                compiled.release_fast_coeff,
+                compiled.release_slow_coeff,
+            ),
             envelope_db: 0.0,
-            program_db: 0.0,
             hold_remaining: 0,
             peak_window: FixedMaxDeque::new(compiled.lookahead_frames + 1),
             smooth_buf: vec![0.0; compiled.lookahead_frames],
@@ -60,7 +57,7 @@ impl LimiterRuntime {
         for index in 0..frames {
             let ceiling = ceiling_db.value_at(index, frames);
             let input_gain = input_gain_db.value_at(index, frames);
-            let input_gain_linear = 10.0_f32.powf(input_gain / 20.0);
+            let input_gain_linear = db_to_linear(input_gain);
             let pre_left = left[index] * input_gain_linear;
             let pre_right = right[index] * input_gain_linear;
             if !ceiling.is_finite()
@@ -78,25 +75,21 @@ impl LimiterRuntime {
                 pre_left.abs().max(pre_right.abs())
             };
             let window_peak = self.peak_window.push_and_max(peak);
-            let reduction_db =
-                (ceiling - 20.0 * window_peak.max(DETECTOR_FLOOR_LINEAR).log10()).min(0.0);
-            self.program_db = self.program_coeff * self.program_db
-                + (1.0 - self.program_coeff) * self.envelope_db;
+            let reduction_db = (ceiling - level_to_db(window_peak)).min(0.0);
+            self.release.advance(self.envelope_db);
             if reduction_db < self.envelope_db {
                 self.envelope_db = reduction_db;
                 self.hold_remaining = self.hold_frames;
             } else if self.hold_remaining > 0 {
                 self.hold_remaining -= 1;
             } else {
-                let beta = (-self.program_db / RELEASE_PROGRAM_DIVISOR_DB).clamp(0.0, 1.0);
-                let release_coeff = self.release_fast_coeff
-                    + beta * (self.release_slow_coeff - self.release_fast_coeff);
-                self.envelope_db = reduction_db + release_coeff * (self.envelope_db - reduction_db);
+                let release_coeff = self.release.release_coeff();
+                self.envelope_db = one_pole(self.envelope_db, reduction_db, release_coeff);
             }
             let smoothed_db = self.push_smoothed();
-            let gain = 10.0_f32.powf(smoothed_db / 20.0);
+            let gain = db_to_linear(smoothed_db);
             let (delayed_left, delayed_right) = self.delay.process(pre_left, pre_right);
-            let ceiling_linear = 10.0_f32.powf(ceiling / 20.0);
+            let ceiling_linear = db_to_linear(ceiling);
             left[index] = (delayed_left * gain).clamp(-ceiling_linear, ceiling_linear);
             right[index] = (delayed_right * gain).clamp(-ceiling_linear, ceiling_linear);
             if !left[index].is_finite() || !right[index].is_finite() {
@@ -108,7 +101,7 @@ impl LimiterRuntime {
 
     pub(crate) fn reset(&mut self) {
         self.envelope_db = 0.0;
-        self.program_db = 0.0;
+        self.release.reset();
         self.hold_remaining = 0;
         self.peak_window.reset();
         self.smooth_buf.fill(0.0);
@@ -199,10 +192,10 @@ fn non_finite() -> ProcessError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{assert_block_size_and_reset_determinism, span};
+    use super::super::test_support::{assert_block_size_and_reset_determinism, sine, span};
     use super::{FixedMaxDeque, LimiterRuntime};
     use crate::analysis::{AudioAnalysisOptions, analyze_rendered_audio};
-    use crate::compiler::{CompiledLimiterParameters, CompiledLimiterProcessor};
+    use crate::compiler::{CompiledLimiterParameters, CompiledLimiterProcessor, db_to_linear};
     use crate::parameter::ParameterHandle;
     use crate::render::RenderedAudio;
     use crate::runtime::dsp::TRUE_PEAK_GROUP_DELAY_FRAMES;
@@ -243,18 +236,6 @@ mod tests {
             .expect("limiter processes");
     }
 
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    fn sine(frequency_hz: f64, frames: usize, amplitude: f32, phase_offset: f64) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64
-                    / f64::from(SAMPLE_RATE)
-                    + phase_offset;
-                amplitude * phase.sin() as f32
-            })
-            .collect()
-    }
-
     fn max_db_over_ceiling(ceiling_db: f32, channels: &[Vec<f32>; 2]) -> f32 {
         let audio = RenderedAudio {
             sample_rate: SAMPLE_RATE,
@@ -275,6 +256,7 @@ mod tests {
         let tone = sine(
             f64::from(SAMPLE_RATE) / 4.0,
             4_096,
+            f64::from(SAMPLE_RATE),
             1.0,
             std::f64::consts::FRAC_PI_4,
         );
@@ -311,7 +293,7 @@ mod tests {
     #[test]
     fn gain_reduction_starts_before_the_peak_reaches_the_output() {
         let ceiling_db = -6.0_f32;
-        let ceiling_linear = 10.0_f32.powf(ceiling_db / 20.0);
+        let ceiling_linear = db_to_linear(ceiling_db);
         let early_impulse = 700;
         let impulse = early_impulse + LOOKAHEAD_FRAMES / 2;
         let mut left = vec![0.0_f32; 2_048];
@@ -391,7 +373,7 @@ mod tests {
 
     #[test]
     fn block_sizes_and_reset_reproduce_the_same_output() {
-        let input: Vec<f32> = sine(220.0, 1_024, 1.5, 0.0);
+        let input = sine(220.0, 1_024, f64::from(SAMPLE_RATE), 1.5, 0.0);
         assert_block_size_and_reset_determinism(
             &input,
             &[1, 16, 17, 32, 256],
@@ -408,7 +390,7 @@ mod tests {
     #[test]
     fn process_does_not_allocate() {
         let mut runtime = LimiterRuntime::new(&compiled(true, 2.0));
-        let mut left = sine(440.0, 256, 1.5, 0.0);
+        let mut left = sine(440.0, 256, f64::from(SAMPLE_RATE), 1.5, 0.0);
         let mut right = left.clone();
         let allocations = crate::test_allocator::count_allocations(|| {
             process(&mut runtime, &mut left, &mut right, -1.0);
