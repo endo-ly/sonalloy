@@ -5,7 +5,7 @@ use crate::runtime::fractional_delay::{
     DelayInterpolationMode, FractionalDelayLine, FractionalDelayReader,
 };
 
-use super::super::dsp::OnePoleState;
+use super::super::dsp::{OnePoleState, one_pole};
 use super::ValueSpan;
 
 const DELAY_TIME_SMOOTHING_SECONDS: f32 = 0.020;
@@ -117,10 +117,11 @@ impl StereoDelayRuntime {
             {
                 return Err(ProcessError::non_finite());
             }
-            self.resolved_delay_frames +=
-                self.smoothing * (target_delay - self.resolved_delay_frames);
+            self.resolved_delay_frames =
+                one_pole(self.resolved_delay_frames, target_delay, self.smoothing);
             for (tap, target) in self.taps.iter_mut().zip(tap_targets) {
-                tap.resolved_delay_frames += self.smoothing * (target - tap.resolved_delay_frames);
+                tap.resolved_delay_frames =
+                    one_pole(tap.resolved_delay_frames, target, self.smoothing);
             }
             let modulation_left = if self.modulation > 0.0 {
                 (0.75 * (std::f32::consts::TAU * self.wow_phase).sin()
@@ -323,40 +324,45 @@ mod tests {
     }
 
     #[test]
-    fn tempo_changes_smooth_every_delay_tap() {
+    fn tempo_changes_glide_every_delay_tap_with_the_time_constant() {
         let mut definition = compiled(DelayFeedbackMode::Stereo, CompiledDelayTime::Beats(0.25));
+        definition.max_delay_frames = 16_000;
         definition.taps = vec![CompiledDelayTap {
             time: CompiledDelayTime::Beats(0.125),
             gain_linear: 0.5,
         }]
         .into_boxed_slice();
         let mut runtime = StereoDelayRuntime::new(&definition, 48_000.0);
-        let mut left = sine(440.0, 4_096);
-        let mut right = sine(660.0, 4_096);
+        let mut left = sine(440.0, 48_000);
+        let mut right = sine(660.0, 48_000);
         runtime
-            .process(
-                span(0.5),
-                span(0.5),
-                120.0,
-                &mut left[..2_048],
-                &mut right[..2_048],
-            )
+            .process(span(0.5), span(0.5), 120.0, &mut left[..1], &mut right[..1])
             .expect("first tempo block processes");
+        let (primary_before, tap_before) = (6_000.0, 3_000.0);
+        assert!((runtime.resolved_delay_frames - primary_before).abs() < 1.0e-3);
+
         runtime
             .process(
                 span(0.5),
                 span(0.5),
                 60.0,
-                &mut left[2_048..],
-                &mut right[2_048..],
+                &mut left[1..2],
+                &mut right[1..2],
             )
-            .expect("second tempo block processes");
-        let maximum = left[1..]
-            .windows(2)
-            .chain(right[1..].windows(2))
-            .map(|window| (window[1] - window[0]).abs())
-            .fold(0.0_f32, f32::max);
-        assert!(maximum < 0.5, "maximum sample step {maximum}");
+            .expect("tempo change processes");
+        let primary_step = (runtime.resolved_delay_frames - primary_before) / primary_before;
+        let tap_step = (runtime.taps[0].resolved_delay_frames - tap_before) / tap_before;
+        assert!(
+            primary_step > 0.0 && primary_step < 0.01,
+            "primary step {primary_step}"
+        );
+        assert!(tap_step > 0.0 && tap_step < 0.01, "tap step {tap_step}");
+
+        runtime
+            .process(span(0.5), span(0.5), 60.0, &mut left[2..], &mut right[2..])
+            .expect("settling block processes");
+        assert!((runtime.resolved_delay_frames - 2.0 * primary_before).abs() < 1.0);
+        assert!((runtime.taps[0].resolved_delay_frames - 2.0 * tap_before).abs() < 1.0);
     }
 
     #[test]
