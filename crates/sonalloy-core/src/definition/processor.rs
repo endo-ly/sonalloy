@@ -12,6 +12,10 @@ use crate::parameter::is_component_id;
 const MAX_CONVOLUTION_PROCESSORS: usize = 2;
 const MAX_DELAY_PROCESSORS: usize = 4;
 pub(crate) const MAX_DELAY_TAPS: usize = 8;
+/// Lowest cutoff accepted by the filter and ladder filter processors.
+pub(crate) const FILTER_CUTOFF_HZ_MIN: f32 = 20.0;
+/// Highest cutoff accepted by the filter and ladder filter processors.
+pub(crate) const FILTER_CUTOFF_HZ_MAX: f32 = 20_000.0;
 
 /// Processor definitions supported by the fixed signal pipeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -987,7 +991,7 @@ fn validate_processor_values(
                 diagnostics,
                 format!("{path}.cutoff_hz"),
                 value.cutoff_hz,
-                20.0..=20_000.0,
+                FILTER_CUTOFF_HZ_MIN..=FILTER_CUTOFF_HZ_MAX,
                 "cutoff_hz must be finite and between 20 and 20000 Hz",
             );
             validate_range(
@@ -1003,7 +1007,7 @@ fn validate_processor_values(
                 diagnostics,
                 format!("{path}.cutoff_hz"),
                 value.cutoff_hz,
-                20.0..=20_000.0,
+                FILTER_CUTOFF_HZ_MIN..=FILTER_CUTOFF_HZ_MAX,
                 "cutoff_hz must be finite and between 20 and 20000 Hz",
             );
             validate_range(

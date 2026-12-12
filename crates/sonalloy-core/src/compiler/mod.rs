@@ -994,6 +994,38 @@ pub(crate) mod tests {
     use crate::diagnostics::{DiagnosticCode, DiagnosticSeverity};
     use crate::parameter::ParameterHandle;
 
+    fn compiled_layer_envelope(
+        definition: &crate::definition::InstrumentDefinition,
+        sample_rate: f64,
+    ) -> super::CompiledAdsr {
+        let result = compile_instrument(
+            definition,
+            &CompileContext {
+                definition_base_dir: ".".into(),
+                process_spec: crate::process::ProcessSpec::new(sample_rate, 64, 0, 2)
+                    .expect("valid spec"),
+            },
+        );
+        result.instrument.expect("definition compiles").layers[0].envelope
+    }
+
+    #[test]
+    fn adsr_declick_floor_prevents_step_and_allows_explicit_bypass() {
+        let mut definition = definition();
+        definition.layers[0].envelope.attack_seconds = 0.0;
+        definition.layers[0].envelope.release_seconds = 0.0;
+
+        definition.layers[0].envelope.declick = true;
+        let declicked = compiled_layer_envelope(&definition, 48_000.0);
+        assert_eq!(declicked.attack_samples, 24);
+        assert_eq!(declicked.release_samples, 24);
+
+        definition.layers[0].envelope.declick = false;
+        let direct = compiled_layer_envelope(&definition, 48_000.0);
+        assert_eq!(direct.attack_samples, 0);
+        assert_eq!(direct.release_samples, 0);
+    }
+
     pub(crate) fn context() -> CompileContext {
         CompileContext {
             definition_base_dir: PathBuf::from("."),

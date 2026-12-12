@@ -3,6 +3,7 @@ use crate::compiler::{
     CompiledProcessorKind, CompiledSourceRef, CompiledVoiceSource, GeneratorOutputMode,
     SourceHandle, cents_to_ratio,
 };
+use crate::definition::FILTER_CUTOFF_HZ_MIN;
 use crate::process::{NoteId, ProcessError, ProcessSpec};
 use crate::runtime::dsp::{cosine_fade_gain, db_to_linear};
 
@@ -1910,8 +1911,8 @@ fn apply_filter_drift(
         return;
     };
     *cutoff = ValueSpan::geometric(
-        (cutoff.start * ratio.start).clamp(20.0, maximum),
-        (cutoff.end * ratio.end).clamp(20.0, maximum),
+        (cutoff.start * ratio.start).clamp(FILTER_CUTOFF_HZ_MIN, maximum),
+        (cutoff.end * ratio.end).clamp(FILTER_CUTOFF_HZ_MIN, maximum),
     );
 }
 

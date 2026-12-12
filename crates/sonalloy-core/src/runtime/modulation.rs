@@ -604,11 +604,6 @@ mod tests {
         assert!((span.value_at(16, 32) - 632.455_5).abs() < 1.0e-3);
         assert!((span.value_at(32, 32) - 20_000.0).abs() < f32::EPSILON);
     }
-}
-
-#[cfg(test)]
-mod span_stepper_tests {
-    use super::ValueSpan;
 
     #[test]
     fn value_span_geometric_stepper_matches_powf_reference() {
