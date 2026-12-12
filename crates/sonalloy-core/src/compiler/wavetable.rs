@@ -101,23 +101,28 @@ pub(crate) fn prepare_wavetable_asset(
     let inverse_stored = planner.plan_fft_inverse(stored_frame_length);
     #[allow(clippy::cast_precision_loss)]
     let scale = 1.0 / frame_length as f32;
+    let mut padded_frames = Vec::with_capacity(frame_count);
+    for source_frame in source.samples.chunks_exact(frame_length) {
+        let mut input = source_frame
+            .iter()
+            .copied()
+            .map(|sample| Complex::new(sample, 0.0))
+            .collect::<Vec<_>>();
+        forward_input.process(&mut input);
+        input[0] = Complex::new(0.0, 0.0);
+        normalize_frame_phase(&mut input, frame_phase_mode, &mut planner)?;
+        padded_frames.push(pad_spectrum(&input, stored_frame_length));
+    }
+    let mut stored = vec![Complex::new(0.0, 0.0); stored_frame_length];
     let mut bands = Vec::with_capacity(band_limits.len());
     for max_harmonic in band_limits {
         let mut frames = Vec::with_capacity(frame_count);
-        for source_frame in source.samples.chunks_exact(frame_length) {
-            let mut input = source_frame
-                .iter()
-                .copied()
-                .map(|sample| Complex::new(sample, 0.0))
-                .collect::<Vec<_>>();
-            forward_input.process(&mut input);
-            input[0] = Complex::new(0.0, 0.0);
-            normalize_frame_phase(&mut input, frame_phase_mode, &mut planner)?;
-            let mut stored = pad_spectrum(&input, stored_frame_length);
+        for padded in &padded_frames {
+            stored.copy_from_slice(padded);
             taper_band(&mut stored, max_harmonic, stored_frame_length);
             inverse_stored.process(&mut stored);
             let mut samples = Vec::with_capacity(stored_frame_length);
-            for value in stored {
+            for value in &stored {
                 let sample = value.re * scale;
                 if !sample.is_finite() {
                     return Err(WavetablePreparationError::Preparation(
