@@ -41,8 +41,12 @@ impl EnvelopeTransferRuntime {
             return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
+        let constant_input_gain = input_gain_db
+            .is_constant()
+            .then(|| db_to_linear(input_gain_db.start));
         for index in 0..frames {
-            let input_gain = db_to_linear(input_gain_db.value_at(index, frames));
+            let input_gain = constant_input_gain
+                .unwrap_or_else(|| db_to_linear(input_gain_db.value_at(index, frames)));
             let floor = floor_db.value_at(index, frames);
             let mix_value = mix.value_at(index, frames);
             let (external_left, external_right) = self.external_input.next(external, index);

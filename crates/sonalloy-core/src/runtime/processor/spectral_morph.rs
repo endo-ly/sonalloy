@@ -129,6 +129,9 @@ impl SpectralMorphRuntime {
         if left.len() != right.len() {
             return Err(ProcessError::invalid_state());
         }
+        let constant_gain = output_gain_db
+            .is_constant()
+            .then(|| db_to_linear(output_gain_db.start));
         for index in 0..left.len() {
             if !left[index].is_finite() || !right[index].is_finite() {
                 return Err(ProcessError::non_finite());
@@ -158,7 +161,8 @@ impl SpectralMorphRuntime {
                     .ok_or(ProcessError::FrameOverflow)?;
             }
             let output_index = self.frames_seen % self.ola_left.len();
-            let gain = db_to_linear(output_gain_db.value_at(index, left.len()));
+            let gain = constant_gain
+                .unwrap_or_else(|| db_to_linear(output_gain_db.value_at(index, left.len())));
             left[index] = self.ola_left[output_index] * gain;
             right[index] = self.ola_right[output_index] * gain;
             self.ola_left[output_index] = 0.0;
@@ -203,7 +207,6 @@ impl SpectralMorphRuntime {
         let carrier_energy = spectrum_energy(&self.carrier_spectrum);
         let carrier_energy_right = spectrum_energy(&self.carrier_spectrum_right);
         let external_energy = spectrum_energy(&self.external_spectrum);
-        let morph = morph.clamp(0.0, 1.0);
         let left_scale = frame_scale(
             carrier_energy,
             external_energy,

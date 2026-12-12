@@ -58,10 +58,13 @@ impl LimiterRuntime {
             return Err(ProcessError::invalid_state());
         }
         let frames = left.len();
+        let constant_input_gain = input_gain_db
+            .is_constant()
+            .then(|| db_to_linear(input_gain_db.start));
         for index in 0..frames {
             let ceiling = ceiling_db.value_at(index, frames);
             let input_gain = input_gain_db.value_at(index, frames);
-            let input_gain_linear = db_to_linear(input_gain);
+            let input_gain_linear = constant_input_gain.unwrap_or_else(|| db_to_linear(input_gain));
             let pre_left = left[index] * input_gain_linear;
             let pre_right = right[index] * input_gain_linear;
             if !ceiling.is_finite()

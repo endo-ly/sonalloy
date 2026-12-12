@@ -66,11 +66,7 @@ impl GateRuntime {
                     (input_left, input_right)
                 };
             let input_level = detector_left.abs().max(detector_right.abs());
-            if !threshold.is_finite()
-                || !range.is_finite()
-                || !input_level.is_finite()
-                || !self.hysteresis_db.is_finite()
-            {
+            if !threshold.is_finite() || !range.is_finite() || !input_level.is_finite() {
                 return Err(ProcessError::non_finite());
             }
             self.detector = attack_release(

@@ -32,7 +32,7 @@ impl FormantProcessorRuntime {
         sample_rate: f32,
         topology: FormantTopologyDefinition,
     ) -> Result<Self, ProcessError> {
-        if profiles.is_empty() || profiles.len() > 8 || !sample_rate.is_finite() {
+        if profiles.is_empty() || profiles.len() > 8 {
             return Err(ProcessError::invalid_state());
         }
         Ok(Self {
@@ -138,7 +138,7 @@ impl FormantProcessorRuntime {
             return Err(ProcessError::non_finite());
         }
         let (first, second, mix) = profile_pair(&self.profiles, position)?;
-        let shift = 2.0_f32.powf(shift_cents / 1200.0);
+        let shift = crate::compiler::cents_to_ratio(shift_cents);
         if !shift.is_finite() || shift <= 0.0 {
             return Err(ProcessError::InvalidFrequency);
         }

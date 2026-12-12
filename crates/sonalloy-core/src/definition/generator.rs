@@ -50,7 +50,7 @@ pub(crate) const OPERATOR_FEEDBACK_MIN: f32 = 0.0;
 pub(crate) const OPERATOR_FEEDBACK_MAX: f32 = 1.0;
 
 /// Shortest attack and release applied when an envelope declares zero duration.
-pub const DEFAULT_DECLICK_FLOOR_SECONDS: f32 = 0.0005;
+pub(crate) const DEFAULT_DECLICK_FLOOR_SECONDS: f32 = 0.0005;
 
 /// Shape of one envelope segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

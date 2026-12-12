@@ -57,7 +57,6 @@ impl ConvolutionRuntime {
     ) -> Result<Self, ProcessError> {
         if ir.prepared_frames == 0
             || ir.stages.is_empty()
-            || !sample_rate.is_finite()
             || (ir.sample_rate - f64::from(sample_rate)).abs() > 0.01
         {
             return Err(ProcessError::invalid_state());

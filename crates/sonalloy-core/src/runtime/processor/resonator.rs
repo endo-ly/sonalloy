@@ -154,7 +154,7 @@ fn process_channel(
             return Err(ProcessError::non_finite());
         }
 
-        let damping_coefficient = damping.clamp(0.0, 1.0) * 0.85;
+        let damping_coefficient = damping * 0.85;
         let delay_frames = compensated_delay(
             channel,
             f64::from(sample_rate),

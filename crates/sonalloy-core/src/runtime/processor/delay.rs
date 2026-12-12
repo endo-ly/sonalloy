@@ -127,7 +127,7 @@ impl StereoDelayRuntime {
         }
         let modulation_scale = MODULATION_DEPTH_SECONDS * self.sample_rate * self.modulation;
         for index in 0..left.len() {
-            let current_feedback = feedback.value_at(index, left.len()).clamp(0.0, 0.95);
+            let current_feedback = feedback.value_at(index, left.len());
             let current_mix = mix.value_at(index, left.len());
             if !current_feedback.is_finite()
                 || !current_mix.is_finite()

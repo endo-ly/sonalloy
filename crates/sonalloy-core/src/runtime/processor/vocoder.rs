@@ -123,10 +123,18 @@ impl VocoderRuntime {
         if left.len() != right.len() {
             return Err(ProcessError::invalid_state());
         }
+        let constant_modulator_gain = modulator_gain_db
+            .is_constant()
+            .then(|| db_to_linear(modulator_gain_db.start));
+        let constant_output_gain = output_gain_db
+            .is_constant()
+            .then(|| db_to_linear(output_gain_db.start));
         for index in 0..left.len() {
-            let modulator_gain = db_to_linear(modulator_gain_db.value_at(index, left.len()));
-            let output_gain = db_to_linear(output_gain_db.value_at(index, left.len()));
-            let mix_value = mix.value_at(index, left.len()).clamp(0.0, 1.0);
+            let modulator_gain = constant_modulator_gain
+                .unwrap_or_else(|| db_to_linear(modulator_gain_db.value_at(index, left.len())));
+            let output_gain = constant_output_gain
+                .unwrap_or_else(|| db_to_linear(output_gain_db.value_at(index, left.len())));
+            let mix_value = mix.value_at(index, left.len());
             if !modulator_gain.is_finite()
                 || !output_gain.is_finite()
                 || !mix_value.is_finite()
@@ -138,43 +146,8 @@ impl VocoderRuntime {
             let (external_left, external_right) = self.external_input.next(external, index);
             let modulator_left = external_left * modulator_gain;
             let modulator_right = external_right * modulator_gain;
-            let mut wet_left = 0.0;
-            let mut wet_right = 0.0;
-            for band in 0..VOCODER_BANDS {
-                let mut modulator_band_left = modulator_left;
-                let mut modulator_band_right = modulator_right;
-                let mut carrier_band_left = left[index];
-                let mut carrier_band_right = right[index];
-                for stage in 0..2 {
-                    modulator_band_left = self.modulator_left[band][stage]
-                        .process(self.coefficients[band], modulator_band_left)?;
-                    modulator_band_right = self.modulator_right[band][stage]
-                        .process(self.coefficients[band], modulator_band_right)?;
-                    carrier_band_left = self.carrier_left[band][stage]
-                        .process(self.coefficients[band], carrier_band_left)?;
-                    carrier_band_right = self.carrier_right[band][stage]
-                        .process(self.coefficients[band], carrier_band_right)?;
-                }
-                let envelope_left = detect_envelope(
-                    modulator_band_left,
-                    &mut self.envelopes_left[band],
-                    &mut self.envelope_low_pass_left[band],
-                    self.envelope_coefficients[band],
-                    self.attack_coeff,
-                    self.release_coeff,
-                )?;
-                let envelope_right = detect_envelope(
-                    modulator_band_right,
-                    &mut self.envelopes_right[band],
-                    &mut self.envelope_low_pass_right[band],
-                    self.envelope_coefficients[band],
-                    self.attack_coeff,
-                    self.release_coeff,
-                )?;
-                let polarity = if band % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-                wet_left += polarity * carrier_band_left * envelope_left;
-                wet_right += polarity * carrier_band_right * envelope_right;
-            }
+            let (mut wet_left, mut wet_right) =
+                self.process_bands(modulator_left, modulator_right, left[index], right[index])?;
 
             let unvoiced_left = detect_unvoiced(
                 modulator_left,
@@ -216,6 +189,53 @@ impl VocoderRuntime {
             }
         }
         Ok(())
+    }
+
+    fn process_bands(
+        &mut self,
+        modulator_left: f32,
+        modulator_right: f32,
+        carrier_left: f32,
+        carrier_right: f32,
+    ) -> Result<(f32, f32), ProcessError> {
+        let mut wet_left = 0.0;
+        let mut wet_right = 0.0;
+        for band in 0..VOCODER_BANDS {
+            let mut modulator_band_left = modulator_left;
+            let mut modulator_band_right = modulator_right;
+            let mut carrier_band_left = carrier_left;
+            let mut carrier_band_right = carrier_right;
+            for stage in 0..2 {
+                modulator_band_left = self.modulator_left[band][stage]
+                    .process(self.coefficients[band], modulator_band_left)?;
+                modulator_band_right = self.modulator_right[band][stage]
+                    .process(self.coefficients[band], modulator_band_right)?;
+                carrier_band_left = self.carrier_left[band][stage]
+                    .process(self.coefficients[band], carrier_band_left)?;
+                carrier_band_right = self.carrier_right[band][stage]
+                    .process(self.coefficients[band], carrier_band_right)?;
+            }
+            let envelope_left = detect_envelope(
+                modulator_band_left,
+                &mut self.envelopes_left[band],
+                &mut self.envelope_low_pass_left[band],
+                self.envelope_coefficients[band],
+                self.attack_coeff,
+                self.release_coeff,
+            )?;
+            let envelope_right = detect_envelope(
+                modulator_band_right,
+                &mut self.envelopes_right[band],
+                &mut self.envelope_low_pass_right[band],
+                self.envelope_coefficients[band],
+                self.attack_coeff,
+                self.release_coeff,
+            )?;
+            let polarity = if band % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+            wet_left += polarity * carrier_band_left * envelope_left;
+            wet_right += polarity * carrier_band_right * envelope_right;
+        }
+        Ok((wet_left, wet_right))
     }
 
     pub(crate) fn reset(&mut self) {
