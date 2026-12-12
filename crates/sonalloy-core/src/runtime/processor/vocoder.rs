@@ -324,13 +324,7 @@ mod tests {
     }
 
     fn sine(frequency: f32, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f32::consts::TAU * frequency * index as f32 / 48_000.0;
-                phase.sin()
-            })
-            .collect()
+        super::super::test_support::sine(f64::from(frequency), frames, 48_000.0, 1.0, 0.0)
     }
 
     fn render(

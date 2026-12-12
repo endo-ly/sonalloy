@@ -30,11 +30,10 @@ fn square(index: usize, amplitude: f32) -> (f32, f32) {
     (value, value)
 }
 
-fn rms(samples: &[f32]) -> f32 {
-    #[allow(clippy::cast_precision_loss)]
-    let count = samples.len() as f32;
-    (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
-}
+#[path = "common/signal.rs"]
+mod signal;
+
+use signal::rms;
 
 fn write_wav(path: &Path, stereo: bool, frames: usize, values: impl Fn(usize) -> (f32, f32)) {
     write_wav_at_sample_rate(path, 48_000, stereo, frames, values);

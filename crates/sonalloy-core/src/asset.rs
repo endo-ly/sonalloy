@@ -1408,14 +1408,8 @@ mod tests {
         )
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn sine(frames: usize, frequency: f64, amplitude: f32, sample_rate: f64) -> Vec<f32> {
-        (0..frames)
-            .map(|frame| {
-                let phase = std::f64::consts::TAU * frequency * frame as f64 / sample_rate;
-                amplitude * phase.sin() as f32
-            })
-            .collect()
+        crate::runtime::processor::test_support::sine(frequency, frames, sample_rate, amplitude, 0.0)
     }
 
     #[allow(clippy::cast_precision_loss)]

@@ -83,14 +83,9 @@ impl StereoDcBlocker {
 #[cfg(test)]
 mod tests {
     use super::{DcBlocker, StereoDcBlocker};
+    use crate::runtime::processor::test_support::rms;
 
     const SAMPLE_RATE: f64 = 48_000.0;
-
-    fn rms(samples: &[f32]) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let count = samples.len() as f32;
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
-    }
 
     #[test]
     fn constant_input_decays_to_zero() {

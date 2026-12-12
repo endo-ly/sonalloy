@@ -1857,26 +1857,26 @@ mod tests {
         let mut continue_runtime = phase_runtime(false);
         prepare(&mut reset_runtime);
         prepare(&mut continue_runtime);
-        let first_note = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 1,
-                note_number: 60,
-                velocity: 127,
-            },
-        }];
-        let _ = process(&mut reset_runtime, 64, 0, &first_note);
-        let _ = process(&mut continue_runtime, 64, 0, &first_note);
-        let retrigger = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 2,
-                note_number: 60,
-                velocity: 127,
-            },
-        }];
-        let reset_audio = process(&mut reset_runtime, 257, 64, &retrigger);
-        let continue_audio = process(&mut continue_runtime, 257, 64, &retrigger);
+        let note_on = |note_id| {
+            [ProcessEvent {
+                sample_offset: 0,
+                kind: ProcessEventKind::NoteOn {
+                    note_id,
+                    note_number: 60,
+                    velocity: 127,
+                },
+            }]
+        };
+        let note_off = |note_id| {
+            [ProcessEvent {
+                sample_offset: 0,
+                kind: ProcessEventKind::NoteOff { note_id },
+            }]
+        };
+        let _ = process(&mut reset_runtime, 64, 0, &note_on(1));
+        let _ = process(&mut continue_runtime, 64, 0, &note_on(1));
+        let reset_audio = process(&mut reset_runtime, 257, 64, &note_on(2));
+        let continue_audio = process(&mut continue_runtime, 257, 64, &note_on(2));
         assert_eq!(reset_runtime.voice_state(0), Some(VoiceState::Active));
         assert_eq!(continue_runtime.voice_state(0), Some(VoiceState::Active));
         // After the 5 ms (240-frame) drain fade finishes, Reset has restarted from phase 0
@@ -1892,67 +1892,19 @@ mod tests {
         let mut triangle =
             phase_runtime_with_waveform(true, crate::definition::OscillatorWaveform::Triangle);
         prepare(&mut triangle);
-        let first_note = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 3,
-                note_number: 60,
-                velocity: 127,
-            },
-        }];
-        let first = process(&mut triangle, 64, 0, &first_note);
-        let note_off = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOff { note_id: 3 },
-        }];
-        let _ = process(&mut triangle, 64, 64, &note_off);
+        let first = process(&mut triangle, 64, 0, &note_on(3));
+        let _ = process(&mut triangle, 64, 64, &note_off(3));
         assert_eq!(triangle.voice_state(0), Some(VoiceState::Idle));
-        let second = process(
-            &mut triangle,
-            64,
-            128,
-            &[ProcessEvent {
-                sample_offset: 0,
-                kind: ProcessEventKind::NoteOn {
-                    note_id: 4,
-                    note_number: 60,
-                    velocity: 127,
-                },
-            }],
-        );
+        let second = process(&mut triangle, 64, 128, &note_on(4));
         for (first, second) in first[0].iter().zip(&second[0]) {
             assert_relative_eq!(*first, *second, epsilon = 1.0e-6);
         }
 
         let mut phase_continues = phase_runtime(false);
         prepare(&mut phase_continues);
-        let note_on = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 5,
-                note_number: 60,
-                velocity: 127,
-            },
-        }];
-        let first = process(&mut phase_continues, 64, 0, &note_on);
-        let note_off = [ProcessEvent {
-            sample_offset: 0,
-            kind: ProcessEventKind::NoteOff { note_id: 5 },
-        }];
-        let _ = process(&mut phase_continues, 64, 64, &note_off);
-        let continued = process(
-            &mut phase_continues,
-            64,
-            128,
-            &[ProcessEvent {
-                sample_offset: 0,
-                kind: ProcessEventKind::NoteOn {
-                    note_id: 6,
-                    note_number: 60,
-                    velocity: 127,
-                },
-            }],
-        );
+        let first = process(&mut phase_continues, 64, 0, &note_on(5));
+        let _ = process(&mut phase_continues, 64, 64, &note_off(5));
+        let continued = process(&mut phase_continues, 64, 128, &note_on(6));
         assert!(
             continued[0]
                 .iter()

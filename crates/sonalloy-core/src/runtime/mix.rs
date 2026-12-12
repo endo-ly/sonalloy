@@ -174,12 +174,7 @@ mod tests {
         MonoPanStepper, StereoPanStepper, constant_power_pan, mix_component, stereo_combined_pan,
     };
     use crate::runtime::modulation::ValueSpan;
-
-    fn rms(samples: &[f32]) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let count = samples.len() as f32;
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
-    }
+    use crate::runtime::processor::test_support::rms;
 
     #[test]
     fn constant_power_pan_has_equal_center_power() {

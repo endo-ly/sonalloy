@@ -867,21 +867,18 @@ fn same_value(left: f32, right: f32) -> bool {
 mod tests {
     use super::{NonlinearStage, WavefolderStage, WaveshaperStage, phase_distortion_phase};
     use crate::runtime::modulation::ValueSpan;
+    use crate::runtime::processor::test_support::sine as test_sine;
 
     const SAMPLE_RATE: f32 = 48_000.0;
 
     fn sine(frequency_hz: f32, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f64::consts::TAU * f64::from(frequency_hz) * index as f64
-                    / f64::from(SAMPLE_RATE);
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    0.6 * phase.sin() as f32
-                }
-            })
-            .collect()
+        test_sine(
+            f64::from(frequency_hz),
+            frames,
+            f64::from(SAMPLE_RATE),
+            0.6,
+            0.0,
+        )
     }
 
     fn amplitudes_at(samples: &[f32], frequencies: &[f32]) -> Vec<f64> {

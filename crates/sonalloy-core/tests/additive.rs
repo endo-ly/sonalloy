@@ -165,11 +165,10 @@ fn assert_finite_and_audible(audio: &RenderedAudio) {
     );
 }
 
-fn rms(samples: &[f32]) -> f32 {
-    #[allow(clippy::cast_precision_loss)]
-    let count = samples.len() as f32;
-    (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
-}
+#[path = "common/signal.rs"]
+mod signal;
+
+use signal::rms;
 
 fn maximum_difference(left: &[f32], right: &[f32]) -> f32 {
     left.iter()

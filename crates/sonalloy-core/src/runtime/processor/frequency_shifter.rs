@@ -173,20 +173,20 @@ impl FrequencyShifterRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::span;
+    use super::super::test_support::{sine as test_sine, span};
     use super::FrequencyShifterRuntime;
     use crate::definition::FrequencyShifterStereoMode;
 
     const SAMPLE_RATE: f32 = 48_000.0;
 
     fn sine(frequency: f32, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f32::consts::TAU * frequency * index as f32 / SAMPLE_RATE;
-                phase.sin()
-            })
-            .collect()
+        test_sine(
+            f64::from(frequency),
+            frames,
+            f64::from(SAMPLE_RATE),
+            1.0,
+            0.0,
+        )
     }
 
     fn energy_at_frequency(samples: &[f32], frequency: f32) -> f32 {

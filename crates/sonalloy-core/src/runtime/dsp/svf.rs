@@ -104,27 +104,13 @@ impl SvfFilter {
 #[cfg(test)]
 mod tests {
     use super::{SvfCoefficients, SvfFilter, SvfMode};
+    use crate::runtime::processor::test_support::{rms, sine as test_sine};
 
     const SAMPLE_RATE: f64 = 48_000.0;
     const FRAMES: usize = 48_000;
 
     fn sine(frequency_hz: f64) -> Vec<f32> {
-        (0..FRAMES)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f64::consts::TAU * frequency_hz * index as f64 / SAMPLE_RATE;
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    phase.sin() as f32
-                }
-            })
-            .collect()
-    }
-
-    fn rms(samples: &[f32]) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let count = samples.len() as f32;
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
+        test_sine(frequency_hz, FRAMES, SAMPLE_RATE, 1.0, 0.0)
     }
 
     fn measured_gain(

@@ -375,27 +375,18 @@ mod tests {
         MonoOversampler, OVERSAMPLER_CHUNK_FRAMES, OversamplingFactor,
         TRUE_PEAK_GROUP_DELAY_FRAMES, TruePeakChannel,
     };
+    use crate::runtime::processor::test_support::{rms, sine as test_sine};
 
     const SAMPLE_RATE: f32 = 48_000.0;
 
     fn sine(frequency_hz: f32, sample_rate: f32, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f64::consts::TAU * f64::from(frequency_hz) * index as f64
-                    / f64::from(sample_rate);
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    phase.sin() as f32
-                }
-            })
-            .collect()
-    }
-
-    fn rms(samples: &[f32]) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let count = samples.len() as f32;
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / count).sqrt()
+        test_sine(
+            f64::from(frequency_hz),
+            frames,
+            f64::from(sample_rate),
+            1.0,
+            0.0,
+        )
     }
 
     fn identity(_: &mut [f32], _: usize) {}

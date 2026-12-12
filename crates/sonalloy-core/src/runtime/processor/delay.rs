@@ -306,7 +306,7 @@ mod tests {
     use crate::parameter::ParameterHandle;
     use crate::runtime::dsp::one_pole_coeff;
 
-    use super::super::test_support::span;
+    use super::super::test_support::{sine as test_sine, span};
 
     fn compiled(mode: DelayFeedbackMode, time: CompiledDelayTime) -> CompiledDelayProcessor {
         CompiledDelayProcessor {
@@ -325,13 +325,7 @@ mod tests {
     }
 
     fn sine(frequency: f32, frames: usize) -> Vec<f32> {
-        (0..frames)
-            .map(|index| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f32::consts::TAU * frequency * index as f32 / 48_000.0;
-                phase.sin() * 0.5
-            })
-            .collect()
+        test_sine(f64::from(frequency), frames, 48_000.0, 0.5, 0.0)
     }
 
     #[test]
