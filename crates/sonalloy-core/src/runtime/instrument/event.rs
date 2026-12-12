@@ -166,33 +166,16 @@ impl RuntimeGeneration {
         request: NoteRequest,
         fade_frames: usize,
     ) -> Result<(), ProcessError> {
-        if self
-            .voices
-            .get(voice_index)
-            .is_some_and(|voice| voice.state() == VoiceState::Idle)
-        {
-            return self
-                .voices
-                .get_mut(voice_index)
-                .ok_or_else(ProcessError::invalid_state)?
-                .start_note(&self.compiled, request, &self.note_layer_selection);
+        if self.voices[voice_index].state() != VoiceState::Idle {
+            let drain_index = select_drain_slot(&self.drain_voices);
+            self.drain_voices[drain_index].reset_to_idle(&self.compiled);
+            std::mem::swap(
+                &mut self.voices[voice_index],
+                &mut self.drain_voices[drain_index],
+            );
+            self.drain_voices[drain_index].start_drain_fade(fade_frames);
         }
-        let drain_index = select_drain_slot(&self.drain_voices)?;
-        self.drain_voices[drain_index].reset_to_idle(&self.compiled);
-        let (voices, drain_voices) = (&mut self.voices, &mut self.drain_voices);
-        if let (Some(voice), Some(drain)) = (
-            voices.get_mut(voice_index),
-            drain_voices.get_mut(drain_index),
-        ) {
-            std::mem::swap(voice, drain);
-        } else {
-            return Err(ProcessError::invalid_state());
-        }
-        self.drain_voices[drain_index].start_drain_fade(fade_frames);
-        self.voices
-            .get_mut(voice_index)
-            .ok_or_else(ProcessError::invalid_state)?
-            .start_note(&self.compiled, request, &self.note_layer_selection)
+        self.voices[voice_index].start_note(&self.compiled, request, &self.note_layer_selection)
     }
 
     fn choke_voice_index(
@@ -536,18 +519,18 @@ impl RuntimeGeneration {
             return Ok(());
         }
         for event in events {
-            let (catalog_revision, parameter, from, to) = match event.kind {
+            let (catalog_revision, parameter, normalized) = match event.kind {
                 ProcessEventKind::ParameterChange {
                     catalog_revision,
                     parameter,
                     normalized,
-                } => (catalog_revision, parameter, normalized, normalized),
+                } => (catalog_revision, parameter, normalized),
                 ProcessEventKind::ParameterRamp {
                     catalog_revision,
                     parameter,
                     to_normalized,
                     ..
-                } => (catalog_revision, parameter, to_normalized, to_normalized),
+                } => (catalog_revision, parameter, to_normalized),
                 _ => continue,
             };
             if catalog_revision != self.compiled.parameter_catalog_revision() {
@@ -559,29 +542,26 @@ impl RuntimeGeneration {
                 },
             )?;
             descriptor
-                .denormalize(from)
-                .map_err(|_| ProcessError::InvalidEventValue)?;
-            descriptor
-                .denormalize(to)
+                .denormalize(normalized)
                 .map_err(|_| ProcessError::InvalidEventValue)?;
         }
         Ok(())
     }
 }
 
-fn select_drain_slot(drains: &[VoiceRuntime]) -> Result<usize, ProcessError> {
-    if let Some(index) = drains
-        .iter()
-        .position(|voice| voice.state() == VoiceState::Idle)
-    {
-        return Ok(index);
-    }
+/// Pick an idle drain slot, or the drain that is closest to finishing its fade.
+fn select_drain_slot(drains: &[VoiceRuntime]) -> usize {
     drains
         .iter()
-        .enumerate()
-        .min_by_key(|(_, voice)| voice.fade_out_remaining())
-        .map(|(index, _)| index)
-        .ok_or_else(ProcessError::invalid_state)
+        .position(|voice| voice.state() == VoiceState::Idle)
+        .unwrap_or_else(|| {
+            drains
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, voice)| voice.fade_out_remaining())
+                .map(|(index, _)| index)
+                .expect("the drain pool is allocated with at least one voice")
+        })
 }
 
 fn zone_matches(zone: &CompiledSampleZone, note_number: u8, velocity: u8) -> bool {

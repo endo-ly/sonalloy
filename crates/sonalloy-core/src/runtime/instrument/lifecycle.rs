@@ -702,15 +702,6 @@ impl InstrumentRuntime {
         ];
         let external = ExternalAudioBlock::new(&external_channels[..input.len().min(2)]);
         self.process_global_span(context.tempo_bpm, external, cursor, end)?;
-        for index in cursor..end {
-            let (left, right) = self
-                .dc_blocker
-                .as_mut()
-                .ok_or(ProcessError::NotPrepared)?
-                .process(self.mix_left[index], self.mix_right[index]);
-            self.mix_left[index] = left;
-            self.mix_right[index] = right;
-        }
         let (left_channels, right_channels) = block.output.split_at_mut(1);
         let left = left_channels
             .first_mut()
@@ -722,6 +713,7 @@ impl InstrumentRuntime {
             .ok_or_else(ProcessError::invalid_state)?;
         left.copy_from_slice(&self.mix_left[cursor..end]);
         right.copy_from_slice(&self.mix_right[cursor..end]);
+        self.apply_dc_blocker(block.output, cursor, end)?;
         Ok(end)
     }
 
