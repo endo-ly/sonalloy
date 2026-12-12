@@ -154,18 +154,18 @@ fn process_channel(
             return Err(ProcessError::non_finite());
         }
 
+        let damping_coefficient = damping.clamp(0.0, 1.0) * 0.85;
         let delay_frames = compensated_delay(
             channel,
             f64::from(sample_rate),
             f64::from(frequency),
-            f64::from(damping),
+            f64::from(damping_coefficient),
         )?
         .clamp(1.0, f64::from(max_delay));
         #[allow(clippy::cast_possible_truncation)]
         let delayed = channel
             .delay
             .read_with(&mut channel.reader, delay_frames as f32)?;
-        let damping_coefficient = damping.clamp(0.0, 1.0) * 0.85;
         channel.damping_state =
             (1.0 - damping_coefficient) * delayed + damping_coefficient * channel.damping_state;
         let dc_free = channel.dc_blocker.process(channel.damping_state);
@@ -185,11 +185,12 @@ fn compensated_delay(
     channel: &ResonatorChannel,
     sample_rate: f64,
     frequency: f64,
-    damping: f64,
+    damping_coefficient: f64,
 ) -> Result<f64, ProcessError> {
     let omega = std::f64::consts::TAU * frequency / sample_rate;
-    let coefficient = damping.clamp(0.0, 1.0) * 0.85;
-    let phase_delay = (coefficient * omega.sin()).atan2(1.0 - coefficient * omega.cos()) / omega;
+    let phase_delay = (damping_coefficient * omega.sin())
+        .atan2(1.0 - damping_coefficient * omega.cos())
+        / omega;
     let dc_delay = -channel.dc_blocker.phase_lead_rad(omega) / omega;
     let target = sample_rate / frequency - phase_delay - dc_delay;
     let mut delay = target;

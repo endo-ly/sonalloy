@@ -59,8 +59,8 @@ impl ExternalInputDelay {
         self.position = 0;
     }
 
-    pub(crate) fn buffer_bytes(&self) -> usize {
-        (self.left.capacity() + self.right.capacity()) * std::mem::size_of::<f32>()
+    pub(crate) fn buffer_bytes_for_delay(delay_frames: usize) -> usize {
+        delay_frames * 2 * std::mem::size_of::<f32>()
     }
 }
 

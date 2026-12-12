@@ -30,12 +30,33 @@ pub(crate) struct StereoDelayRuntime {
     high_pass_coeff: f32,
     drive: f32,
     modulation: f32,
-    feedback_low_pass_left: OnePoleState,
-    feedback_low_pass_right: OnePoleState,
-    feedback_high_pass_left: OnePoleState,
-    feedback_high_pass_right: OnePoleState,
+    feedback_left: DelayFeedbackFilter,
+    feedback_right: DelayFeedbackFilter,
     wow_phase: f32,
     flutter_phase: f32,
+}
+
+#[derive(Default)]
+struct DelayFeedbackFilter {
+    low_pass: OnePoleState,
+    high_pass: OnePoleState,
+}
+
+impl DelayFeedbackFilter {
+    fn process(
+        &mut self,
+        input: f32,
+        low_pass_coeff: f32,
+        high_pass_coeff: f32,
+    ) -> Result<f32, ProcessError> {
+        let low = self.low_pass.process_lp(input, low_pass_coeff);
+        ProcessError::finite(self.high_pass.process_hp(low, high_pass_coeff))
+    }
+
+    fn reset(&mut self) {
+        self.low_pass.reset();
+        self.high_pass.reset();
+    }
 }
 
 struct CompiledDelayTapRuntime {
@@ -74,10 +95,8 @@ impl StereoDelayRuntime {
             high_pass_coeff: compiled.high_pass_coeff,
             drive: compiled.drive,
             modulation: compiled.modulation,
-            feedback_low_pass_left: OnePoleState::default(),
-            feedback_low_pass_right: OnePoleState::default(),
-            feedback_high_pass_left: OnePoleState::default(),
-            feedback_high_pass_right: OnePoleState::default(),
+            feedback_left: DelayFeedbackFilter::default(),
+            feedback_right: DelayFeedbackFilter::default(),
             wow_phase: 0.0,
             flutter_phase: 0.0,
         }
@@ -123,50 +142,39 @@ impl StereoDelayRuntime {
                 tap.resolved_delay_frames =
                     one_pole(tap.resolved_delay_frames, target, self.smoothing);
             }
-            let modulation_left = if self.modulation > 0.0 {
-                (0.75 * (std::f32::consts::TAU * self.wow_phase).sin()
-                    + 0.25 * (std::f32::consts::TAU * self.flutter_phase).sin())
-                    * modulation_scale
-            } else {
-                0.0
-            };
-            let modulation_right = if self.modulation > 0.0 {
-                (0.75 * (std::f32::consts::TAU * self.wow_phase).cos()
-                    + 0.25 * (std::f32::consts::TAU * self.flutter_phase).cos())
-                    * modulation_scale
-            } else {
-                0.0
-            };
+            let (modulation_left, modulation_right) = self.modulation_offsets(modulation_scale);
+            let max_delay = max_delay_frames(&self.left);
             let primary_left = read_clamped(
                 &self.left,
                 &mut self.left_reader,
                 self.resolved_delay_frames,
                 modulation_left,
+                max_delay,
             )?;
             let primary_right = read_clamped(
                 &self.right,
                 &mut self.right_reader,
                 self.resolved_delay_frames,
                 modulation_right,
+                max_delay,
             )?;
-            let mut wet_left = primary_left;
-            let mut wet_right = primary_right;
-            for tap in &self.taps {
-                wet_left += read_clamped(
-                    &self.left,
-                    &mut self.left_reader,
-                    tap.resolved_delay_frames,
-                    modulation_left,
-                )? * tap.gain_linear;
-                wet_right += read_clamped(
-                    &self.right,
-                    &mut self.right_reader,
-                    tap.resolved_delay_frames,
-                    modulation_right,
-                )? * tap.gain_linear;
-            }
-            let shaped_left = self.shape_feedback(primary_left, true)?;
-            let shaped_right = self.shape_feedback(primary_right, false)?;
+            let (wet_left, wet_right) = self.sum_taps(
+                primary_left,
+                primary_right,
+                modulation_left,
+                modulation_right,
+                max_delay,
+            )?;
+            let shaped_left = self.feedback_left.process(
+                primary_left,
+                self.low_pass_coeff,
+                self.high_pass_coeff,
+            )?;
+            let shaped_right = self.feedback_right.process(
+                primary_right,
+                self.low_pass_coeff,
+                self.high_pass_coeff,
+            )?;
             let saturated_left = saturate_feedback(shaped_left * current_feedback, self.drive);
             let saturated_right = saturate_feedback(shaped_right * current_feedback, self.drive);
             let (write_left, write_right) = match self.feedback_mode {
@@ -193,25 +201,43 @@ impl StereoDelayRuntime {
         Ok(())
     }
 
-    fn shape_feedback(&mut self, input: f32, left_channel: bool) -> Result<f32, ProcessError> {
-        let (low_pass, high_pass) = if left_channel {
-            (
-                &mut self.feedback_low_pass_left,
-                &mut self.feedback_high_pass_left,
-            )
-        } else {
-            (
-                &mut self.feedback_low_pass_right,
-                &mut self.feedback_high_pass_right,
-            )
-        };
-        let low = low_pass.process_lp(input, self.low_pass_coeff);
-        let high = high_pass.process_hp(low, self.high_pass_coeff);
-        if high.is_finite() {
-            Ok(high)
-        } else {
-            Err(ProcessError::non_finite())
+    fn modulation_offsets(&self, scale: f32) -> (f32, f32) {
+        if self.modulation <= 0.0 {
+            return (0.0, 0.0);
         }
+        let (wow_sin, wow_cos) = (std::f32::consts::TAU * self.wow_phase).sin_cos();
+        let (flutter_sin, flutter_cos) = (std::f32::consts::TAU * self.flutter_phase).sin_cos();
+        (
+            (0.75 * wow_sin + 0.25 * flutter_sin) * scale,
+            (0.75 * wow_cos + 0.25 * flutter_cos) * scale,
+        )
+    }
+
+    fn sum_taps(
+        &mut self,
+        mut wet_left: f32,
+        mut wet_right: f32,
+        modulation_left: f32,
+        modulation_right: f32,
+        max_delay: f32,
+    ) -> Result<(f32, f32), ProcessError> {
+        for tap in &self.taps {
+            wet_left += read_clamped(
+                &self.left,
+                &mut self.left_reader,
+                tap.resolved_delay_frames,
+                modulation_left,
+                max_delay,
+            )? * tap.gain_linear;
+            wet_right += read_clamped(
+                &self.right,
+                &mut self.right_reader,
+                tap.resolved_delay_frames,
+                modulation_right,
+                max_delay,
+            )? * tap.gain_linear;
+        }
+        Ok((wet_left, wet_right))
     }
 
     pub(crate) fn reset(&mut self) {
@@ -224,10 +250,8 @@ impl StereoDelayRuntime {
             tap.resolved_delay_frames = 0.0;
         }
         self.initialized = false;
-        self.feedback_low_pass_left.reset();
-        self.feedback_low_pass_right.reset();
-        self.feedback_high_pass_left.reset();
-        self.feedback_high_pass_right.reset();
+        self.feedback_left.reset();
+        self.feedback_right.reset();
         self.wow_phase = 0.0;
         self.flutter_phase = 0.0;
     }
@@ -237,9 +261,9 @@ impl StereoDelayRuntime {
             CompiledDelayTime::Seconds(seconds) => seconds,
             CompiledDelayTime::Beats(beats) => beats * 60.0 / tempo_bpm,
         };
-        let capacity = self.left.capacity().saturating_sub(3);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-        let frames = (seconds * f64::from(self.sample_rate)).clamp(1.0, capacity as f64) as f32;
+        let maximum = f64::from(max_delay_frames(&self.left));
+        #[allow(clippy::cast_possible_truncation)]
+        let frames = (seconds * f64::from(self.sample_rate)).clamp(1.0, maximum) as f32;
         if frames.is_finite() {
             Ok(frames)
         } else {
@@ -248,14 +272,20 @@ impl StereoDelayRuntime {
     }
 }
 
+fn max_delay_frames(line: &FractionalDelayLine) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    {
+        line.capacity().saturating_sub(3) as f32
+    }
+}
+
 fn read_clamped(
     line: &FractionalDelayLine,
     reader: &mut FractionalDelayReader,
     delay_frames: f32,
     modulation: f32,
+    maximum: f32,
 ) -> Result<f32, ProcessError> {
-    #[allow(clippy::cast_precision_loss)]
-    let maximum = line.capacity().saturating_sub(3) as f32;
     line.read_with(reader, (delay_frames + modulation).clamp(1.0, maximum))
 }
 

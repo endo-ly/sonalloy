@@ -84,8 +84,10 @@ impl ConvolutionRuntime {
         if left.len() != right.len() {
             return Err(ProcessError::invalid_state());
         }
+        let constant_gain = gain_db.is_constant().then(|| db_to_linear(gain_db.start));
         for index in 0..left.len() {
-            let gain = db_to_linear(gain_db.value_at(index, left.len()));
+            let gain = constant_gain
+                .unwrap_or_else(|| db_to_linear(gain_db.value_at(index, left.len())));
             let mix = mix.value_at(index, left.len());
             if !gain.is_finite() || !mix.is_finite() {
                 return Err(ProcessError::non_finite());

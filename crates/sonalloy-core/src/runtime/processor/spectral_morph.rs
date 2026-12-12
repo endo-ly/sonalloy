@@ -107,37 +107,15 @@ impl SpectralMorphRuntime {
         let mut planner = RealFftPlanner::<f32>::new();
         let forward = planner.plan_fft_forward(SPECTRAL_MORPH_FFT_SIZE);
         let inverse = planner.plan_fft_inverse(SPECTRAL_MORPH_FFT_SIZE);
-        Self::with_plans(&forward, &inverse, alignment_frames, 48_000.0).runtime_buffer_bytes()
-    }
-
-    fn runtime_buffer_bytes(&self) -> usize {
-        let float_bytes = [
-            &self.analysis_window,
-            &self.synthesis_window,
-            &self.carrier_history,
-            &self.carrier_history_right,
-            &self.external_history,
-            &self.ola_left,
-            &self.ola_right,
-            &self.forward_input,
-            &self.inverse_output,
-        ]
-        .into_iter()
-        .map(|buffer| buffer.capacity() * std::mem::size_of::<f32>())
-        .sum::<usize>();
-        let complex_bytes = [
-            &self.carrier_spectrum,
-            &self.carrier_spectrum_right,
-            &self.external_spectrum,
-            &self.inverse_spectrum,
-            &self.inverse_spectrum_right,
-            &self.forward_scratch,
-            &self.inverse_scratch,
-        ]
-        .into_iter()
-        .map(|buffer| buffer.capacity() * std::mem::size_of::<Complex<f32>>())
-        .sum::<usize>();
-        float_bytes + complex_bytes + self.external_input.buffer_bytes()
+        let bin_count = SPECTRAL_MORPH_FFT_SIZE / 2 + 1;
+        // 2 windows + 3 histories + 2 OLA (4x) + forward_input + inverse_output = 15 * FFT_SIZE
+        let float_elements = SPECTRAL_MORPH_FFT_SIZE * 15;
+        // 5 spectrum buffers + forward/inverse scratch
+        let complex_elements =
+            bin_count * 5 + forward.get_scratch_len() + inverse.get_scratch_len();
+        float_elements * std::mem::size_of::<f32>()
+            + complex_elements * std::mem::size_of::<Complex<f32>>()
+            + ExternalInputDelay::buffer_bytes_for_delay(alignment_frames)
     }
 
     pub(crate) fn process(

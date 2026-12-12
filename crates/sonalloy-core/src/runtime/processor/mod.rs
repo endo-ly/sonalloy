@@ -837,7 +837,7 @@ impl StereoProcessorChain {
                     #[allow(clippy::cast_possible_truncation)]
                     let sample_rate = spec.sample_rate as f32;
                     runtime.push(StereoProcessorRuntime::FrequencyShifter(Box::new(
-                        FrequencyShifterRuntime::new(value.stereo_mode, sample_rate)?,
+                        FrequencyShifterRuntime::new(value.stereo_mode, sample_rate),
                     )));
                 }
                 CompiledProcessorKind::Delay(value) => {

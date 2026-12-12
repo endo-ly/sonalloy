@@ -6,8 +6,7 @@ use crate::runtime::external_audio::{ExternalAudioBlock, ExternalInputDelay};
 use super::super::dsp::{BiquadCoefficients, BiquadState, flush_denormal};
 use super::ValueSpan;
 
-#[allow(clippy::excessive_precision)]
-const CASCADE_BANDWIDTH_CORRECTION: f32 = 1.553_773_97;
+const CASCADE_BANDWIDTH_CORRECTION: f32 = 1.553_774;
 const UNVOICED_HIGH_PASS_HZ: f32 = 5_500.0;
 const UNVOICED_ENVELOPE_HZ: f32 = 80.0;
 const UNVOICED_GAIN: f32 = 1.4;
