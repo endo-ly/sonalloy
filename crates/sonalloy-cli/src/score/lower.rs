@@ -155,6 +155,9 @@ fn expand_declared_events(doc: &Value, builder: &mut Builder<'_>) -> Result<()> 
         )?;
         if let Some(events) = section.get("events") {
             for (i, event) in array(events, name)?.iter().enumerate() {
+                if super::is_extension_event(event) {
+                    continue;
+                }
                 let path = format!("sections.{name}.events[{i}]");
                 resolve::event_kind(event, &path)?;
                 builder.event_targets(event, &path)?;
@@ -572,6 +575,9 @@ impl Builder<'_> {
         let mut transforms = Vec::new();
         if let Some(events) = s.value.get("events") {
             for (i, v) in array(events, &path)?.iter().enumerate() {
+                if super::is_extension_event(v) {
+                    continue;
+                }
                 let p = format!("{path}.events[{i}]");
                 resolve::event_kind(v, &p)?;
                 if matches!(v["kind"].as_str(), Some("silence" | "dynamics")) {

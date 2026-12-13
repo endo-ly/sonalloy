@@ -784,7 +784,9 @@ fn validate_sections(sections: &Value) -> Result<()> {
             && !events.is_null()
         {
             for (i, e) in array(events, &path)?.iter().enumerate() {
-                event(e, &format!("{path}.events[{i}]"))?;
+                if !super::is_extension_event(e) {
+                    event(e, &format!("{path}.events[{i}]"))?;
+                }
             }
         }
     }
@@ -1123,6 +1125,19 @@ fn validate_bar_condition(v: &Value, path: &str) -> Result<()> {
     Ok(())
 }
 
+fn require_trigger_note(doc: &Value, id: &str, path: &str) -> Result<()> {
+    let has_trigger = doc["instruments"][id].get("trigger_note_midi").is_some();
+    if !has_trigger {
+        return Err(Error::new(
+            path,
+            format!(
+                "instrument `{id}` requires `instruments.{id}.trigger_note_midi` for drums or hit events"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn instrument_exists(doc: &Value, id: &str) -> bool {
     doc.get("instruments").and_then(|v| v.get(id)).is_some()
 }
@@ -1154,6 +1169,7 @@ fn validate_drums_map(doc: &Value, value: &Value, path: &str) -> Result<()> {
                                 format!("undefined instrument {id}"),
                             ));
                         }
+                        require_trigger_note(doc, id, &format!("{ep}.{id}"))?;
                         if pattern.is_null() {
                             return Err(Error::new(
                                 format!("{ep}.{id}"),
@@ -1174,6 +1190,7 @@ fn validate_drums_map(doc: &Value, value: &Value, path: &str) -> Result<()> {
                 if !instrument_exists(doc, key) {
                     return Err(Error::new(&p, format!("undefined instrument {key}")));
                 }
+                require_trigger_note(doc, key, &p)?;
                 if item.is_null() {
                     continue;
                 }
@@ -1211,6 +1228,7 @@ fn validate_drums_value(doc: &Value, value: &Value, path: &str) -> Result<()> {
     validate_drums_map(doc, value, path)
 }
 
+#[allow(clippy::too_many_lines)]
 fn validate_section_references(doc: &Value, section: &Value, path: &str) -> Result<()> {
     if let Some(parts) = section.get("parts") {
         for (name, part) in object(parts, &format!("{path}.parts"))? {
@@ -1256,6 +1274,9 @@ fn validate_section_references(doc: &Value, section: &Value, path: &str) -> Resu
     }
     if let Some(list) = section.get("events") {
         for (i, entry) in array(list, path)?.iter().enumerate() {
+            if super::is_extension_event(entry) {
+                continue;
+            }
             let p = format!("{path}.events[{i}]");
             event_kind(entry, &p)?;
             let kind = text_field(entry, "kind", &p)?;
@@ -1276,10 +1297,20 @@ fn validate_section_references(doc: &Value, section: &Value, path: &str) -> Resu
                             required(entry, "instrument", &p)?,
                             &format!("{p}.instrument"),
                         )?;
+                        require_trigger_note(
+                            doc,
+                            string(required(entry, "instrument", &p)?, &p)?,
+                            &format!("{p}.instrument"),
+                        )?;
                     }
                     Value::Array(ids) => {
                         for (j, id) in ids.iter().enumerate() {
                             check_instrument(id, &format!("{p}.instrument[{j}]"))?;
+                            require_trigger_note(
+                                doc,
+                                string(id, &p)?,
+                                &format!("{p}.instrument[{j}]"),
+                            )?;
                         }
                     }
                     _ => {}

@@ -32,7 +32,7 @@ meta:
 - `reference_octave`: 音符 `1` が属する既定オクターブ（省略時 `4`、C4＝MIDI ノート 60、`-1..=9`）
 - `gate`: 生成音符の基本音価へ掛ける倍率（0 より大きく 1 以下、省略時 `1`）
 - `fade_out_seconds`: 楽曲全体のフェードアウト秒数（0 以上、省略時 `0`）
-- `master`: 記述する場合は `target_lufs`（`-70.0..=-5.0`）と `max_true_peak_db`（`-9.0..=0.0`）が必須。`target_lra_lu`（`>= 0.0`）は任意。これらは完成目標であり、`mix.master`（9 章）とは区別する
+- `master`: 記述する場合は `target_lufs`（`-70.0..=-5.0`）と `max_true_peak_db`（`-9.0..=0.0`）が必須。`target_lra_lu`（`>= 0.0`）は任意。これらは完成目標である
 - `sample_rate`、`block_size`、`tail_seconds`、出力先は実行条件であり楽譜には持たせない
 
 `form` の各項目は `{section, bars, tonic}` を必須とし、`scale`、`bpm`、`meter`、`last_bar_quarters`、`swing` を追加できる。テンポと拍子は曲頭で `meta` の値を採用し、`form` で変更した場合は後続セクションにも引き継ぐ。
@@ -442,7 +442,6 @@ sections:
 | `slice_items`  | `[start, end]`。参照 `phrase` の展開後の要素から両端を含む範囲だけを使う             | 任意 |
 | `tonic`        | 主音の上書き（2.2）                                                                  | 任意 |
 | `transpose`    | 半音単位の移調。音高を計算した後に加える                                             | 任意 |
-| `lyrics`       | 未実装の拡張（10 章）                                                                | 任意 |
 
 弱起を除いたフレーズの長さは、`at_bar` からセクション終端までの残余長と一致しなければならない。`loop: true` では残余長がフレーズ長の整数倍でなければならず、弱起は最初の 1 回だけ鳴らす。`slice_items` で最初の要素を含めない場合、弱起は使わない。
 
@@ -538,7 +537,7 @@ instruments:
 | `automation`       | `instrument`, `parameter` または `control`, `from_value`, `to_value`, `duration_*` | —                                                                                   | 音源 Parameter または演奏コントロールの線形変化                                                                                                                        |
 
 - `automation` は `parameter`（内蔵音源専用、正規化空間で線形補間）または `control`（`mod_wheel`・`aftertouch`: 0〜1、`pitch_bend`: −1〜1、`cc:N` は10.2の無視対象）を指定する。`at` から 1/64 四分音符ごとと終端に点を生成し、丸め後の同値連続送信は省く。区間内に同一楽器・同一コントロールの別制御があればエラー。
-- 同時刻イベントはソース定義順を保持し、Note Off → Control → Note On の優先順位を適用する。
+- 同時刻イベントはソース定義順を保持し、Note Off → Sustain Pedal → Control → Note On の優先順位を適用する。
 - 展開順序：パート・ペダル・ドラム・イベント生成 → `silence` → `dynamics`（合成 Velocity の 1〜127 クランプ）→ `timing_offset_steps`。
 - `drums` と `hit` は対象楽器の `trigger_note_midi`（0〜127）を必須とする。
 
@@ -588,7 +587,7 @@ Scoreには、Sonalloy以外のツールが独自に使う項目が含まれる�
 - イベント種別: `articulation`、`cc`、`breath`、`voice_dynamics`、`voice_style`
 - `automation.control` の `cc:N`（Nは0〜127の10進整数）。`mod_wheel`・`aftertouch`・`pitch_bend` は従来どおり演奏に使う
 
-`source` だけ、または `audio: true` だけを持つ楽器は音楽構造だけを残して演奏対象から外し、その `audio_input` の参照元も外す。`instruments.<id>.sound` と `sections.<name>.notes` は読み飛ばしの対象ではなく、表示用の文字列として検証する。
+`source`・`audio: true`・`kit` のいずれかだけを持つ楽器は音楽構造だけを残して演奏対象から外し、その `audio_input` の参照元も外す。`instruments.<id>.sound` と `sections.<name>.notes` は読み飛ばしの対象ではなく、表示用の文字列として検証する。
 
 
 ### 10.3 フィールド契約・文法一覧
@@ -610,7 +609,7 @@ Scoreには、Sonalloy以外のツールが独自に使う項目が含まれる�
 | `phrases` の要素                                         | 文字列、`{use,items,shift_steps}`                                                                                                                                                                                | フレーズ文字列と参照挿入                                                             |
 | `instruments.<id>` | `preset / definition / external`, `gain_db,pan,role,sound,register,octave,gate,articulations,swing,timing_offset_steps,trigger_note_midi,bass_floor_midi,bass_ceiling_midi,audio_input` | 音源と演奏設定。`source,effects,kit,audio`は解釈しない |
 | `instruments.<id>.articulations`                         | `accent{velocity}`, `staccato{gate,velocity}`, `tenuto{gate,velocity}`                                                                                                                                           | 奏法記号の効き方                                                                     |
-| `events[]`                                               | `kind,at,instrument,phrase,slice_steps,take_notes,velocity,register,octave,tonic,transpose,duration_*,except_instruments,from,to,down,value,name,number,parameter,control,native_value,from_value,to_value`      | スポット発音・区間演出・演奏制御（`breath,voice_dynamics,voice_style` は未実装拡張） |
+| `events[]`                                               | `kind,at,instrument,phrase,slice_steps,take_notes,velocity,register,octave,tonic,transpose,duration_*,except_instruments,from,to,down,value,parameter,control,native_value,from_value,to_value`      | スポット発音・区間演出・演奏制御（`articulation,cc,breath,voice_dynamics,voice_style` は解釈しない） |
 | `notes`                                                  | UTF-8 文字列                                                                                                                                                                                                     | 制作ノート（再生に影響しない）                                                       |
 
 上表はフィールドの所在一覧であり、組合せと排他関係は各章の定義に従う。
