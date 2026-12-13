@@ -1,27 +1,22 @@
 meta:
-  title: "Pulse Gate Sequence preview"
+  title: Pulse Gate Sequence preview
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 2
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 2
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "7"
-        velocity: 100
+    parts:
+      preview:
+        instrument: preview
+        phrase:
+        - 1@100:28 .:4
 instruments:
   preview:
-    preset: "SEQ/002-pulse-gate-sequence"
+    preset: SEQ/002-pulse-gate-sequence

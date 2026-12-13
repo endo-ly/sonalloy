@@ -362,6 +362,9 @@ pub(crate) fn print_failure(json: bool, failure: &CliFailure) {
                 if let Some(occurrence) = context.occurrence {
                     eprintln!("  occurrence: {occurrence}");
                 }
+                if let Some(form_index) = context.form_index {
+                    eprintln!("  form_index: {form_index}");
+                }
                 if let Some(time_seconds) = context.time_seconds {
                     eprintln!("  time_seconds: {time_seconds:.6}");
                 }

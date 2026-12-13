@@ -181,9 +181,12 @@ pub struct DiagnosticContext {
     /// Section name associated with a render failure.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
-    /// One-based occurrence number in the Score form.
+    /// One-based count among form entries with the same section name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub occurrence: Option<usize>,
+    /// One-based position in the entire form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub form_index: Option<usize>,
     /// Estimated position on the original Score timeline in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_seconds: Option<f64>,

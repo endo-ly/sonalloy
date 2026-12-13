@@ -1,123 +1,134 @@
 meta:
-  title: "Midfill Chord Pluck preview"
+  title: Midfill Chord Pluck preview
   bpm: 128
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 2
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 2
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "1"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "b3"
-        duration_quarters: "1"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "5"
-        duration_quarters: "1"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "b7,"
-        duration_quarters: "1"
-        velocity: 118
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "2"
-        duration_quarters: "1"
-        velocity: 118
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "4"
-        duration_quarters: "1"
-        velocity: 118
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "4,"
-        duration_quarters: "1"
-        velocity: 108
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "6,"
-        duration_quarters: "1"
-        velocity: 108
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "1"
-        velocity: 108
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "5,"
-        duration_quarters: "3/2"
-        velocity: 122
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "7,"
-        duration_quarters: "3/2"
-        velocity: 122
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "2"
-        duration_quarters: "3/2"
-        velocity: 122
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "5"
-        duration_quarters: "3/2"
-        velocity: 122
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 118
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 118
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 118
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 108
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 108
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 108
+    - kind: phrase
+      instrument: preview
+      phrase: p17
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 122
+    - kind: phrase
+      instrument: preview
+      phrase: p19
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 122
+    - kind: phrase
+      instrument: preview
+      phrase: p21
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 122
+    - kind: phrase
+      instrument: preview
+      phrase: p23
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 122
+phrases:
+  p1:
+  - '1:4'
+  p3:
+  - b3:4
+  p5:
+  - '5:4'
+  p7:
+  - b7,:4
+  p9:
+  - '2:4'
+  p11:
+  - '4:4'
+  p13:
+  - 4,:4
+  p15:
+  - 6,:4
+  p17:
+  - 5,:6
+  p19:
+  - 7,:6
+  p21:
+  - '2:6'
+  p23:
+  - '5:6'
 instruments:
   preview:
-    preset: "KEYS/011-midfill-chord-pluck"
+    preset: KEYS/011-midfill-chord-pluck

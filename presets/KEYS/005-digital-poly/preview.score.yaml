@@ -1,83 +1,91 @@
 meta:
-  title: "Digital Poly preview"
+  title: Digital Poly preview
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 1
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 1
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "3/2"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "3"
-        duration_quarters: "3/2"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "5"
-        duration_quarters: "3/2"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "7"
-        duration_quarters: "3/2"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "2"
-        duration_quarters: "3/2"
-        velocity: 105
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "4"
-        duration_quarters: "3/2"
-        velocity: 105
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "6"
-        duration_quarters: "3/2"
-        velocity: 105
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "1'"
-        duration_quarters: "3/2"
-        velocity: 105
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 105
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 105
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 105
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 105
+phrases:
+  p1:
+  - '1:6'
+  p3:
+  - '3:6'
+  p5:
+  - '5:6'
+  p7:
+  - '7:6'
+  p9:
+  - '2:6'
+  p11:
+  - '4:6'
+  p13:
+  - '6:6'
+  p15:
+  - 1':6
 instruments:
   preview:
-    preset: "KEYS/005-digital-poly"
+    preset: KEYS/005-digital-poly

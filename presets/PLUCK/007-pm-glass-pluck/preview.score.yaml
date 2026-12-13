@@ -1,131 +1,137 @@
 meta:
-  title: "PM Glass Pluck preview"
+  title: PM Glass Pluck preview
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 4
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 4
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "3/2"
-        velocity: 45
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "1"
-        duration_quarters: "3/2"
-        velocity: 85
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "3/2"
-        velocity: 127
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "1"
-        duration_quarters: "3/8"
-        velocity: 92
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "5/2"
-        degree: "3"
-        duration_quarters: "3/8"
-        velocity: 76
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "5"
-        duration_quarters: "3/8"
-        velocity: 105
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "7/2"
-        degree: "7"
-        duration_quarters: "3/8"
-        velocity: 86
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "0"
-        degree: "1'"
-        duration_quarters: "3/8"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "1/2"
-        degree: "5"
-        duration_quarters: "3/8"
-        velocity: 78
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "1"
-        degree: "3"
-        duration_quarters: "3/8"
-        velocity: 98
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "3/2"
-        degree: "2"
-        duration_quarters: "3/8"
-        velocity: 82
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "2"
-        degree: "1"
-        duration_quarters: "11/8"
-        velocity: 90
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "2"
-        degree: "3"
-        duration_quarters: "11/8"
-        velocity: 90
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "0"
-        degree: "1'"
-        duration_quarters: "3"
-        velocity: 100
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 45
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 85
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 127
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 92
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 2
+        offset_quarters: 5/2
+      velocity: 76
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 105
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 2
+        offset_quarters: 7/2
+      velocity: 86
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 3
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 3
+        offset_quarters: 1/2
+      velocity: 78
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 3
+        offset_quarters: '1'
+      velocity: 98
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 3
+        offset_quarters: 3/2
+      velocity: 82
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 3
+        offset_quarters: '2'
+      velocity: 90
+    - kind: phrase
+      instrument: preview
+      phrase: p17
+      at:
+        bar: 3
+        offset_quarters: '2'
+      velocity: 90
+    - kind: phrase
+      instrument: preview
+      phrase: p19
+      at:
+        bar: 4
+        offset_quarters: '0'
+      velocity: 100
+phrases:
+  p1:
+  - '1:6'
+  p3:
+  - 1:3/2
+  p5:
+  - 3:3/2
+  p7:
+  - 5:3/2
+  p9:
+  - 7:3/2
+  p11:
+  - 1':3/2
+  p13:
+  - 2:3/2
+  p15:
+  - 1:11/2
+  p17:
+  - 3:11/2
+  p19:
+  - 1':12
 instruments:
   preview:
-    preset: "PLUCK/007-pm-glass-pluck"
+    preset: PLUCK/007-pm-glass-pluck

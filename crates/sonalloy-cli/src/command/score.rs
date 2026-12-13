@@ -123,7 +123,7 @@ pub(super) fn run(command: ScoreCommand) -> ExitCode {
 fn execute(command: ScoreCommand) -> Result<Value, CliFailure> {
     match command {
         ScoreCommand::Init { path } => {
-            let doc = json!({"meta":{"title":"New score","bpm":120,"meter":"4/4","tuning":"12edo","reference_octave":4,"gate":1},"form":[{"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}],"sections":{"phrase":{"lines":{"main":{"instrument":"lead","melody":"phrase"}}}},"melodies":{"phrase":["1 - - - | 3 - - - | 5 - - - | 1 - - -"]},"instruments":{"lead":{"preset":"LEAD/001-analog-saw-lead"}}});
+            let doc = json!({"meta":{"title":"New score","bpm":120,"meter":"4/4","tuning":"12edo","reference_octave":4,"gate":1},"form":[{"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}],"sections":{"phrase":{"parts":{"main":{"instrument":"lead","phrase":"phrase"}}}},"phrases":{"phrase":["1 - - - | 3 - - - | 5 - - - | 1 - - -"]},"instruments":{"lead":{"preset":"LEAD/001-analog-saw-lead"}}});
             write_score(&path, &doc)?;
             Ok(json!({"status":"ok","output":path}))
         }
@@ -151,7 +151,7 @@ fn execute(command: ScoreCommand) -> Result<Value, CliFailure> {
                 print_warnings(&plan.diagnostics);
             }
             Ok(
-                json!({"status":"ok","title":plan.score.title,"sections":plan.score.sections,"ticks_per_beat":plan.score.ticks_per_beat,"length_ticks":plan.length_ticks,"musical_duration_seconds":plan.musical_duration_seconds,"instruments":plan.score.instruments,"lanes":plan.score.lanes.iter().map(|lane|json!({"id":lane.id,"gain_db":lane.gain_db,"events":lane.pattern.events,"sources":lane.sources})).collect::<Vec<_>>(),"parts":plan.parts.iter().map(|part|json!({"id":part.definition.id,"lane_gains_db":part.render_lanes.iter().map(|lane|lane.gain_db).collect::<Vec<_>>(),"audio_input":part.definition.audio_input,"events":part.pattern.events,"summary":crate::performance::events::inspect(&part.pattern).expect("prepared events are valid"),"tempo_changes":part.pattern.tempo_changes,"time_signature_changes":part.pattern.time_signature_changes})).collect::<Vec<_>>(),"diagnostics":crate::output::diagnostic_values(&plan.diagnostics)}),
+                json!({"status":"ok","title":plan.score.title,"sections":plan.score.sections,"ticks_per_beat":plan.score.ticks_per_beat,"length_ticks":plan.length_ticks,"musical_duration_seconds":plan.musical_duration_seconds,"instruments":plan.score.instruments,"lanes":plan.score.lanes.iter().map(|lane|json!({"id":lane.id,"gain_db":lane.gain_db,"events":lane.pattern.events,"sources":lane.sources})).collect::<Vec<_>>(),"parts":plan.parts.iter().map(|part|json!({"id":part.definition.id,"audio_input":part.definition.audio_input,"events":part.pattern.events,"summary":crate::performance::events::inspect(&part.pattern).expect("prepared events are valid"),"tempo_changes":part.pattern.tempo_changes,"time_signature_changes":part.pattern.time_signature_changes})).collect::<Vec<_>>(),"diagnostics":crate::output::diagnostic_values(&plan.diagnostics)}),
             )
         }
         ScoreCommand::ExportMidi { score, output } => {
@@ -253,7 +253,8 @@ fn summary(plan: &PerformancePlan) -> Value {
         .map(|(index, section)| {
             let mut entry = json!({
                 "section": section.section,
-                "occurrence": index + 1,
+                "form_index": index + 1,
+                "occurrence": crate::score::section_occurrence(&plan.score.sections, index),
                 "bars": section.bars,
                 "start_tick": section.start_tick,
                 "end_tick": section.end_tick,
@@ -365,6 +366,7 @@ fn preview(plan: &PerformancePlan) -> Result<Value, CliFailure> {
     )
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn import_document(
     events: &PerformanceEvents,
     instrument: &Path,
@@ -374,7 +376,11 @@ pub(crate) fn import_document(
     let ppq = u64::from(events.ticks_per_beat);
     let mut form = Vec::new();
     let mut sections = serde_json::Map::new();
+    let mut phrases = serde_json::Map::new();
+    let mut phrase_names: std::collections::BTreeMap<(String, String), String> =
+        std::collections::BTreeMap::new();
     let mut time_changes = Vec::new();
+    let mut bars_before = 0_u64;
     for (i, meter) in events.time_signature_changes.iter().enumerate() {
         let start = meter.tick;
         let end = events
@@ -408,8 +414,7 @@ pub(crate) fn import_document(
             entry["last_bar_quarters"] = Value::String(remainder.to_string());
         }
         form.push(entry);
-        let mut placements = Vec::new();
-        let mut controls = Vec::new();
+        let mut section_events = Vec::new();
         for event in &events.events {
             let tick = event_tick(event);
             if tick < start || tick > end || (tick == end && end != events.length_ticks) {
@@ -419,12 +424,6 @@ pub(crate) fn import_document(
             let index = (offset / bar).to_integer().min(count - 1);
             let within = offset - bar * num_rational::Ratio::from_integer(index);
             let at = json!({"bar":index+1,"offset_quarters":within.to_string()});
-            let mut control = serde_json::to_value(event).expect("event serializes");
-            control["kind"] = control["type"].clone();
-            control.as_object_mut().expect("map").remove("type");
-            control.as_object_mut().expect("map").remove("tick");
-            control["instrument"] = json!("part");
-            control["at"] = at.clone();
             if let MusicalEvent::Note {
                 duration_ticks,
                 note,
@@ -442,20 +441,49 @@ pub(crate) fn import_document(
                 } else {
                     "'".repeat(usize::try_from(octave).expect("nonnegative octave"))
                 };
-                placements.push(json!({"instrument":"part","at":at,"degree":format!("{degree}{suffix}"),"duration_quarters":num_rational::Ratio::new(*duration_ticks,ppq).to_string(),"velocity":velocity}));
+                let spelling = format!("{degree}{suffix}");
+                let duration_steps = num_rational::Ratio::new(*duration_ticks, ppq)
+                    * num_rational::Ratio::from_integer(4);
+                let key = (spelling.clone(), duration_steps.to_string());
+                let phrase_name = phrase_names
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let name = format!("n{}", phrases.len() + 1);
+                        phrases.insert(
+                            name.clone(),
+                            json!([format!("{spelling}:{duration_steps}")]),
+                        );
+                        name
+                    })
+                    .clone();
+                section_events.push(json!({"kind":"phrase","instrument":"part","phrase":phrase_name,"at":at,"velocity":velocity}));
             } else {
-                controls.push(control);
+                let mut control = serde_json::to_value(event).expect("event serializes");
+                let mut kind = control["type"].clone();
+                if kind == json!("sustain_pedal") {
+                    kind = json!("sustain");
+                }
+                control["kind"] = kind;
+                control.as_object_mut().expect("map").remove("type");
+                control.as_object_mut().expect("map").remove("tick");
+                control["instrument"] = json!("part");
+                control["at"] = at;
+                section_events.push(control);
             }
         }
-        sections.insert(name, json!({"placements":placements,"events":controls}));
+        sections.insert(name, json!({"events":section_events}));
         for tempo in &events.tempo_changes {
             if tempo.tick > start && tempo.tick < end {
-                time_changes.push(json!({"at_quarters":num_rational::Ratio::new(tempo.tick,ppq).to_string(),"bpm":tempo.bpm}));
+                let offset = num_rational::Ratio::new(tempo.tick - start, ppq);
+                let index = (offset / bar).to_integer().min(count - 1);
+                let within = offset - bar * num_rational::Ratio::from_integer(index);
+                time_changes.push(json!({"at":{"bar":bars_before + index + 1,"offset_quarters":within.to_string()},"bpm":tempo.bpm}));
             }
         }
+        bars_before += count;
     }
     Ok(
-        json!({"meta":{"title":events.name.as_deref().unwrap_or("Imported MIDI"),"bpm":events.tempo_changes[0].bpm,"meter":format!("{}/{}",events.time_signature_changes[0].numerator,events.time_signature_changes[0].denominator),"tuning":"12edo","reference_octave":4,"gate":1},"form":form,"time_changes":time_changes,"sections":sections,"instruments":{"part":{"definition":instrument}}}),
+        json!({"meta":{"title":events.name.as_deref().unwrap_or("Imported MIDI"),"bpm":events.tempo_changes[0].bpm,"meter":format!("{}/{}",events.time_signature_changes[0].numerator,events.time_signature_changes[0].denominator),"tuning":"12edo","reference_octave":4,"gate":1},"form":form,"time_changes":time_changes,"sections":sections,"phrases":phrases,"instruments":{"part":{"definition":instrument}}}),
     )
 }
 fn event_tick(event: &MusicalEvent) -> u64 {
@@ -491,7 +519,7 @@ fn display_report(report: &Value) {
                 .map_or_else(String::new, |name| format!(" {name}"));
             println!(
                 "  #{} {}: {} bars, {}{}, {} BPM, {}, {} notes (ticks {}..{})",
-                s["occurrence"],
+                s["form_index"],
                 s["section"].as_str().expect("name"),
                 s["bars"],
                 s["tonic"].as_str().expect("tonic"),
@@ -596,12 +624,12 @@ mod tests {
              \x20 - {section: answer, bars: 1, tonic: C}\n\
              sections:\n\
              \x20 phrase:\n\
-             \x20   placements:\n\
-             \x20     - {instrument: a, degree: \"1\", at: {bar: 1, step: 1}, duration_quarters: 1}\n\
-             \x20     - {instrument: b, degree: \"3\", at: {bar: 1, step: 3}, duration_quarters: 1}\n\
+             \x20   parts:\n\
+             \x20     a: {instrument: a, phrase: [\"1:4 .:12\"]}\n\
+             \x20     b: {instrument: b, phrase: [\".:2 3:4 .:10\"]}\n\
              \x20 answer:\n\
-             \x20   placements:\n\
-             \x20     - {instrument: a, degree: \"5\", at: {bar: 1, step: 1}, duration_quarters: 1}\n\
+             \x20   parts:\n\
+             \x20     a: {instrument: a, phrase: [\"5:4 .:12\"]}\n\
              instruments:\n\
              \x20 a: {definition: instrument.json}\n\
              \x20 b: {definition: instrument.json}\n",
@@ -637,6 +665,7 @@ mod tests {
             .map(|s| {
                 (
                     s["section"].as_str().expect("name"),
+                    s["form_index"].as_i64().expect("form_index"),
                     s["occurrence"].as_i64().expect("occurrence"),
                     s["note_count"].as_i64().expect("notes"),
                     s.get("scale").and_then(|scale| scale.as_str()),
@@ -646,9 +675,9 @@ mod tests {
         assert_eq!(
             entries,
             [
-                ("phrase", 1, 2, Some("ionian")),
-                ("phrase", 2, 2, None),
-                ("answer", 3, 1, None),
+                ("phrase", 1, 1, 2, Some("ionian")),
+                ("phrase", 2, 2, 2, None),
+                ("answer", 3, 1, 1, None),
             ]
         );
         let notes = summary["instruments"]

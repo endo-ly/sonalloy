@@ -1,51 +1,55 @@
 meta:
-  title: "Additive Drone preview"
+  title: Additive Drone preview
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 1
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 1
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1,"
-        duration_quarters: "3"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "5,"
-        duration_quarters: "3"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "3"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "5"
-        duration_quarters: "3"
-        velocity: 100
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+phrases:
+  p1:
+  - 1,:12
+  p3:
+  - 5,:12
+  p5:
+  - '1:12'
+  p7:
+  - '5:12'
 instruments:
   preview:
-    preset: "PAD/007-additive-drone"
+    preset: PAD/007-additive-drone

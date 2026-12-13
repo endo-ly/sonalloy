@@ -28,7 +28,7 @@ pub(crate) enum Extension {
     InstrumentKit,
     InstrumentAudio,
     AudioClips,
-    LineLyrics,
+    PartLyrics,
     Articulation,
     Cc,
     CcAutomation,
@@ -48,7 +48,7 @@ impl Extension {
             Self::InstrumentKit => "instrument kit",
             Self::InstrumentAudio => "instrument audio",
             Self::AudioClips => "section audio clips",
-            Self::LineLyrics => "line lyrics",
+            Self::PartLyrics => "part lyrics",
             Self::Articulation => "articulation event",
             Self::Cc => "cc event",
             Self::CcAutomation => "cc automation event",
@@ -68,6 +68,10 @@ impl Extension {
             _ => None,
         }
     }
+}
+
+pub(super) fn is_extension_event(event: &Value) -> bool {
+    event_extension(event).is_some()
 }
 
 fn event_extension(event: &Value) -> Option<Extension> {
@@ -102,6 +106,13 @@ pub(crate) struct ExtensionNotice {
     pub(crate) extension: Extension,
     pub(crate) line: usize,
     pub(crate) column: usize,
+}
+
+/// A non-fatal problem found while expanding a Score, such as a clamped velocity.
+#[derive(Clone, Debug)]
+pub(crate) struct ScoreWarning {
+    pub(crate) path: String,
+    pub(crate) message: String,
 }
 
 #[derive(Debug, Default)]
@@ -315,7 +326,6 @@ pub(crate) struct Occurrence {
     pub(crate) chords: Vec<ChordChange>,
     pub(crate) bar_start_ticks: Vec<u64>,
     pub(crate) bar_end_ticks: Vec<u64>,
-    pub(crate) part_gains: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -341,7 +351,7 @@ pub(crate) struct EventSource {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source_bar: Option<usize>,
     pub(crate) tick: u64,
-    pub(crate) at_quarters: String,
+    pub(crate) position_quarters: String,
     pub(crate) duration_quarters: String,
     pub(crate) line: usize,
     pub(crate) column: usize,
@@ -363,20 +373,11 @@ pub(crate) struct ScorePlan {
     pub(crate) master: Option<Value>,
     pub(crate) fade_out_seconds: f64,
     pub(crate) timeline: PerformanceEvents,
-    pub(crate) part_windows: Vec<PartWindow>,
+    pub(crate) warnings: Vec<ScoreWarning>,
     /// Known extensions ignored while expanding this Score.
     pub(crate) extension_notices: Vec<ExtensionNotice>,
     /// Instruments without a built-in source that built-in playback skips.
     pub(crate) excluded_instruments: BTreeSet<String>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PartWindow {
-    pub(crate) instrument: String,
-    pub(crate) section_start_tick: u64,
-    pub(crate) section_end_tick: u64,
-    pub(crate) start_tick: u64,
-    pub(crate) end_tick: u64,
 }
 
 impl ScorePlan {
@@ -430,42 +431,13 @@ pub(crate) fn compile(text: &str) -> Result<ScorePlan> {
         .map(|mut plan| {
             for lane in &mut plan.lanes {
                 for origin in &mut lane.sources {
-                    if let Some((section_index, section)) = plan
-                        .sections
-                        .iter()
-                        .enumerate()
-                        .find(|(_, section)| {
-                            origin.tick >= section.start_tick && origin.tick < section.end_tick
-                        })
-                        .or_else(|| {
-                            plan.sections
-                                .iter()
-                                .enumerate()
-                                .next_back()
-                                .filter(|(_, section)| origin.tick == section.end_tick)
-                        })
+                    if let Some((section, occurrence, bar, step)) =
+                        tick_position(origin.tick, &plan.sections, plan.ticks_per_beat)
                     {
-                        let (numerator, denominator) =
-                            syntax::meter(&section.meter).expect("resolved meter");
-                        let elapsed = q(
-                            i64::try_from(origin.tick - section.start_tick)
-                                .expect("resolved musical time"),
-                            i64::from(plan.ticks_per_beat),
-                        );
-                        let bar_length = q(i64::from(numerator) * 4, i64::from(denominator));
-                        let index = (&elapsed / &bar_length)
-                            .to_integer()
-                            .to_usize()
-                            .expect("resolved bar")
-                            .min(section.bars - 1);
-                        origin.section = section.section.clone();
-                        origin.occurrence = section_index + 1;
-                        origin.bar = index + 1;
-                        origin.step = ((elapsed
-                            - bar_length * q(i64::try_from(index).expect("resolved bar"), 1))
-                            * q(4, 1)
-                            + q(1, 1))
-                        .to_string();
+                        origin.section = section;
+                        origin.occurrence = occurrence;
+                        origin.bar = bar;
+                        origin.step = step;
                     }
                     let token_location = origin
                         .token_offset
@@ -508,6 +480,57 @@ pub(crate) fn compile(text: &str) -> Result<ScorePlan> {
         })
 }
 
+/// Returns the one-based count of `sections[index]` among sections with
+/// the same name up to and including `index`.
+pub(crate) fn section_occurrence(sections: &[Occurrence], index: usize) -> usize {
+    sections[..=index]
+        .iter()
+        .filter(|candidate| candidate.section == sections[index].section)
+        .count()
+}
+
+/// Returns the form section, occurrence, bar, and step of a tick.
+fn tick_position(
+    tick: u64,
+    sections: &[Occurrence],
+    ticks_per_beat: u16,
+) -> Option<(String, usize, usize, String)> {
+    let (index, section) = sections
+        .iter()
+        .enumerate()
+        .find(|(_, section)| tick >= section.start_tick && tick < section.end_tick)
+        .or_else(|| {
+            sections
+                .iter()
+                .enumerate()
+                .next_back()
+                .filter(|(_, section)| tick == section.end_tick)
+        })?;
+    let (numerator, denominator) = syntax::meter(&section.meter).expect("resolved meter");
+    let elapsed = q(
+        i64::try_from(tick - section.start_tick).expect("resolved musical time"),
+        i64::from(ticks_per_beat),
+    );
+    let bar_length = q(i64::from(numerator) * 4, i64::from(denominator));
+    let index_in_section = (&elapsed / &bar_length)
+        .to_integer()
+        .to_usize()
+        .expect("resolved bar")
+        .min(section.bars - 1);
+    let step = ((elapsed
+        - bar_length * q(i64::try_from(index_in_section).expect("resolved bar"), 1))
+        * q(4, 1)
+        + q(1, 1))
+    .to_string();
+    let occurrence = section_occurrence(sections, index);
+    Some((
+        section.section.clone(),
+        occurrence,
+        index_in_section + 1,
+        step,
+    ))
+}
+
 /// Excludes instruments whose external audio input has no played source.
 fn exclude_audio_dependents(plan: &mut ScorePlan) {
     loop {
@@ -530,58 +553,63 @@ fn exclude_audio_dependents(plan: &mut ScorePlan) {
     }
 }
 
-/// One key or array index in a Score field path.
-enum PathPart {
-    Key(String),
-    Index(usize),
+/// An extension notice site: the extension kind and its display path.
+type ExtensionNoticeSite = (Extension, String);
+
+/// An extension key to remove, as a chain of object keys from the document
+/// root. Events are never removed (see `ignore_extensions`), so removal
+/// paths are object keys only.
+type ExtensionRemoval = Vec<String>;
+
+/// Collects extension notice and removal sites from the document.
+fn collect_extension_sites(document: &Value) -> (Vec<ExtensionNoticeSite>, Vec<ExtensionRemoval>) {
+    let mut notices = Vec::new();
+    let mut removals = Vec::new();
+    collect_top_level_sites(document, &mut notices, &mut removals);
+    collect_instrument_sites(document, &mut notices, &mut removals);
+    collect_section_media_sites(document, &mut notices, &mut removals);
+    collect_event_sites(document, &mut notices);
+    (notices, removals)
 }
 
-/// An extension site with its display path and removal path.
-type ExtensionSite = (Extension, String, Vec<PathPart>);
-
-/// Collects extension sites and normalizes macro calls against their effective events.
-fn collect_extension_sites(document: &mut Value, sites: &mut Vec<ExtensionSite>) {
-    collect_top_level_sites(document, sites);
-    collect_instrument_sites(document, sites);
-    collect_section_media_sites(document, sites);
-    let macros = document.get("macros").cloned().unwrap_or(Value::Null);
-    normalize_section_events(document, &macros, sites);
-    normalize_macros(document, &macros, sites);
-}
-
-fn push_site(sites: &mut Vec<ExtensionSite>, extension: Extension, parts: Vec<PathPart>) {
-    let mut path = String::new();
-    for part in &parts {
-        match part {
-            PathPart::Key(key) => {
-                if !path.is_empty() {
-                    path.push('.');
-                }
-                path.push_str(key);
-            }
-            PathPart::Index(index) => {
-                path.push('[');
-                path.push_str(&index.to_string());
-                path.push(']');
+fn collect_event_sites(document: &Value, notices: &mut Vec<ExtensionNoticeSite>) {
+    let Some(sections) = document.get("sections").and_then(Value::as_object) else {
+        return;
+    };
+    for (name, section) in sections {
+        let Some(events) = section.get("events").and_then(Value::as_array) else {
+            continue;
+        };
+        for (index, event) in events.iter().enumerate() {
+            if let Some(extension) = event_extension(event) {
+                notices.push((extension, format!("sections.{name}.events[{index}]")));
             }
         }
     }
-    sites.push((extension, path, parts));
 }
 
-fn collect_top_level_sites(document: &Value, sites: &mut Vec<ExtensionSite>) {
+fn collect_top_level_sites(
+    document: &Value,
+    notices: &mut Vec<ExtensionNoticeSite>,
+    removals: &mut Vec<ExtensionRemoval>,
+) {
     for (key, extension) in [
         ("kits", Extension::Kits),
         ("lyrics", Extension::Lyrics),
         ("mix", Extension::Mix),
     ] {
         if document.get(key).is_some() {
-            push_site(sites, extension, vec![PathPart::Key(key.to_owned())]);
+            notices.push((extension, key.to_owned()));
+            removals.push(vec![key.to_owned()]);
         }
     }
 }
 
-fn collect_instrument_sites(document: &Value, sites: &mut Vec<ExtensionSite>) {
+fn collect_instrument_sites(
+    document: &Value,
+    notices: &mut Vec<ExtensionNoticeSite>,
+    removals: &mut Vec<ExtensionRemoval>,
+) {
     let Some(instruments) = document.get("instruments").and_then(Value::as_object) else {
         return;
     };
@@ -593,144 +621,51 @@ fn collect_instrument_sites(document: &Value, sites: &mut Vec<ExtensionSite>) {
             ("audio", Extension::InstrumentAudio),
         ] {
             if spec.get(key).is_some() {
-                push_site(
-                    sites,
-                    extension,
-                    vec![
-                        PathPart::Key("instruments".into()),
-                        PathPart::Key(id.clone()),
-                        PathPart::Key(key.into()),
-                    ],
-                );
+                notices.push((extension, format!("instruments.{id}.{key}")));
+                removals.push(vec!["instruments".to_owned(), id.clone(), key.to_owned()]);
             }
         }
     }
 }
 
-fn collect_section_media_sites(document: &Value, sites: &mut Vec<ExtensionSite>) {
+fn collect_section_media_sites(
+    document: &Value,
+    notices: &mut Vec<ExtensionNoticeSite>,
+    removals: &mut Vec<ExtensionRemoval>,
+) {
     let Some(sections) = document.get("sections").and_then(Value::as_object) else {
         return;
     };
     for (name, section) in sections {
         if section.get("audio_clips").is_some() {
-            push_site(
-                sites,
+            notices.push((
                 Extension::AudioClips,
-                vec![
-                    PathPart::Key("sections".into()),
-                    PathPart::Key(name.clone()),
-                    PathPart::Key("audio_clips".into()),
-                ],
-            );
+                format!("sections.{name}.audio_clips"),
+            ));
+            removals.push(vec![
+                "sections".to_owned(),
+                name.clone(),
+                "audio_clips".to_owned(),
+            ]);
         }
-        if let Some(lines) = section.get("lines").and_then(Value::as_object) {
-            for (line, value) in lines {
+        if let Some(parts) = section.get("parts").and_then(Value::as_object) {
+            for (part, value) in parts {
                 if value.get("lyrics").is_some() {
-                    push_site(
-                        sites,
-                        Extension::LineLyrics,
-                        vec![
-                            PathPart::Key("sections".into()),
-                            PathPart::Key(name.clone()),
-                            PathPart::Key("lines".into()),
-                            PathPart::Key(line.clone()),
-                            PathPart::Key("lyrics".into()),
-                        ],
-                    );
+                    notices.push((
+                        Extension::PartLyrics,
+                        format!("sections.{name}.parts.{part}.lyrics"),
+                    ));
+                    removals.push(vec![
+                        "sections".to_owned(),
+                        name.clone(),
+                        "parts".to_owned(),
+                        part.clone(),
+                        "lyrics".to_owned(),
+                    ]);
                 }
             }
         }
     }
-}
-
-/// Replaces supported macro calls with their effective events and marks extension calls.
-fn normalize_section_events(document: &mut Value, macros: &Value, sites: &mut Vec<ExtensionSite>) {
-    let Some(sections) = document.get_mut("sections").and_then(Value::as_object_mut) else {
-        return;
-    };
-    for (name, section) in sections {
-        let Some(events) = section.get_mut("events").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for (index, event) in events.iter_mut().enumerate() {
-            let Some(effective) = effective_event(macros, event) else {
-                continue;
-            };
-            if let Some(extension) = event_extension(&effective) {
-                push_site(
-                    sites,
-                    extension,
-                    vec![
-                        PathPart::Key("sections".into()),
-                        PathPart::Key(name.clone()),
-                        PathPart::Key("events".into()),
-                        PathPart::Index(index),
-                    ],
-                );
-            } else if event.get("macro").is_some() {
-                *event = effective;
-            }
-        }
-    }
-}
-
-/// Inlines supported macro definitions and marks definitions that are extensions.
-fn normalize_macros(document: &mut Value, macros: &Value, sites: &mut Vec<ExtensionSite>) {
-    let Some(macros_object) = document.get_mut("macros").and_then(Value::as_object_mut) else {
-        return;
-    };
-    let mut normalized = serde_json::Map::new();
-    for (name, event) in macros_object.iter() {
-        match effective_event(macros, event) {
-            Some(effective) => {
-                if let Some(extension) = event_extension(&effective) {
-                    push_site(
-                        sites,
-                        extension,
-                        vec![PathPart::Key("macros".into()), PathPart::Key(name.clone())],
-                    );
-                    normalized.insert(name.clone(), event.clone());
-                } else {
-                    normalized.insert(name.clone(), effective);
-                }
-            }
-            None => {
-                normalized.insert(name.clone(), event.clone());
-            }
-        }
-    }
-    *macros_object = normalized;
-}
-
-/// Resolves a macro call and its field overrides without modifying the document.
-///
-/// Returns `None` for a malformed, undefined, or cyclic call so normal validation can report it.
-fn effective_event(macros: &Value, event: &Value) -> Option<Value> {
-    fn resolve(macros: &Value, event: &Value, stack: &mut Vec<String>) -> Option<Value> {
-        let Some(name) = event.get("macro") else {
-            return Some(event.clone());
-        };
-        let name = name.as_str()?;
-        if stack.iter().any(|active| active == name) {
-            return None;
-        }
-        let base = macros.get(name)?;
-        stack.push(name.to_owned());
-        let mut result = resolve(macros, base, stack)?;
-        stack.pop();
-        let fields = event.as_object()?;
-        if fields.len() > 1 {
-            let result = result.as_object_mut()?;
-            for (key, value) in fields {
-                if key != "macro" {
-                    result.insert(key.clone(), value.clone());
-                }
-            }
-        }
-        Some(result)
-    }
-
-    resolve(macros, event, &mut Vec::new())
 }
 
 /// Returns the instruments whose built-in source is supplied by an extension.
@@ -741,20 +676,26 @@ fn source_less_instruments(document: &Value) -> BTreeSet<String> {
         .map(|instruments| {
             instruments
                 .iter()
-                .filter(|(_, spec)| spec.get("source").is_some() || spec.get("audio").is_some())
+                .filter(|(_, spec)| {
+                    spec.get("source").is_some()
+                        || spec.get("audio").is_some()
+                        || spec.get("kit").is_some()
+                })
                 .map(|(id, _)| id.clone())
                 .collect()
         })
         .unwrap_or_default()
 }
 
-/// Removes every extension site and reports each kind once.
+/// Removes every extension key and reports each ignored extension kind once.
+/// Extension events stay in place so following events keep their array
+/// indices, diagnostic paths, and source positions; validation and expansion
+/// skip them via `is_extension_event`.
 fn ignore_extensions(document: &mut Value, source: &Source) -> Vec<ExtensionNotice> {
-    let mut sites = Vec::new();
-    collect_extension_sites(document, &mut sites);
+    let (sites, removals) = collect_extension_sites(document);
     let mut seen = BTreeSet::new();
     let mut notices = Vec::new();
-    for (extension, path, _) in &sites {
+    for (extension, path) in &sites {
         if seen.insert(*extension) {
             let (line, column) = source.positions.get(path).copied().unwrap_or_default();
             notices.push(ExtensionNotice {
@@ -765,40 +706,25 @@ fn ignore_extensions(document: &mut Value, source: &Source) -> Vec<ExtensionNoti
             });
         }
     }
-    for (_, _, path) in sites.into_iter().rev() {
-        remove_site(document, &path);
+    for removal in removals.into_iter().rev() {
+        remove_key_site(document, &removal);
     }
     notices
 }
 
-fn remove_site(document: &mut Value, path: &[PathPart]) {
-    let Some((last, parent)) = path.split_last() else {
+fn remove_key_site(document: &mut Value, path: &[String]) {
+    let Some((last, parent_path)) = path.split_last() else {
         return;
     };
-    let Some(parent) = value_at_mut(document, parent) else {
+    let Some(parent) = parent_path
+        .iter()
+        .try_fold(document, |value, key| value.get_mut(key))
+    else {
         return;
     };
-    match last {
-        PathPart::Key(key) => {
-            if let Some(map) = parent.as_object_mut() {
-                map.remove(key);
-            }
-        }
-        PathPart::Index(index) => {
-            if let Some(list) = parent.as_array_mut()
-                && *index < list.len()
-            {
-                list.remove(*index);
-            }
-        }
+    if let Some(map) = parent.as_object_mut() {
+        map.remove(last);
     }
-}
-
-fn value_at_mut<'a>(document: &'a mut Value, path: &[PathPart]) -> Option<&'a mut Value> {
-    path.iter().try_fold(document, |value, part| match part {
-        PathPart::Key(key) => value.get_mut(key),
-        PathPart::Index(index) => value.get_mut(*index),
-    })
 }
 
 /// Convert finite decibels to a finite linear gain, returning `None` on overflow.
@@ -808,6 +734,20 @@ pub(crate) fn gain_linear(gain_db: f64) -> Option<f64> {
     }
     let gain = 10.0_f64.powf(gain_db / 20.0);
     gain.is_finite().then_some(gain)
+}
+
+/// The value of a linear ramp at `ratio` between its endpoints.
+#[allow(clippy::cast_possible_truncation)]
+fn ramp_value(from: f32, to: f32, ratio: f64) -> f32 {
+    (f64::from(from) + (f64::from(to) - f64::from(from)) * ratio) as f32
+}
+
+/// Checks that a decibel gain stays inside the audio engine range.
+pub(super) fn validate_gain_db(value: f64, path: &str) -> Result<f64> {
+    if gain_linear(value).is_none_or(|gain| gain > f64::from(f32::MAX)) {
+        return Err(Error::new(path, "gain exceeds the audio engine range"));
+    }
+    Ok(value)
 }
 
 fn object<'a>(v: &'a Value, path: &str) -> Result<&'a serde_json::Map<String, Value>> {
@@ -899,28 +839,35 @@ pub(crate) fn to_yaml(
 
 #[cfg(test)]
 mod tests {
+    use super::time::{Quarter, q};
     use super::*;
+    use serde_json::json;
     use std::collections::BTreeSet;
 
     fn document() -> serde_json::Value {
-        serde_json::json!({"meta":{"title":"Timing","bpm":120,"meter":"4/4","tuning":"12edo","reference_octave":4,"gate":1},"form":[{"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}],"sections":{"phrase":{"lines":{"main":{"instrument":"part","melody":"phrase"}}}},"melodies":{"phrase":["1 - - - | 3 - - - | 5 - - - | 1' - - -"]},"instruments":{"part":{"external":true}}})
+        serde_json::json!({"meta":{"title":"Timing","bpm":120,"meter":"4/4","tuning":"12edo","reference_octave":4,"gate":1},"form":[{"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}],"sections":{"phrase":{"parts":{"main":{"instrument":"part","phrase":"phrase"}}}},"phrases":{"phrase":["1 - - - | 3 - - - | 5 - - - | 1' - - -"]},"instruments":{"part":{"external":true}}})
     }
 
     #[test]
-    fn exact_placements_preserve_enharmonic_spelling_and_ignore_gate() {
+    fn exact_phrase_events_preserve_enharmonic_spelling_and_ignore_swing() {
         let mut doc = document();
         doc["meta"]["gate"] = serde_json::json!(0.5);
+        doc["meta"]["swing"] = serde_json::json!({"subdivision": 16, "ratio": "2/3"});
         doc["form"][0]["tonic"] = serde_json::json!("A");
         doc["form"][0]["scale"] = serde_json::json!("aeolian");
-        doc["sections"]["phrase"] = serde_json::json!({"placements":[{"instrument":"part","degree":"#1","at":{"bar":1,"offset_quarters":"1/7"},"duration_quarters":"1/3"},{"instrument":"part","degree":"b2","at":{"bar":1,"offset_quarters":"1/3"},"duration_quarters":"1/3"}]});
-        let plan = super::compile(&doc.to_string()).expect("exact placements");
+        doc["phrases"] = serde_json::json!({"sharp": ["#1:4/3"], "flat": ["b2:4/3"]});
+        doc["sections"]["phrase"] = serde_json::json!({"events": [
+            {"kind": "phrase", "instrument": "part", "phrase": "sharp", "at": {"bar": 1, "offset_quarters": "1/7"}},
+            {"kind": "phrase", "instrument": "part", "phrase": "flat", "at": {"bar": 1, "offset_quarters": "1/3"}}
+        ]});
+        let plan = super::compile(&doc.to_string()).expect("exact phrase events");
         assert_eq!(plan.ticks_per_beat, 3360);
         let events = &plan.lanes[0].pattern.events;
         assert!(matches!(
             events[0],
             super::MusicalEvent::Note {
                 tick: 480,
-                duration_ticks: 1120,
+                duration_ticks: 560,
                 note: 70,
                 ..
             }
@@ -929,7 +876,7 @@ mod tests {
             events[1],
             super::MusicalEvent::Note {
                 tick: 1120,
-                duration_ticks: 1120,
+                duration_ticks: 560,
                 note: 70,
                 ..
             }
@@ -942,7 +889,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Some("#1"), Some("b2")]
         );
-        doc["sections"]["phrase"]["placements"][0]["at"]["offset_quarters"] =
+        doc["sections"]["phrase"]["events"][0]["at"]["offset_quarters"] =
             serde_json::json!("1/32767");
         assert!(
             super::compile(&doc.to_string()).is_err(),
@@ -955,8 +902,9 @@ mod tests {
         let mut doc = document();
         doc["meta"]["meter"] = serde_json::json!("6/8");
         doc["meta"]["gate"] = serde_json::json!(0.5);
-        doc["melodies"]["phrase"] = serde_json::json!(["[1 2 b3] | - - | . . | 4 - | 5 - | 1' -"]);
-        doc["time_changes"] = serde_json::json!([{"at_quarters":"1/3","bpm":90}]);
+        doc["phrases"]["phrase"] = serde_json::json!(["[1 2 b3] | - - | . . | 4 - | 5 - | 1' -"]);
+        doc["time_changes"] =
+            serde_json::json!([{"at":{"bar":1,"offset_quarters":"1/3"},"bpm":90}]);
         let plan = super::compile(&doc.to_string()).expect("6/8 tuplets");
         let events = &plan.lanes[0].pattern.events;
         assert_eq!(plan.length_ticks, 1440);
@@ -972,7 +920,7 @@ mod tests {
         ));
         assert_eq!(plan.timeline.tempo_changes[1].tick, 160);
         doc["meta"]["meter"] = serde_json::json!("3/4");
-        doc["melodies"]["phrase"] = serde_json::json!(["1 - - - | - - - - | . . . ."]);
+        doc["phrases"]["phrase"] = serde_json::json!(["1 - - - | - - - - | . . . ."]);
         let plan = super::compile(&doc.to_string()).expect("3/4 tie");
         assert!(matches!(
             plan.lanes[0].pattern.events[0],
@@ -982,7 +930,7 @@ mod tests {
             }
         ));
         doc["form"][0]["last_bar_quarters"] = serde_json::json!("2");
-        doc["melodies"]["phrase"] = serde_json::json!(["1 - - - | - - - -"]);
+        doc["phrases"]["phrase"] = serde_json::json!(["1 - - - | - - - -"]);
         assert_eq!(
             super::compile(&doc.to_string())
                 .expect("partial bar")
@@ -1020,13 +968,13 @@ mod tests {
     }
 
     #[test]
-    fn melody_diagnostics_follow_from_replace_and_use_source_tokens() {
-        let diagnostic = |doc: &serde_json::Value, melody: &str, source_path: &str| {
+    fn phrase_diagnostics_follow_from_replace_and_use_source_tokens() {
+        let diagnostic = |doc: &serde_json::Value, phrase_name: &str, source_path: &str| {
             let mut doc = doc.clone();
             doc["meta"]["title"] = serde_json::json!("青い夜");
-            doc["sections"]["phrase"]["lines"]["main"] = serde_json::json!({
+            doc["sections"]["phrase"]["parts"]["main"] = serde_json::json!({
                 "instrument": "part",
-                "melody": melody
+                "phrase": phrase_name
             });
             let yaml = super::to_yaml(&doc).expect("Score YAML");
             let text = format!("# 日本語のコメント\n{yaml}");
@@ -1058,43 +1006,44 @@ mod tests {
         };
 
         let mut inherited = document();
-        inherited["melodies"]["source"] =
+        inherited["phrases"]["source"] =
             serde_json::json!([". - - - | - - - - | - - - - | - - - -"]);
-        inherited["melodies"]["from_copy"] = serde_json::json!({"from":"source"});
-        diagnostic(&inherited, "from_copy", "melodies.source[0]");
+        inherited["phrases"]["from_copy"] = serde_json::json!({"from":"source"});
+        diagnostic(&inherited, "from_copy", "phrases.source[0]");
 
         let mut replaced = document();
-        replaced["melodies"]["base"] =
-            serde_json::json!(["1 - - - | 3 - - - | 5 - - - | 1' - - -"]);
-        replaced["melodies"]["replace_copy"] = serde_json::json!({
+        replaced["phrases"]["base"] = serde_json::json!(["1 - - - | 3 - - - | 5 - - - | 1' - - -"]);
+        replaced["phrases"]["replace_copy"] = serde_json::json!({
             "from":"base",
             "replace":{"1":". - - - | - - - - | - - - - | - - - -"}
         });
-        diagnostic(&replaced, "replace_copy", "melodies.replace_copy.replace.1");
+        diagnostic(&replaced, "replace_copy", "phrases.replace_copy.replace.1");
 
         let mut used = document();
-        used["melodies"]["source"] = serde_json::json!([". - - - | - - - - | - - - - | - - - -"]);
-        used["melodies"]["use_copy"] = serde_json::json!([{"use":"source","items":[1,1]}]);
-        diagnostic(&used, "use_copy", "melodies.source[0]");
+        used["phrases"]["source"] = serde_json::json!([". - - - | - - - - | - - - - | - - - -"]);
+        used["phrases"]["use_copy"] = serde_json::json!([{"use":"source","items":[1,1]}]);
+        diagnostic(&used, "use_copy", "phrases.source[0]");
     }
 
     #[test]
-    fn triggers_require_an_explicit_note_and_rolls_replace_only_pattern_drums() {
+    fn triggers_require_an_explicit_note() {
         let mut missing_note = document();
         missing_note["sections"]["phrase"] = serde_json::json!({"events":[{"kind":"hit","instrument":"part","at":{"bar":1,"step":1}}]});
         let error = super::compile(&missing_note.to_string()).expect_err("trigger note required");
-        let message = &error.message;
-        assert!(message.contains("instruments.part.trigger_note_midi"));
-        assert!(message.contains("score quarter 0"));
+        assert_eq!(error.path, "sections.phrase.events[0].instrument");
+        assert!(error.message.contains("instruments.part.trigger_note_midi"));
+
+        let mut missing_drum_note = document();
+        missing_drum_note["drums"] = serde_json::json!({"beat": {"part": "x...|....|....|...."}});
+        missing_drum_note["sections"]["phrase"]["drums"] = serde_json::json!("beat");
+        let error =
+            super::compile(&missing_drum_note.to_string()).expect_err("drum trigger required");
+        assert_eq!(error.path, "drums.beat.part");
 
         let mut doc = document();
         doc["instruments"]["part"]["trigger_note_midi"] = serde_json::json!(36);
-        doc["drums"] = serde_json::json!({"beat":{"parts":{"part":"x...|....|....|...."}}});
-        doc["sections"]["phrase"] = serde_json::json!({
-            "drums":"beat",
-            "placements":[{"instrument":"part","degree":"1","at":{"bar":1,"step":1},"duration_quarters":"1/4"}],
-            "events":[{"kind":"step_roll","instrument":"part","bar":1,"from_step":1,"through_step":1,"velocity_from":120,"velocity_to":120}]
-        });
+        doc["drums"] = serde_json::json!({"beat":{"part":"x...|....|....|...."}});
+        doc["sections"]["phrase"]["drums"] = serde_json::json!("beat");
         let plan = super::compile(&doc.to_string()).expect("explicit trigger note");
         let notes = plan.lanes[0]
             .pattern
@@ -1105,22 +1054,12 @@ mod tests {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(notes.len(), 2);
-        assert!(
-            notes.contains(&(36, 120)),
-            "roll replaces the ordinary drum hit"
-        );
+        assert_eq!(notes.len(), 5);
+        assert!(notes.contains(&(36, 100)), "drums use the trigger note");
         assert!(
             notes.contains(&(60, 100)),
-            "explicit placement remains layered"
+            "the part phrase remains layered"
         );
-
-        doc["sections"]["phrase"]["events"] = serde_json::json!([
-            {"kind":"step_roll","instrument":"part","bar":1,"from_step":1,"through_step":1,"velocity_from":120,"velocity_to":120},
-            {"kind":"step_roll","instrument":"part","bar":1,"from_step":1,"through_step":1,"velocity_from":100,"velocity_to":100}
-        ]);
-        let error = super::compile(&doc.to_string()).expect_err("overlapping rolls rejected");
-        assert!(error.message.contains("overlapping drum rolls"));
     }
 
     #[test]
@@ -1224,62 +1163,37 @@ mod tests {
     }
 
     #[test]
-    fn add_placements_append_across_inheritance_levels_and_placements_replaces() {
+    fn parts_and_drums_merge_by_key_across_inheritance_levels() {
         let mut doc = document();
+        doc["phrases"] = serde_json::json!({"a": ["1:16"], "b": ["3:16"], "c": ["5:16"]});
+        doc["instruments"]["kick"] =
+            serde_json::json!({"preset": "DRUM/001-hard-punch-kick", "trigger_note_midi": 36});
+        doc["instruments"]["hat"] =
+            serde_json::json!({"preset": "DRUM/003-tone-snare", "trigger_note_midi": 38});
         doc["sections"] = serde_json::json!({
-            "phrase": {"placements":[{"instrument":"part","degree":"1","at":{"bar":1,"step":1}}]},
-            "bridge": {"from":"phrase","add_placements":[{"instrument":"part","degree":"3","at":{"bar":1,"step":2}}]},
-            "final": {"from":"bridge","add_placements":[{"instrument":"part","degree":"5","at":{"bar":1,"step":3}}]},
-            "solo": {"add_placements":[{"instrument":"part","degree":"3","at":{"bar":1,"step":4}}]},
-            "replaced": {"from":"phrase","placements":[{"instrument":"part","degree":"5","at":{"bar":1,"step":4}}]}
+            "phrase": {
+                "parts": {"main": {"instrument": "part", "phrase": "a"}, "extra": {"instrument": "part", "phrase": "b"}},
+                "drums": {"kick": "X..............."}
+            },
+            "bridge": {"from": "phrase", "parts": {"main": {"instrument": "part", "phrase": "c"}}, "drums": {"hat": "....X..........."}},
+            "final": {"from": "bridge", "parts": {"extra": null}}
         });
-        let notes = |name: &str| {
+        let pitches = |name: &str| {
             let mut doc = doc.clone();
             doc["form"][0]["section"] = serde_json::json!(name);
             let plan = super::compile(&doc.to_string()).expect(name);
-            plan.lanes[0]
-                .sources
+            plan.lanes
                 .iter()
-                .map(|source| {
-                    (
-                        source.spelling.clone().expect("degree spelling"),
-                        source.path.clone(),
-                    )
+                .flat_map(|lane| lane.pattern.events.iter())
+                .filter_map(|event| match event {
+                    super::MusicalEvent::Note { note, .. } => Some(*note),
+                    _ => None,
                 })
-                .collect::<Vec<_>>()
+                .collect::<std::collections::BTreeSet<_>>()
         };
-        assert_eq!(
-            notes("final"),
-            [
-                ("1".to_owned(), "sections.phrase.placements[0]".to_owned()),
-                (
-                    "3".to_owned(),
-                    "sections.bridge.add_placements[0]".to_owned()
-                ),
-                (
-                    "5".to_owned(),
-                    "sections.final.add_placements[0]".to_owned()
-                ),
-            ]
-        );
-        assert_eq!(
-            notes("solo"),
-            [("3".to_owned(), "sections.solo.add_placements[0]".to_owned())]
-        );
-        assert_eq!(
-            notes("replaced"),
-            [("5".to_owned(), "sections.replaced.placements[0]".to_owned())]
-        );
-        let mut invalid = doc.clone();
-        invalid["sections"]["solo"]["add_placements"] =
-            serde_json::json!([{"instrument":"part","degree":"9","at":{"bar":1,"step":1}}]);
-        let error = super::compile(&invalid.to_string()).expect_err("invalid placement");
-        assert_eq!(error.path, "sections.solo.add_placements[0]");
-        let mut invalid = doc.clone();
-        invalid["sections"]["phrase"]["placements"] =
-            serde_json::json!([{"instrument":"part","degree":"9","at":{"bar":1,"step":1}}]);
-        let error = super::compile(&invalid.to_string()).expect_err("inherited placement");
-        assert_eq!(error.path, "sections.phrase.placements[0]");
+        assert_eq!(pitches("phrase"), [36, 60, 64].into_iter().collect());
+        assert_eq!(pitches("bridge"), [36, 38, 64, 67].into_iter().collect());
+        assert_eq!(pitches("final"), [36, 38, 67].into_iter().collect());
     }
 
     #[test]
@@ -1307,39 +1221,50 @@ mod tests {
     }
 
     #[test]
-    fn arps_honor_rests_ties_and_repeat_merging() {
+    fn chord_tokens_and_pedal_expand_together() {
         let mut doc = document();
-        doc["meta"]["meter"] = serde_json::json!("2/4");
         doc["sections"]["phrase"] = serde_json::json!({
-            "chords":["1:m"],
-            "arp":{"instrument":"part","pattern":"up"}
+            "parts": {"main": {
+                "instrument": "part",
+                "phrase": ["(1 3 5)@90:4 (1 3 5):4 (5 5)@80:4 7:4"],
+                "pedal": ["p--- ---- p--- ----"]
+            }}
         });
-        doc["arps"] = serde_json::json!({"up":{"order":"0 . 2 - | - - . 1"}});
-        let notes = |text: &str| {
-            let plan = super::compile(text).expect("arp score compiles");
-            plan.lanes[0]
-                .pattern
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    super::MusicalEvent::Note {
-                        tick,
-                        duration_ticks,
-                        ..
-                    } => Some((*tick, *duration_ticks)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(notes(&doc.to_string()), [(0, 120), (240, 480), (840, 120)]);
-        doc["arps"]["up"]["order"] = serde_json::json!("1 1 - 2 | . . . .");
-        assert_eq!(notes(&doc.to_string()), [(0, 120), (120, 240), (360, 120)]);
-        doc["arps"]["up"]["retrigger_each_step"] = serde_json::json!(false);
-        assert_eq!(notes(&doc.to_string()), [(0, 360), (360, 120)]);
-        doc["arps"]["up"]["retrigger_each_step"] = serde_json::json!(true);
-        doc["arps"]["up"]["order"] = serde_json::json!("- 1 . . | . . . .");
-        let error = super::compile(&doc.to_string()).expect_err("tie without a note");
-        assert_eq!(error.path, "sections.phrase.arp");
+        let plan = super::compile(&doc.to_string()).expect("chord tokens and pedal compile");
+        let events = &plan.lanes[0].pattern.events;
+        let notes: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                super::MusicalEvent::Note {
+                    tick,
+                    duration_ticks,
+                    note,
+                    velocity,
+                } => Some((*tick, *duration_ticks, *note, *velocity)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                (0, 480, 60, 90),
+                (0, 480, 64, 90),
+                (0, 480, 67, 90),
+                (480, 480, 60, 100),
+                (480, 480, 64, 100),
+                (480, 480, 67, 100),
+                (960, 480, 67, 80),
+                (1440, 480, 71, 100),
+            ]
+        );
+        let pedal: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                super::MusicalEvent::SustainPedal { tick, down } => Some((*tick, *down)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pedal, [(0, true), (945, false), (960, true), (1905, false)]);
     }
 
     #[test]
@@ -1361,8 +1286,8 @@ mod tests {
     fn unknown_keys_and_unknown_event_kinds_remain_errors() {
         let unknown_key = r#"meta: {title: Test, bpm: 120, meter: 4/4, tuning: 12edo}
 form: [{section: verse, bars: 1, tonic: C}]
-sections: {verse: {lines: {main: {instrument: lead, melody: theme}}}}
-melodies: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
+sections: {verse: {parts: {main: {instrument: lead, phrase: theme}}}}
+phrases: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
 instruments: {lead: {preset: LEAD/001-analog-saw-lead, voices: 8}}
 "#;
         assert!(
@@ -1390,8 +1315,8 @@ instruments: {lead: {preset: LEAD/001-analog-saw-lead}}
     fn source_only_instruments_are_accepted_but_a_missing_source_is_not() {
         let source_only = r#"meta: {title: Test, bpm: 120, meter: 4/4, tuning: 12edo}
 form: [{section: verse, bars: 1, tonic: C}]
-sections: {verse: {lines: {main: {instrument: lead, melody: theme}}}}
-melodies: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
+sections: {verse: {parts: {main: {instrument: lead, phrase: theme}}}}
+phrases: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
 instruments: {lead: {source: {vst3: {plugin: Surge XT}}}}
 "#;
         let plan = compile(source_only).expect("a source-only instrument is accepted");
@@ -1417,8 +1342,8 @@ instruments: {lead: {source: {vst3: {plugin: Surge XT}}}}
     fn audio_inputs_whose_source_is_excluded_are_excluded_too() {
         let yaml = r#"meta: {title: Test, bpm: 120, meter: 4/4, tuning: 12edo}
 form: [{section: verse, bars: 1, tonic: C}]
-sections: {verse: {lines: {main: {instrument: room, melody: theme}}}}
-melodies: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
+sections: {verse: {parts: {main: {instrument: room, phrase: theme}}}}
+phrases: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
 instruments:
   take: {audio: true}
   room: {preset: ROOM/001-plate, audio_input: take}
@@ -1437,12 +1362,12 @@ instruments:
 form: [{section: verse, bars: 1, tonic: C}]
 sections:
   verse:
-    lines:
-      main: {instrument: lead, melody: theme}
+    parts:
+      main: {instrument: lead, phrase: theme}
     events:
       - {kind: automation, instrument: lead, control: "cc:74", from_value: 0, to_value: 127, at: {bar: 1, step: 1}, duration_steps: 1}
       - {kind: automation, instrument: lead, control: mod_wheel, from_value: 0, to_value: 1, at: {bar: 1, step: 5}, duration_steps: 1}
-melodies: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
+phrases: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
 instruments: {lead: {preset: LEAD/001-analog-saw-lead}}
 "#;
         let plan = compile(yaml).expect("cc automation is a known extension");
@@ -1468,87 +1393,26 @@ instruments: {lead: {preset: LEAD/001-analog-saw-lead}}
     }
 
     #[test]
-    fn macro_calls_are_ignored_from_their_effective_events_and_overrides() {
-        let yaml = r#"meta: {title: Macro controls, bpm: 120, meter: 4/4, tuning: 12edo}
-form: [{section: verse, bars: 1, tonic: C}]
-sections:
-  verse:
-    lines:
-      main: {instrument: lead, melody: theme}
-    events:
-      - {macro: expression}
-      - {macro: alias}
-      - {macro: cc}
-macros:
-  expression: {kind: automation, instrument: lead, control: "cc:11", from_value: 0, to_value: 127, at: {bar: 1, step: 1}, duration_steps: 1}
-  alias: {macro: expression, control: mod_wheel, from_value: 0, to_value: 1}
-  cc: {kind: cc, instrument: lead, number: 11, value: 64, at: {bar: 1, step: 5}}
-  cc_unused: {kind: cc, instrument: lead, number: 11, value: 32, at: {bar: 1, step: 7}}
-melodies: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
-instruments: {lead: {preset: LEAD/001-analog-saw-lead}}
-"#;
-        let plan = compile(yaml).expect("macro extensions are resolved at their call sites");
-
-        assert_eq!(
-            plan.extension_notices
-                .iter()
-                .map(|notice| (notice.path.as_str(), notice.extension.label()))
-                .collect::<Vec<_>>(),
-            [
-                ("sections.verse.events[0]", "cc automation event"),
-                ("sections.verse.events[2]", "cc event"),
-            ]
-        );
-        let events = &plan.lanes[0].pattern.events;
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, MusicalEvent::ModWheel { .. }))
-        );
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, MusicalEvent::Note { .. }))
-        );
-    }
-
-    #[test]
-    fn unused_extension_macros_are_reported_from_their_definitions() {
-        let yaml = r#"meta: {title: Unused macro, bpm: 120, meter: 4/4, tuning: 12edo}
-form: [{section: verse, bars: 1, tonic: C}]
-sections: {verse: {lines: {main: {instrument: lead, melody: theme}}}}
-macros:
-  unused: {kind: automation, instrument: lead, control: "cc:11", from_value: 0, to_value: 127, at: {bar: 1, step: 1}, duration_steps: 1}
-melodies: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
-instruments: {lead: {preset: LEAD/001-analog-saw-lead}}
-"#;
-        let plan = compile(yaml).expect("unused extension macros are diagnosed");
-
-        assert_eq!(
-            plan.extension_notices
-                .iter()
-                .map(|notice| (notice.path.as_str(), notice.extension.label()))
-                .collect::<Vec<_>>(),
-            [("macros.unused", "cc automation event")]
-        );
-        assert!(plan.extension_notices[0].line > 0);
-        assert!(plan.extension_notices[0].column > 0);
-    }
-
-    #[test]
-    fn unused_macros_keep_invalid_references_as_errors() {
-        let yaml = r#"meta: {title: Invalid macro, bpm: 120, meter: 4/4, tuning: 12edo}
-form: [{section: verse, bars: 1, tonic: C}]
-sections: {verse: {lines: {main: {instrument: lead, melody: theme}}}}
-macros:
-  broken: {macro: missing}
-melodies: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
-instruments: {lead: {preset: LEAD/001-analog-saw-lead}}
-"#;
-        let error = compile(yaml).expect_err("invalid unused macros remain errors");
-
-        assert_eq!(error.path, "macros.broken");
-        assert!(error.message.contains("undefined macro"));
+    fn extension_events_do_not_shift_following_event_diagnostics() {
+        let yaml = "meta: {title: Test, bpm: 120, meter: 4/4, tuning: 12edo}\n\
+            form: [{section: verse, bars: 1, tonic: C}]\n\
+            sections:\n\
+            \x20 verse:\n\
+            \x20   parts: {main: {instrument: lead, phrase: theme}}\n\
+            \x20   events:\n\
+            \x20     - {kind: cc, instrument: lead, number: 11, value: 64, at: {bar: 1, step: 1}}\n\
+            \x20     - {kind: mod_wheel, instrument: lead, value: 3, at: {bar: 1, step: 2}}\n\
+            phrases: {theme: [\"1 - - - | 3 - - - | 5 - - - | 1' - - -\"]}\n\
+            instruments: {lead: {preset: LEAD/001-analog-saw-lead}}\n";
+        let error = compile(yaml).expect_err("the event after the extension is invalid");
+        assert_eq!(error.path, "sections.verse.events[1].value");
+        assert_eq!(error.detail["actual"], 3);
+        let expected_line = yaml
+            .lines()
+            .position(|line| line.contains("value: 3"))
+            .expect("invalid event line")
+            + 1;
+        assert_eq!(error.detail["line"], expected_line);
     }
 
     #[test]
@@ -1561,8 +1425,8 @@ mix: {tracks: {lead: {output: rhythm}}}
 sections:
   verse.1:
     audio_clips: [{instrument: take, file: audio/take.wav, at: {bar: 1, step: 1}}]
-    lines:
-      main.1: {instrument: lead.v1, melody: theme, lyrics: [la]}
+    parts:
+      main.1: {instrument: lead.v1, phrase: theme, lyrics: [la]}
     events:
       - {kind: cc, instrument: lead.v1, number: 11, value: 64, at: {bar: 1, step: 1}}
       - {kind: automation, instrument: lead.v1, control: "cc:74", from_value: 0, to_value: 127, at: {bar: 1, step: 2}, duration_steps: 1}
@@ -1571,11 +1435,7 @@ sections:
       - {kind: articulation, instrument: lead.v1, value: staccato, at: {bar: 1, step: 4}}
       - {kind: voice_dynamics, instrument: lead.v1, value: 80, at: {bar: 1, step: 5}}
       - {kind: voice_style, instrument: lead.v1, value: whisper, at: {bar: 1, step: 6}}
-      - {macro: fill.1}
-macros:
-  fill.1: {kind: breath, instrument: lead.v1, at: {bar: 1, step: 1}}
-  cc.fill: {kind: automation, instrument: lead.v1, control: "cc:74", from_value: 0, to_value: 127, at: {bar: 1, step: 1}, duration_steps: 1}
-melodies: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
+phrases: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
 instruments:
   lead.v1: {preset: LEAD/001-analog-saw-lead, source: {vst3: {plugin: Surge XT}}, effects: [{use: delay}], kit: drums}
   take: {audio: true}
@@ -1602,13 +1462,12 @@ instruments:
                 "instruments.lead.v1.kit",
                 "instruments.take.audio",
                 "sections.verse.1.audio_clips",
-                "sections.verse.1.lines.main.1.lyrics",
+                "sections.verse.1.parts.main.1.lyrics",
                 "sections.verse.1.events[0]",
                 "sections.verse.1.events[1]",
                 "sections.verse.1.events[3]",
                 "sections.verse.1.events[4]",
                 "sections.verse.1.events[5]",
-                "sections.verse.1.events[6]",
             ]
         );
         let labels = plan
@@ -1627,14 +1486,1068 @@ instruments:
                 "instrument kit",
                 "instrument audio",
                 "section audio clips",
-                "line lyrics",
+                "part lyrics",
                 "cc event",
                 "cc automation event",
                 "articulation event",
                 "voice dynamics event",
                 "voice style event",
-                "breath event",
             ]
         );
+    }
+
+    fn yaml(value: &serde_json::Value) -> String {
+        super::to_yaml(value).expect("Score YAML")
+    }
+
+    fn expression_document() -> Value {
+        json!({
+            "meta":{"title":"Expression", "bpm":120, "meter":"4/4", "tuning":"12edo", "gate":"1/2"},
+            "form":[{"section":"a", "bars":1, "tonic":"C"}],
+            "sections":{"a":{"parts":{"main":{"instrument":"lead", "phrase":"line"}}}},
+            "phrases":{"line":["1@80~ 3@115~ 5 - | 6 - . . | . . . . | . . . ."]},
+            "instruments":{"lead":{"external":true, "gate":"3/4"}}
+        })
+    }
+
+    fn notes(plan: &ScorePlan, id: &str) -> Vec<(Quarter, Quarter, u8, u8)> {
+        plan.lanes
+            .iter()
+            .filter(|lane| lane.id == id)
+            .flat_map(|lane| &lane.pattern.events)
+            .filter_map(|event| match event {
+                MusicalEvent::Note {
+                    tick,
+                    duration_ticks,
+                    note,
+                    velocity,
+                } => Some((
+                    q(
+                        i64::try_from(*tick).unwrap(),
+                        i64::from(plan.ticks_per_beat),
+                    ),
+                    q(
+                        i64::try_from(*duration_ticks).unwrap(),
+                        i64::from(plan.ticks_per_beat),
+                    ),
+                    *note,
+                    *velocity,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sections_from_merges_parts_and_drums_key_by_key() {
+        let mut doc = document();
+        doc["instruments"]["kick"] = json!({"external":true,"trigger_note_midi":36});
+        doc["instruments"]["hat"] = json!({"external":true,"trigger_note_midi":42});
+        doc["phrases"]["other"] = json!(["5 - - - | 3 - - - | 1 - - - | 7 - - -"]);
+        doc["sections"] = json!({
+            "phrase": {"velocity":100,
+                "parts":{"main":{"instrument":"part","phrase":"phrase"},"gone":{"instrument":"part","phrase":"other"}},
+                "drums":{"kick":"x...|....|....|....","velocity":90}},
+            "child": {"from":"phrase",
+                "parts":{"main":{"instrument":"part","phrase":"other"},"gone":null},
+                "drums":{"hat":format!("X{}", ".".repeat(15)),"velocity":100,"kick":null}}
+        });
+        doc["form"][0]["section"] = json!("child");
+        let plan = compile(&yaml(&doc)).unwrap();
+        assert_eq!(
+            notes(&plan, "part")
+                .iter()
+                .map(|note| note.2)
+                .collect::<Vec<_>>(),
+            [67, 64, 60, 71],
+            "the child part replaces main and null deletes gone"
+        );
+        assert!(
+            plan.lanes.iter().all(|lane| lane.id != "kick"),
+            "null deletes the parent kick pattern"
+        );
+        assert_eq!(
+            notes(&plan, "hat"),
+            [(q(0, 1), q(1, 4), 42, 120)],
+            "hat merges in and velocity 100 overrides the parent 90"
+        );
+    }
+
+    #[test]
+    fn child_section_velocity_null_clears_the_parent_velocity() {
+        let mut doc = document();
+        doc["sections"] = json!({
+            "phrase": {"velocity":90, "parts":{"main":{"instrument":"part","phrase":"phrase"}}},
+            "child": {"from":"phrase", "velocity":null}
+        });
+        doc["form"][0]["section"] = json!("child");
+        let plan = compile(&yaml(&doc)).unwrap();
+        assert!(
+            notes(&plan, "part").iter().all(|note| note.3 == 100),
+            "velocity null clears the parent 90 back to the default 100: {:?}",
+            notes(&plan, "part")
+        );
+    }
+
+    #[test]
+    fn negative_relative_velocity_advises_quoting_it() {
+        let mut doc = document();
+        doc["sections"]["phrase"]["parts"]["main"]["velocity"] = json!(-18);
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "sections.phrase.parts.main.velocity");
+        assert_eq!(error.message, "quote relative velocity as \"-18\"");
+
+        let mut doc = document();
+        doc["sections"]["phrase"]["drums"] = json!({"velocity":-18,"part":"x"});
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "sections.phrase.drums.velocity");
+        assert_eq!(error.message, "quote relative velocity as \"-18\"");
+    }
+
+    #[test]
+    fn note_attributes_gate_and_legato_resolve_on_the_exact_timeline() {
+        let doc = expression_document();
+        let plan = compile(&doc.to_string()).unwrap();
+        assert_eq!(
+            notes(&plan, "lead"),
+            [
+                (q(0, 1), q(17, 64), 60, 80),
+                (q(1, 4), q(17, 64), 64, 115),
+                (q(1, 2), q(3, 8), 67, 100),
+                (q(1, 1), q(3, 8), 69, 100),
+            ]
+        );
+        for line in [
+            "1~ . . . | . . . . | . . . . | . . . .",
+            ". . . . | . . . . | . . . . | . . . 1~",
+        ] {
+            let mut invalid = doc.clone();
+            invalid["phrases"]["line"] = json!([line]);
+            assert!(compile(&invalid.to_string()).is_err());
+        }
+        let mut short_gate = doc;
+        short_gate["instruments"]["lead"]["gate"] = json!("1/100");
+        short_gate["phrases"]["line"] = json!(["1~ 3 . . | . . . . | . . . . | . . . ."]);
+        let connected = notes(&compile(&short_gate.to_string()).unwrap(), "lead");
+        assert!(connected[0].0.clone() + &connected[0].1 > connected[1].0);
+        assert!(connected[0].0.clone() + &connected[0].1 < &connected[1].0 + &connected[1].1);
+    }
+
+    #[test]
+    fn bass_chord_tone_tokens_follow_the_active_chord() {
+        let mut doc = expression_document();
+        doc["sections"]["a"] = json!({
+            "chords": ["1:maj7"],
+            "parts": {"main":{"instrument":"lead","phrase":"line","register":"bass"}}
+        });
+        doc["phrases"]["line"] = json!(["c1 c3 c5 c7 | . . . . | . . . . | . . . ."]);
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead")
+                .iter()
+                .map(|note| note.2)
+                .collect::<Vec<_>>(),
+            [36, 40, 43, 47]
+        );
+
+        doc["sections"]["a"]["chords"] = json!(["1:m7"]);
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead")
+                .iter()
+                .map(|note| note.2)
+                .collect::<Vec<_>>(),
+            [36, 39, 43, 46]
+        );
+
+        doc["sections"]["a"]["chords"] = json!(["5:maj7/3"]);
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead")
+                .iter()
+                .map(|note| note.2)
+                .collect::<Vec<_>>(),
+            [31, 35, 38, 42]
+        );
+
+        doc["sections"]["a"]["chords"] = json!(["1:maj"]);
+        assert!(compile(&doc.to_string()).is_err());
+    }
+
+    #[test]
+    fn phrase_events_accept_chord_tone_pitch_tokens() {
+        let mut doc = expression_document();
+        doc["sections"]["a"] = json!({
+            "chords": ["1:maj"],
+            "events": [{"kind":"phrase","instrument":"lead","phrase":"line","at":{"bar":1,"step":1}}]
+        });
+        doc["phrases"]["line"] = json!(["c3:16"]);
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead")
+                .iter()
+                .map(|note| note.2)
+                .collect::<Vec<_>>(),
+            [64]
+        );
+    }
+
+    #[test]
+    fn bass_chord_tone_root_must_fit_the_instrument_range() {
+        let mut doc = expression_document();
+        doc["sections"]["a"] = json!({
+            "chords": ["1:maj"],
+            "parts": {"main":{"instrument":"lead","phrase":"line","register":"bass"}}
+        });
+        doc["phrases"]["line"] = json!(["c1 . . . | . . . . | . . . . | . . . ."]);
+        doc["instruments"]["lead"]["bass_floor_midi"] = json!(28);
+        doc["instruments"]["lead"]["bass_ceiling_midi"] = json!(34);
+
+        let error = compile(&doc.to_string()).expect_err("C2 exceeds the bass ceiling");
+
+        assert_eq!(error.message, "bass range contains no matching pitch");
+        assert_eq!(error.path, "phrases.line[0]");
+    }
+
+    #[test]
+    fn swing_warps_all_grid_generators_but_keeps_explicit_events_and_tuplets() {
+        let mut doc = expression_document();
+        doc["meta"]["swing"] = json!({"subdivision":8,"ratio":"2/3"});
+        doc["meta"]["gate"] = json!(1);
+        doc["instruments"]["lead"]["gate"] = json!(1);
+        doc["instruments"]["drum"] = json!({"external":true,"trigger_note_midi":36,"gate":"1/2"});
+        doc["sections"]["a"]["drums"] = json!({"drum":"xxxx | .... | .... | ...."});
+        doc["phrases"]["line"] = json!(["1 - 3 - | [1 2 3] | . . . . | . . . ."]);
+        doc["phrases"]["fifth"] = json!(["5:2"]);
+        doc["sections"]["a"]["events"] = json!([{"kind":"phrase","instrument":"lead","phrase":"fifth","at":{"bar":1,"offset_quarters":"1/2"}}]);
+        let plan = compile(&doc.to_string()).unwrap();
+        let lead = notes(&plan, "lead");
+        assert!(lead.contains(&(q(0, 1), q(2, 3), 60, 100)));
+        assert!(lead.contains(&(q(2, 3), q(1, 3), 64, 100)));
+        assert!(lead.contains(&(q(1, 2), q(1, 2), 67, 100)));
+        let tuplets: Vec<_> = lead
+            .iter()
+            .filter(|n| n.0 >= q(1, 1) && n.0 < q(2, 1))
+            .map(|n| (n.0.clone(), n.1.clone()))
+            .collect();
+        assert_eq!(
+            tuplets,
+            [(q(1, 1), q(1, 3)), (q(4, 3), q(1, 3)), (q(5, 3), q(1, 3))]
+        );
+        assert_eq!(
+            notes(&plan, "drum")
+                .iter()
+                .map(|n| (n.0.clone(), n.1.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (q(0, 1), q(1, 6)),
+                (q(1, 3), q(1, 6)),
+                (q(2, 3), q(1, 12)),
+                (q(5, 6), q(1, 12))
+            ]
+        );
+        assert_eq!(plan.length_ticks, 4 * u64::from(plan.ticks_per_beat));
+    }
+
+    #[test]
+    fn swing_preserves_meters_and_form_overrides_without_affecting_equal_timing() {
+        for (meter, beats, slots) in [("3/4", 3, 4), ("6/8", 6, 2), ("5/8", 5, 2), ("7/16", 7, 1)] {
+            let mut doc = expression_document();
+            doc["meta"]["meter"] = json!(meter);
+            let pattern = (0..beats)
+                .map(|_| vec!["1"; slots].join(" "))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            doc["phrases"]["line"] = json!([pattern]);
+            let straight = compile(&doc.to_string()).unwrap();
+            for subdivision in [8, 16] {
+                doc["meta"]["swing"] = json!({"subdivision":subdivision,"ratio":"1/2"});
+                assert_eq!(
+                    notes(&compile(&doc.to_string()).unwrap(), "lead"),
+                    notes(&straight, "lead")
+                );
+                doc["meta"]["swing"]["ratio"] = json!("2/3");
+                let swung = compile(&doc.to_string()).unwrap();
+                assert_eq!(
+                    q(
+                        i64::try_from(swung.length_ticks).unwrap(),
+                        i64::from(swung.ticks_per_beat)
+                    ),
+                    q(
+                        i64::try_from(straight.length_ticks).unwrap(),
+                        i64::from(straight.ticks_per_beat)
+                    )
+                );
+                let end = q(
+                    i64::try_from(swung.length_ticks).unwrap(),
+                    i64::from(swung.ticks_per_beat),
+                );
+                assert!(
+                    notes(&swung, "lead")
+                        .iter()
+                        .all(|(at, duration, ..)| at + duration <= end)
+                );
+            }
+        }
+        let mut doc = expression_document();
+        doc["phrases"]["line"] = json!(["1 - 3 - | . . . . | . . . . | . . . ."]);
+        doc["meta"]["swing"] = json!({"subdivision":8,"ratio":"2/3"});
+        doc["form"] = json!([
+            {"section":"a","bars":1,"tonic":"C"},
+            {"section":"a","bars":1,"tonic":"C","swing":{"subdivision":8,"ratio":"1/2"}},
+            {"section":"a","bars":1,"tonic":"C"}
+        ]);
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead")
+                .iter()
+                .map(|n| n.0.clone())
+                .collect::<Vec<_>>(),
+            [q(0, 1), q(2, 3), q(4, 1), q(9, 2), q(8, 1), q(26, 3)]
+        );
+        for invalid in [
+            json!({"subdivision":4,"ratio":"2/3"}),
+            json!({"subdivision":8,"ratio":0}),
+            json!({"subdivision":8,"ratio":1}),
+        ] {
+            doc["meta"]["swing"] = invalid;
+            assert!(compile(&doc.to_string()).is_err());
+        }
+    }
+
+    #[test]
+    fn swing_warps_the_pedal_grid() {
+        let mut doc = expression_document();
+        doc["meta"]["swing"] = json!({"subdivision":16,"ratio":"2/3"});
+        doc["instruments"]["lead"]["gate"] = json!(1);
+        doc["sections"]["a"]["parts"]["main"]["pedal"] = json!(["pp-- ---- ---- ----"]);
+        let plan = compile(&doc.to_string()).unwrap();
+        let pedals: Vec<(Quarter, bool)> = plan.lanes[0]
+            .pattern
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                MusicalEvent::SustainPedal { tick, down } => Some((
+                    q(
+                        i64::try_from(*tick).unwrap(),
+                        i64::from(plan.ticks_per_beat),
+                    ),
+                    *down,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pedals,
+            [
+                (q(0, 1), true),
+                (q(29, 96), false),
+                (q(1, 3), true),
+                (q(127, 32), false)
+            ],
+            "the second press warps to 1/3, its repedal release precedes it by 1/32, and the part-end release precedes the end by 1/32"
+        );
+    }
+
+    #[test]
+    fn bar_conditions_select_drum_overrides() {
+        let mut doc = expression_document();
+        doc["form"] = json!([{"section":"a","bars":4,"tonic":"C"}]);
+        doc["sections"]["a"] = json!({
+        "chords":["1:maj","1:maj","1:maj","1:maj"],
+        "drums":"beat"});
+        doc["instruments"]["drum"] = json!({"external":true,"trigger_note_midi":36});
+        doc["drums"] = json!({"beat":{"drum":"x...|....|....|....",
+        "overrides":[{"when":{"even":true},"drum":"X...|....|....|...."}]}});
+        let plan = compile(&doc.to_string()).unwrap();
+        assert_eq!(
+            notes(&plan, "drum")
+                .iter()
+                .map(|n| (n.0.clone(), n.2, n.3))
+                .collect::<Vec<_>>(),
+            [
+                (q(0, 1), 36, 100),
+                (q(4, 1), 36, 120),
+                (q(8, 1), 36, 100),
+                (q(12, 1), 36, 120)
+            ]
+        );
+    }
+
+    #[test]
+    fn pattern_lengths_assertions_and_swing_share_the_section_timeline() {
+        let mut doc = expression_document();
+        let expected = notes(&compile(&doc.to_string()).unwrap(), "lead");
+        doc["phrases"]["line"] = json!(["1@80~ 3@115~ 5:2 | 6:2 .:10"]);
+        assert_eq!(notes(&compile(&doc.to_string()).unwrap(), "lead"), expected);
+
+        doc["phrases"]["line"] = json!(["1 | .:15"]);
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "phrases.line[0]");
+        assert_eq!(
+            error.message,
+            "boundary assertion is not at the requested boundary"
+        );
+        let detail = &error.detail;
+        assert_eq!(detail["actual"], "|");
+        assert!(detail["column"].as_u64().unwrap() > 0);
+
+        doc["form"][0]["bars"] = json!(2);
+        doc["instruments"]["lead"]["gate"] = json!(1);
+        doc["meta"]["swing"] = json!({"subdivision":8,"ratio":"2/3"});
+        doc["phrases"]["line"] = json!(["1:18 3:14"]);
+        let plan = compile(&doc.to_string()).unwrap();
+        assert_eq!(
+            notes(&plan, "lead"),
+            [(q(0, 1), q(14, 3), 60, 100), (q(14, 3), q(10, 3), 64, 100)]
+        );
+
+        doc["meta"]["meter"] = json!("3/4");
+        doc["form"][0]["bars"] = json!(1);
+        doc["sections"]["a"]["parts"]["main"]["loop"] = json!(true);
+        doc["phrases"]["line"] = json!(["[1 3]:6"]);
+        let plan = compile(&doc.to_string()).unwrap();
+        assert_eq!(
+            notes(&plan, "lead")
+                .iter()
+                .map(|n| n.0.clone())
+                .collect::<Vec<_>>(),
+            [q(0, 1), q(5, 6), q(5, 3), q(7, 3)]
+        );
+        doc["phrases"]["line"] = json!(["[1 3] .:2"]);
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "phrases.line[0]");
+        assert_eq!(error.message, "tuplet must start at an interval boundary");
+        doc["phrases"]["line"] = json!(["1:5"]);
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "sections.a.parts.main");
+        assert_eq!(
+            error.message,
+            "phrase length must match part length or divide it with loop"
+        );
+    }
+
+    #[test]
+    fn phrase_items_preserve_references_replacement_lengths_and_pickups() {
+        let mut doc = expression_document();
+        doc["instruments"]["lead"]["gate"] = json!(1);
+        doc["phrases"] = json!({"base":["1:8","3:8"],"changed":{"from":"base","replace":{"2":"5:8"}},"line":[{"use":"changed","items":[2,2]},{"use":"changed","items":[2,2]}]});
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead"),
+            [(q(0, 1), q(2, 1), 67, 100), (q(2, 1), q(2, 1), 67, 100)]
+        );
+        doc["phrases"]["changed"]["replace"]["2"] = json!("5:7");
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "phrases.changed.replace.2");
+        assert_eq!(
+            error.message,
+            "replacement item length must equal source length"
+        );
+
+        doc["phrases"]["changed"]["replace"]["2"] = json!("5:8");
+        doc["phrases"]["line"] = json!([{"use":"changed","items":[2,2],"shift_steps":-2},".:8"]);
+        doc["sections"]["a"]["events"] = json!([{ "kind":"phrase","instrument":"lead","phrase":"line","at":{"bar":1,"step":5} }]);
+        doc["sections"]["a"]
+            .as_object_mut()
+            .unwrap()
+            .remove("parts");
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead"),
+            [(q(1, 2), q(2, 1), 67, 100)]
+        );
+        doc["sections"]["a"]
+            .as_object_mut()
+            .unwrap()
+            .remove("events");
+        doc["sections"]["a"]["parts"] = json!({"main":{"instrument":"lead","phrase":"line"}});
+
+        doc["form"] =
+            json!([{"section":"intro","bars":1,"tonic":"C"},{"section":"a","bars":2,"tonic":"C"}]);
+        doc["sections"]["intro"] = json!({});
+        doc["sections"]["a"]["parts"]["main"]["loop"] = json!(true);
+        doc["phrases"] = json!({"line":{"pickup_steps":3,"items":["5 6 7 || 1:16"]}});
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead"),
+            [
+                (q(13, 4), q(1, 4), 67, 100),
+                (q(7, 2), q(1, 4), 69, 100),
+                (q(15, 4), q(1, 4), 71, 100),
+                (q(4, 1), q(4, 1), 60, 100),
+                (q(8, 1), q(4, 1), 60, 100)
+            ]
+        );
+        doc["form"] = json!([{"section":"a","bars":1,"tonic":"C"}]);
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "phrases.line.items[0]");
+        assert_eq!(error.message, "phrase note begins before score");
+
+        doc["phrases"]["line"]["items"] = json!(["5 6 7 || 1:16", "3:16"]);
+        doc["sections"]["a"]["parts"]["main"]["slice_items"] = json!([2, 2]);
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead"),
+            [(q(0, 1), q(4, 1), 64, 100)]
+        );
+    }
+
+    #[test]
+    fn phrase_registers_tonic_overrides_and_chord_tones_resolve_pitch() {
+        let mut doc = expression_document();
+        doc["sections"]["a"]["chords"] = json!(["1:m7/5"]);
+        doc["sections"]["a"]["parts"]["main"]["register"] = json!("bass");
+        doc["phrases"]["line"] = json!({"relative_to":"chord_bass","items":["1:4 b3:4 c3:4 c7:4"]});
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead")
+                .iter()
+                .map(|n| n.2)
+                .collect::<Vec<_>>(),
+            [31, 34, 39, 46]
+        );
+        doc["sections"]["a"]["parts"]["main"]["tonic"] = json!("D");
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "sections.a.parts.main");
+        assert_eq!(error.message, "tonic cannot override chord_bass material");
+        doc["phrases"]["line"]["relative_to"] = json!("tonic");
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead")
+                .iter()
+                .map(|n| n.2)
+                .collect::<Vec<_>>(),
+            [38, 41, 39, 46]
+        );
+    }
+
+    #[test]
+    fn articulation_and_dynamics_combine_before_velocity_validation() {
+        let mut doc = expression_document();
+        doc["phrases"]["line"] = json!(["1^!@110:4 3_:4 5:8"]);
+        doc["instruments"]["lead"]["articulations"] =
+            json!({"staccato":{"gate":"1/3"},"tenuto":{"velocity":-4}});
+        doc["sections"]["a"]["events"] = json!([{"kind":"dynamics","instrument":"lead","at":{"bar":1,"step":1},"duration_quarters":4,"from":-20,"to":-10}]);
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead"),
+            [
+                (q(0, 1), q(1, 3), 60, 106),
+                (q(1, 1), q(1, 1), 64, 78),
+                (q(2, 1), q(3, 2), 67, 85)
+            ]
+        );
+        let mut intermediate = expression_document();
+        intermediate["phrases"]["line"] = json!(["1:4 3:4 5:4 7:4"]);
+        intermediate["sections"]["a"]["parts"]["main"]["velocity"] = json!("+40");
+        intermediate["sections"]["a"]["events"] = json!([{"kind":"dynamics","instrument":"lead","at":{"bar":1,"step":1},"duration_quarters":4,"from":-20,"to":-20}]);
+        let plan = compile(&intermediate.to_string()).unwrap();
+        assert_eq!(
+            notes(&plan, "lead")
+                .iter()
+                .map(|note| note.3)
+                .collect::<Vec<_>>(),
+            [120, 120, 120, 120],
+            "100 + 40 - 20 combines before the single final clamp"
+        );
+        assert!(
+            plan.warnings.is_empty(),
+            "an intermediate over-127 sum brought back in range warns nothing: {:?}",
+            plan.warnings
+        );
+
+        doc["sections"]["a"]["events"][0]["from"] = json!(10);
+        let plan = compile(&doc.to_string()).unwrap();
+        assert_eq!(
+            notes(&plan, "lead")
+                .iter()
+                .map(|note| note.3)
+                .collect::<Vec<_>>(),
+            [127, 101, 100],
+            "the synthesized sum clamps to 127 instead of failing"
+        );
+        assert_eq!(
+            plan.warnings
+                .iter()
+                .map(|warning| (warning.path.as_str(), warning.message.as_str()))
+                .collect::<Vec<_>>(),
+            [("phrases.line[0]", "velocity 136 clamped to 127")]
+        );
+
+        let mut synthesized = document();
+        synthesized["sections"]["phrase"]["parts"]["main"]["velocity"] = json!("+40");
+        synthesized["instruments"]["part"]["trigger_note_midi"] = json!(36);
+        synthesized["sections"]["phrase"]["drums"] =
+            json!({"velocity": 30, "part": format!("g{}", ".".repeat(15))});
+        let plan = compile(&synthesized.to_string()).unwrap();
+        assert!(
+            notes(&plan, "part")
+                .iter()
+                .filter(|note| note.2 != 36)
+                .all(|note| note.3 == 127),
+            "relative part velocity 100 + 40 clamps to 127"
+        );
+        assert!(
+            notes(&plan, "part")
+                .iter()
+                .any(|note| note.2 == 36 && note.3 == 1),
+            "ghost hit at 30 - 55 clamps to 1"
+        );
+        assert_eq!(
+            plan.warnings
+                .iter()
+                .map(|warning| (warning.path.as_str(), warning.message.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("phrases.phrase[0]", "velocity 140 clamped to 127"),
+                ("phrases.phrase[0]", "velocity 140 clamped to 127"),
+                ("phrases.phrase[0]", "velocity 140 clamped to 127"),
+                ("phrases.phrase[0]", "velocity 140 clamped to 127"),
+                ("sections.phrase.drums.part", "velocity -25 clamped to 1"),
+            ]
+        );
+        doc["sections"]["a"]["events"][0]["from"] = json!(-20);
+        let duplicate = doc["sections"]["a"]["events"][0].clone();
+        doc["sections"]["a"]["events"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "sections.a.events[0]");
+        assert_eq!(error.message, "overlapping dynamics for instrument");
+    }
+
+    #[test]
+    fn control_automation_samples_exact_positions_and_detects_conflicts() {
+        let mut doc = expression_document();
+        doc["sections"]["a"]["events"] = json!([{"kind":"automation","instrument":"lead","at":{"bar":1,"step":1},"duration_quarters":"1/32","control":"pitch_bend","from_value":-1,"to_value":1}]);
+        let plan = compile(&doc.to_string()).unwrap();
+        let controls = plan.lanes[0]
+            .pattern
+            .events
+            .iter()
+            .filter_map(|e| {
+                if let MusicalEvent::PitchBend { tick, value } = e {
+                    Some((
+                        q(
+                            i64::try_from(*tick).unwrap(),
+                            i64::from(plan.ticks_per_beat),
+                        ),
+                        *value,
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            controls,
+            [(q(0, 1), -1.0), (q(1, 64), 0.0), (q(1, 32), 1.0)]
+        );
+        doc["sections"]["a"]["events"].as_array_mut().unwrap().push(json!({"kind":"pitch_bend","instrument":"lead","at":{"bar":1,"offset_quarters":"1/128"},"value":0}));
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "sections.a.events[1]");
+        assert_eq!(error.message, "control conflicts with automation interval");
+    }
+
+    #[test]
+    fn instrument_swing_and_offsets_apply_after_notated_expressions() {
+        let mut doc = expression_document();
+        doc["meta"]["swing"] = json!({"subdivision":8,"ratio":"2/3"});
+        doc["form"][0]["swing"] = json!({"subdivision":8,"ratio":"3/4"});
+        doc["instruments"]["lead"]["swing"] = json!({"subdivision":8,"ratio":"1/2"});
+        doc["instruments"]["lead"]["gate"] = json!(1);
+        doc["instruments"]["lead"]["timing_offset_steps"] = json!("1/2");
+        doc["phrases"]["line"] = json!(["1:2 3:14"]);
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "lead"),
+            [(q(1, 8), q(1, 2), 60, 100), (q(5, 8), q(27, 8), 64, 100)]
+        );
+        doc["instruments"]["lead"]["timing_offset_steps"] = json!("-1/2");
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "phrases.line[0]");
+        assert_eq!(error.message, "timing offset places event outside score");
+    }
+
+    #[test]
+    fn drum_phrases_repeat_and_bar_lists_select_overrides() {
+        let mut doc = expression_document();
+        doc["form"][0]["bars"] = json!(4);
+        doc["sections"]["a"] = json!({"drums":"beat"});
+        doc["instruments"]["drum"] = json!({"external":true,"trigger_note_midi":36});
+        doc["drums"] = json!({"beat":{"drum":["x... .... .... ....",".... x... .... ...."],"overrides":[{"when":{"bars":[3,"last"]},"drum":".... .... X... ...."}]}});
+        assert_eq!(
+            notes(&compile(&doc.to_string()).unwrap(), "drum")
+                .iter()
+                .map(|n| (n.0.clone(), n.3))
+                .collect::<Vec<_>>(),
+            [
+                (q(0, 1), 100),
+                (q(5, 1), 100),
+                (q(10, 1), 120),
+                (q(14, 1), 120)
+            ]
+        );
+        doc["form"][0]["bars"] = json!(3);
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "drums.beat.drum");
+        assert_eq!(
+            error.message,
+            "section bars must be a multiple of the phrase length"
+        );
+    }
+
+    #[test]
+    fn anticipated_harmony_guides_bass_references() {
+        let mut doc = expression_document();
+        doc["form"][0]["bars"] = json!(2);
+        doc["sections"]["a"] = json!({"chords":["1:maj","<4:maj"],"parts":{"main":{"instrument":"lead","phrase":"line","register":"bass"}}});
+        doc["instruments"]["lead"]["gate"] = json!(1);
+        doc["phrases"]["line"] = json!({"relative_to":"chord_bass","items":[".:15 1:17"]});
+        let plan = compile(&doc.to_string()).unwrap();
+        assert_eq!(notes(&plan, "lead"), [(q(15, 4), q(17, 4), 29, 100)]);
+        assert_eq!(
+            plan.sections[0].chords[1].tick,
+            15 * u64::from(plan.ticks_per_beat) / 4
+        );
+        let mut crossing = document();
+        crossing["form"] = json!([{"section":"before","bars":1,"tonic":"C"},{"section":"after","bars":1,"tonic":"C"}]);
+        crossing["sections"] = json!({"before":{"chords":["1:maj"]},"after":{"chords":["<4:maj"],"parts":{"main":{"instrument":"part","phrase":"line","register":"bass"}}}});
+        crossing["phrases"]["line"] = json!({"relative_to":"chord_bass","items":["1:16"]});
+        let crossing = compile(&yaml(&crossing)).unwrap();
+        assert_eq!(
+            crossing.sections[1].chords[0].tick,
+            15 * u64::from(crossing.ticks_per_beat) / 4
+        );
+        assert_eq!(notes(&crossing, "part"), [(q(4, 1), q(4, 1), 29, 100)]);
+        doc["sections"]["a"]["chords"] = json!(["1:maj", "<<<<<<<<<<<<<<<<4:maj"]);
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "sections");
+        assert_eq!(
+            error.message,
+            "chord anticipation must follow previous chord change and remain within score"
+        );
+    }
+
+    #[test]
+    fn tempo_ramps_expand_to_steps_and_reject_intervening_changes() {
+        let mut doc = expression_document();
+        doc["time_changes"] = json!([{"at":{"bar":1,"step":5},"bpm":60,"over_quarters":1},{"at":{"bar":1,"step":9},"bpm":120,"over_quarters":"1/2"}]);
+        let plan = compile(&doc.to_string()).unwrap();
+        let tempos = plan
+            .timeline
+            .tempo_changes
+            .iter()
+            .map(|t| {
+                (
+                    q(
+                        i64::try_from(t.tick).unwrap(),
+                        i64::from(plan.ticks_per_beat),
+                    ),
+                    t.bpm,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            tempos,
+            [
+                (q(0, 1), 120.0),
+                (q(1, 1), 105.0),
+                (q(5, 4), 90.0),
+                (q(3, 2), 75.0),
+                (q(7, 4), 60.0),
+                (q(2, 1), 90.0),
+                (q(9, 4), 120.0)
+            ]
+        );
+        doc["time_changes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"at":{"bar":1,"offset_quarters":"3/2"},"bpm":100}));
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.path, "time_changes[0]");
+        assert_eq!(error.message, "tempo change overlaps tempo ramp");
+    }
+
+    #[test]
+    fn sound_and_section_notes_are_display_metadata() {
+        let mut doc = document();
+        doc["instruments"]["part"] = json!({"external": true, "sound": "Round finger bass"});
+        doc["sections"]["phrase"]["notes"] = json!("The phrase introduces the bass.");
+        let with_metadata = compile(&doc.to_string()).expect("display metadata compiles");
+        doc["instruments"]["part"] = json!({"external": true});
+        doc["sections"]["phrase"]
+            .as_object_mut()
+            .expect("section")
+            .remove("notes");
+        let without_metadata = compile(&doc.to_string()).expect("Score compiles");
+
+        assert_eq!(
+            serde_json::to_value(&with_metadata.lanes[0].pattern.events).unwrap(),
+            serde_json::to_value(&without_metadata.lanes[0].pattern.events).unwrap()
+        );
+        assert_eq!(with_metadata.length_ticks, without_metadata.length_ticks);
+
+        doc["instruments"]["part"]["sound"] = json!(7);
+        assert_eq!(
+            compile(&doc.to_string()).unwrap_err().path,
+            "instruments.part.sound"
+        );
+        doc["instruments"]["part"]["sound"] = json!("bass");
+        doc["sections"]["phrase"]["notes"] = json!(["not", "text"]);
+        assert_eq!(
+            compile(&doc.to_string()).unwrap_err().path,
+            "sections.phrase.notes"
+        );
+    }
+
+    #[test]
+    fn inline_chords_deduplicate_and_carry_tone_velocities() {
+        let mut doc = document();
+        doc["form"][0]["bars"] = json!(2);
+        doc["sections"]["phrase"]["parts"]["main"] = json!({
+            "instrument": "part",
+            "phrase": ["(#1 b2 5)^:4 .:12 | (3 5)^@80:2 - - .:12"]
+        });
+        let plan = compile(&doc.to_string()).unwrap();
+        assert_eq!(
+            notes(&plan, "part"),
+            [
+                (q(0, 1), q(1, 1), 61, 116),
+                (q(0, 1), q(1, 1), 67, 116),
+                (q(4, 1), q(1, 1), 64, 96),
+                (q(4, 1), q(1, 1), 67, 96)
+            ],
+            "#1 and b2 resolve to the same MIDI note and merge; the tie extends the chord"
+        );
+    }
+
+    #[test]
+    fn pedal_repedals_releases_at_part_end_and_rejects_conflicts() {
+        fn pedals(plan: &ScorePlan) -> Vec<(Quarter, bool)> {
+            plan.lanes[0]
+                .pattern
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    MusicalEvent::SustainPedal { tick, down } => Some((
+                        q(
+                            i64::try_from(*tick).unwrap(),
+                            i64::from(plan.ticks_per_beat),
+                        ),
+                        *down,
+                    )),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let mut doc = document();
+        doc["sections"]["phrase"]["parts"]["main"]["pedal"] = json!(["p---p---p---p---"]);
+        let plan = compile(&doc.to_string()).unwrap();
+        assert_eq!(
+            pedals(&plan),
+            [
+                (q(0, 1), true),
+                (q(31, 32), false),
+                (q(1, 1), true),
+                (q(63, 32), false),
+                (q(2, 1), true),
+                (q(95, 32), false),
+                (q(3, 1), true),
+                (q(127, 32), false)
+            ]
+        );
+
+        doc["form"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}));
+        let plan = compile(&doc.to_string()).unwrap();
+        assert_eq!(
+            pedals(&plan),
+            [
+                (q(0, 1), true),
+                (q(31, 32), false),
+                (q(1, 1), true),
+                (q(63, 32), false),
+                (q(2, 1), true),
+                (q(95, 32), false),
+                (q(3, 1), true),
+                (q(127, 32), false),
+                (q(4, 1), true),
+                (q(159, 32), false),
+                (q(5, 1), true),
+                (q(191, 32), false),
+                (q(6, 1), true),
+                (q(223, 32), false),
+                (q(7, 1), true),
+                (q(255, 32), false)
+            ],
+            "consecutive occurrences release before the next press instead of colliding at the boundary"
+        );
+        doc["form"].as_array_mut().unwrap().pop();
+
+        doc["sections"]["phrase"]["parts"]["main"]["pedal"] = json!(["-p-- ---- ---- ----"]);
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert!(error.message.contains("without a preceding pedal press"));
+
+        doc["sections"]["phrase"]["parts"]["main"]["pedal"] = json!(["p---------------"]);
+        doc["sections"]["phrase"]["parts"]["second"] = json!({
+            "instrument": "part", "phrase": "phrase", "pedal": "p---------------"
+        });
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert!(error.message.contains("multiple parts with pedal"));
+    }
+
+    #[test]
+    fn events_cover_hit_arrays_phrase_slices_and_unified_controls() {
+        let mut doc = document();
+        doc["instruments"]["part"]["trigger_note_midi"] = json!(36);
+        doc["instruments"]["other"] = json!({"external":true,"trigger_note_midi":38});
+        doc["instruments"]["keys"] = json!({"source":{"vst3":{"plugin":"Synth"}}});
+        doc["phrases"]["line"] = json!(["1:4 3:4 5:4 7:4"]);
+        doc["sections"]["phrase"]
+            .as_object_mut()
+            .unwrap()
+            .remove("parts");
+        doc["sections"]["phrase"]["events"] = json!([
+            {"kind":"hit","instrument":["part","other"],"velocity":90,"at":{"bar":1,"step":1}},
+            {"kind":"phrase","instrument":"part","phrase":"line","slice_steps":{"start":5,"count":4},"at":{"bar":1,"step":9}},
+            {"kind":"sustain","instrument":"keys","down":true,"at":{"bar":1,"step":1}},
+        ]);
+        let plan = compile(&yaml(&doc)).unwrap();
+        assert_eq!(
+            notes(&plan, "part"),
+            [(q(0, 1), q(1, 4), 36, 90), (q(2, 1), q(1, 1), 64, 100)]
+        );
+        assert_eq!(notes(&plan, "other"), [(q(0, 1), q(1, 4), 38, 90)]);
+        assert!(plan.lanes.iter().any(|lane| {
+            lane.id == "keys"
+                && lane
+                    .pattern
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, MusicalEvent::SustainPedal { down: true, .. }))
+        }));
+    }
+
+    #[test]
+    fn time_changes_use_musical_coordinates() {
+        let mut doc = document();
+        doc["form"] = json!([
+            {"section":"phrase","bars":1,"tonic":"C"},
+            {"section":"phrase","bars":1,"tonic":"C"}
+        ]);
+        let tempos = |doc: &Value| {
+            let plan = compile(&yaml(doc)).unwrap();
+            plan.timeline
+                .tempo_changes
+                .iter()
+                .map(|change| {
+                    (
+                        q(
+                            i64::try_from(change.tick).unwrap(),
+                            i64::from(plan.ticks_per_beat),
+                        ),
+                        change.bpm,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        doc["time_changes"] =
+            json!([{"at":{"section":"phrase","occurrence":2,"bar":1,"step":9},"bpm":60}]);
+        assert_eq!(tempos(&doc), [(q(0, 1), 120.0), (q(6, 1), 60.0)]);
+        doc["time_changes"] = json!([{"at":{"bar":2,"step":9},"bpm":60}]);
+        assert_eq!(tempos(&doc), [(q(0, 1), 120.0), (q(6, 1), 60.0)]);
+        doc["time_changes"] = json!([{"at":{"bar":3,"step":1},"bpm":60}]);
+        assert!(compile(&yaml(&doc)).is_err(), "bar past the score end");
+        doc["time_changes"] = json!([
+            {"at":{"section":"phrase","occurrence":2,"bar":1,"step":9},"bpm":60},
+            {"at":{"bar":2,"step":9},"bpm":90}
+        ]);
+        assert!(compile(&yaml(&doc)).is_err(), "duplicate tempo position");
+    }
+
+    #[test]
+    fn chords_bars_lower_equal_explicit_and_anticipated_changes() {
+        let mut doc = document();
+        doc["form"][0]["bars"] = json!(2);
+        doc["sections"]["phrase"]
+            .as_object_mut()
+            .unwrap()
+            .remove("parts");
+        doc["sections"]["phrase"]["chords"] = json!(["1:maj:8 4:maj:8", "<5:maj"]);
+        let plan = compile(&doc.to_string()).unwrap();
+        let ppq = u64::from(plan.ticks_per_beat);
+        assert_eq!(
+            plan.sections[0]
+                .chords
+                .iter()
+                .map(|change| (change.tick, change.chord.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (0, "1:maj".to_owned()),
+                (2 * ppq, "4:maj".to_owned()),
+                (15 * ppq / 4, "5:maj".to_owned())
+            ]
+        );
+        doc["sections"]["phrase"]["chords"] = json!(["1:maj:8 4:maj:4", "1:maj"]);
+        assert!(
+            compile(&doc.to_string()).is_err(),
+            "explicit lengths must sum to the bar"
+        );
+    }
+
+    #[test]
+    fn register_and_octave_resolve_from_part_then_instrument() {
+        let mut doc = document();
+        doc["phrases"]["phrase"] = json!(["1:16"]);
+        doc["instruments"]["part"]["register"] = json!("bass");
+        let pitches = |doc: &Value| {
+            notes(&compile(&yaml(doc)).unwrap(), "part")
+                .into_iter()
+                .map(|note| note.2)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pitches(&doc), [36], "instrument register bass");
+        doc["sections"]["phrase"]["parts"]["main"]["register"] = json!("standard");
+        doc["sections"]["phrase"]["parts"]["main"]["octave"] = json!(5);
+        assert_eq!(pitches(&doc), [72], "part register and octave win");
+        doc["sections"]["phrase"]["parts"]["main"]
+            .as_object_mut()
+            .unwrap()
+            .remove("register");
+        doc["sections"]["phrase"]["parts"]["main"]
+            .as_object_mut()
+            .unwrap()
+            .remove("octave");
+        doc["instruments"]["part"]
+            .as_object_mut()
+            .unwrap()
+            .remove("register");
+        doc["instruments"]["part"]["octave"] = json!(3);
+        assert_eq!(pitches(&doc), [48], "instrument octave is the fallback");
+    }
+
+    const EXTENSION_SCORE: &str = include_str!("../../../../testdata/scores/score-extensions.yaml");
+
+    #[test]
+    fn shared_extension_fixture_expands_to_the_same_music_without_extensions() {
+        let plan = compile(EXTENSION_SCORE).expect("extension fixture compiles");
+        let notes: Vec<_> = plan
+            .lanes
+            .iter()
+            .filter(|lane| lane.id == "lead")
+            .flat_map(|lane| &lane.pattern.events)
+            .filter_map(|event| match event {
+                MusicalEvent::Note {
+                    tick,
+                    duration_ticks,
+                    note,
+                    velocity,
+                } => Some((*tick, *duration_ticks, *note, *velocity)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                (0, 480, 60, 100),
+                (480, 480, 64, 100),
+                (960, 480, 67, 100),
+                (1440, 480, 72, 100)
+            ]
+        );
+        assert_eq!(plan.length_ticks, 1920);
     }
 }

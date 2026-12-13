@@ -52,7 +52,7 @@ pub(super) enum RenderCommand {
     Midi(RenderMidiArgs),
     /// Render and mix a Score YAML performance.
     #[command(
-        long_about = "Render a Score to a final stereo WAV. A full-form render applies `meta.master` when present, and mastering requires FFmpeg even when loudness analysis and MP3 output are not requested. Section, bar, Part, and mute selections are partial renders and omit Score mastering unless `--apply-master` is set. A section occurrence is its one-based position in the entire form; use `score inspect --summary` to find the matching number. Preroll processes earlier bars before a selected range so stateful processors can settle."
+        long_about = "Render a Score to a final stereo WAV. A full-form render applies `meta.master` when present, and mastering requires FFmpeg even when loudness analysis and MP3 output are not requested. Section, bar, Part, and mute selections are partial renders and omit Score mastering unless `--apply-master` is set. A section occurrence is its one-based position in the entire form; use the `form_index` in `score inspect --summary` to find the matching number. Preroll processes earlier bars before a selected range so stateful processors can settle."
     )]
     Score(RenderScoreArgs),
 }
@@ -128,7 +128,7 @@ pub(super) struct RenderScoreArgs {
     score: PathBuf,
     #[command(flatten)]
     bindings: crate::performance::InstrumentBindings,
-    /// Select one named Section occurrence.
+    /// Select one named Section occurrence by its form position (see --occurrence).
     #[arg(long, conflicts_with = "bars")]
     section: Option<String>,
     /// One-based position of the matching entry in the entire form.
@@ -675,27 +675,23 @@ fn render_score_part_audio(
         .transpose()?;
     let mut mix = StereoMix::new(demo.sample_rate);
     let mut traces = Vec::new();
-    for lane in &part.render_lanes {
-        let (audio, trace) = render_compiled_pattern(
-            &part.instrument,
-            &lane.compiled,
-            sample_rate,
-            block_size,
-            tail_frames,
-            trace_request,
-            external_audio,
-        )
-        .map_err(|failure| prefix_part_failure(failure, index, demo, sample_rate))?;
-        if let Some(trace) = trace {
-            traces.push(trace);
-        }
-        mix.add_part(&audio, lane.gain_db)
-            .map_err(|detail| score_routing_failure(index, &detail))?;
+    let (audio, trace) = render_compiled_pattern(
+        &part.instrument,
+        &part.compiled,
+        sample_rate,
+        block_size,
+        tail_frames,
+        trace_request,
+        external_audio,
+    )
+    .map_err(|failure| prefix_part_failure(failure, index, demo, sample_rate))?;
+    if let Some(trace) = trace {
+        traces.push(trace);
     }
-    mix.apply_pan(part.definition.pan);
-    let mut audio = mix.into_audio();
-    performance::apply_section_part_gain(&mut audio, demo, &part.definition.id)
+    mix.add_part(&audio, part.gain_db)
         .map_err(|detail| score_routing_failure(index, &detail))?;
+    mix.apply_pan(part.definition.pan);
+    let audio = mix.into_audio();
     Ok((audio, traces))
 }
 
@@ -1234,7 +1230,6 @@ fn render_score_mix(
             }
             part_reports.push(PartRenderReport {
                 id: part.definition.id.clone(),
-                lane_gains_db: part.render_lanes.iter().map(|lane| lane.gain_db).collect(),
                 frames,
                 loudness,
                 stem,
@@ -2037,7 +2032,11 @@ fn prefix_part_failure(
                         })
                     {
                         context.section = Some(section.section.clone());
-                        context.occurrence = Some(section_index + 1);
+                        context.occurrence = Some(crate::score::section_occurrence(
+                            &demo.score.sections,
+                            section_index,
+                        ));
+                        context.form_index = Some(section_index + 1);
                     }
                 }
             }
@@ -2143,7 +2142,7 @@ struct PartRenderReport {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     traces: Vec<RenderTraceReport>,
     id: String,
-    lane_gains_db: Vec<f64>,
+
     frames: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     loudness: Option<performance::AudioLoudnessReport>,
@@ -2154,6 +2153,7 @@ struct PartRenderReport {
 #[derive(Debug, Serialize)]
 struct SectionAnalysisReport {
     section: String,
+    form_index: usize,
     occurrence: usize,
     start_frame: u64,
     end_frame: u64,
@@ -2478,7 +2478,7 @@ fn analyze_score_sections(
 ) -> Result<Vec<SectionAnalysisReport>, CliFailure> {
     let ranges = section_analysis_ranges(demo, mix_audio.frames())?;
     let mut reports = Vec::new();
-    for (occurrence, ((section, range), parts)) in demo
+    for (form_index, ((section, range), parts)) in demo
         .score
         .sections
         .iter()
@@ -2506,7 +2506,8 @@ fn analyze_score_sections(
             .collect();
         reports.push(SectionAnalysisReport {
             section: section.section.clone(),
-            occurrence: occurrence + 1,
+            form_index: form_index + 1,
+            occurrence: crate::score::section_occurrence(&demo.score.sections, form_index),
             start_frame: range.start_frame,
             end_frame: range.end_frame,
             start_seconds: range.start_seconds,
@@ -2842,14 +2843,15 @@ mod mastering_tests {
     use super::*;
 
     #[test]
-    fn part_failure_maps_preroll_frames_to_the_global_form_occurrence() {
+    fn part_failure_maps_preroll_frames_to_the_form_and_section_occurrence() {
         let directory = tempfile::tempdir().expect("directory");
         let (mut definition, args) = fixture(directory.path());
         definition["form"] = serde_json::json!([
             {"section":"phrase","bars":1,"tonic":"C","scale":"ionian"},
-            {"section":"phrase","bars":1,"tonic":"C","scale":"ionian"},
+            {"section":"bridge","bars":1,"tonic":"C","scale":"ionian"},
             {"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}
         ]);
+        definition["sections"]["bridge"] = serde_json::json!({});
         std::fs::write(
             &args.score,
             serde_json::to_string_pretty(&definition).expect("Score YAML"),
@@ -2881,13 +2883,15 @@ mod mastering_tests {
         let context = diagnostic.context.as_deref().expect("render context");
         assert_eq!(context.part.as_deref(), Some("bass"));
         assert_eq!(context.section.as_deref(), Some("phrase"));
-        assert_eq!(context.occurrence, Some(3));
+        assert_eq!(context.occurrence, Some(2));
+        assert_eq!(context.form_index, Some(3));
         assert_eq!(context.block_start_frame, Some(206_000));
         assert_eq!(context.tail, Some(false));
         assert!((context.time_seconds.expect("score time") - 206_000.0 / 48_000.0).abs() < 1e-9);
         let value = crate::output::diagnostic_value(diagnostic);
         assert_eq!(value["part"], "bass");
-        assert_eq!(value["occurrence"], 3);
+        assert_eq!(value["occurrence"], 2);
+        assert_eq!(value["form_index"], 3);
         assert_eq!(value["block_start_frame"], 206_000);
     }
 
@@ -2918,9 +2922,9 @@ mod mastering_tests {
         let directory = tempfile::tempdir().expect("directory");
         let (mut definition, mut args) = fixture(directory.path());
         definition["form"][0]["bars"] = serde_json::json!(4);
-        definition["sections"]["phrase"]["placements"] = serde_json::json!([
-            {"instrument":"bass","degree":"1","at":{"bar":2,"step":1},"duration_quarters":1}
-        ]);
+        definition["sections"]["phrase"]["parts"] = serde_json::json!({
+            "main": {"instrument":"bass","phrase":[".:16 1:4 .:44"]}
+        });
         args.bars = Some("2-3".to_owned());
         args.analyze = true;
         args.stems_dir = None;
@@ -2952,6 +2956,7 @@ mod mastering_tests {
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].section, "phrase");
         assert_eq!(report[0].occurrence, 1);
+        assert_eq!(report[0].form_index, 1);
         assert_eq!(report[0].start_frame, 96_000);
         assert_eq!(report[0].end_frame, 288_000);
         assert!((report[0].start_seconds - 2.0).abs() < 1e-9);
@@ -3041,7 +3046,7 @@ mod mastering_tests {
             let part = &plan.parts[0];
             let (audio, _) = render_compiled_pattern(
                 &part.instrument,
-                &part.render_lanes[0].compiled,
+                &part.compiled,
                 48000.0,
                 257,
                 4800,
@@ -3197,7 +3202,7 @@ mod mastering_tests {
         let definition = serde_json::json!({
             "meta":{"title":"Master test","bpm":120,"meter":"4/4","tuning":"12edo","gate":1,"fade_out_seconds":0.2},
             "form":[{"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}],
-            "sections":{"phrase":{"placements":[{"instrument":"bass","degree":"1","at":{"bar":1,"step":1},"duration_quarters":1}]}},
+            "sections":{"phrase":{"parts":{"main":{"instrument":"bass","phrase":["1:4 .:12"]}}}},
             "instruments":{"bass":{"definition":instrument,"gain_db":-6}}
         });
         std::fs::write(
@@ -3262,6 +3267,8 @@ mod mastering_tests {
         let directory = tempfile::tempdir().expect("directory");
         let (mut definition, mut args) = fixture(directory.path());
         definition["form"][0]["bars"] = serde_json::json!(2);
+        definition["sections"]["phrase"]["parts"]["main"]["phrase"] =
+            serde_json::json!(["1:4 .:28"]);
         definition["meta"]["fade_out_seconds"] = serde_json::json!(1.0);
         std::fs::write(
             &args.score,

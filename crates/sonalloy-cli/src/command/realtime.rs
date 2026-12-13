@@ -14,7 +14,7 @@ use crate::realtime::{PlayOptions, ScheduledAuditionOptions};
 pub(super) enum AuditionCommand {
     /// Audition one instrument from a Score YAML timeline.
     #[command(
-        long_about = "Play one instrument from a Score through an audio output. A section occurrence is its one-based position in the entire form, as shown by `score inspect --summary`; it is not a count among sections with the same name. A selection that requires multiple independent performance lanes cannot be auditioned as one instrument. A Definition that requires live external audio can use the selected input or the OS default input. Score-level `instruments.<id>.audio_input` routing requires offline `render score`."
+        long_about = "Play one instrument from a Score through an audio output. `--occurrence` is the one-based position in the entire form, shown as `form_index` by `score inspect --summary` (its `occurrence` field counts sections with the same name instead). A selection that requires multiple independent performance lanes cannot be auditioned as one instrument. A Definition that requires live external audio can use the selected input or the OS default input. Score-level `instruments.<id>.audio_input` routing requires offline `render score`."
     )]
     Score(AuditionScoreArgs),
     /// Play one MIDI Note Channel through an audio output without a MIDI input.
@@ -80,7 +80,7 @@ pub(super) struct AuditionScoreArgs {
     /// Instrument to audition; required for a score with several instruments.
     #[arg(long)]
     pub(crate) part: Option<String>,
-    /// Select one named section occurrence.
+    /// Select one named section occurrence by its form position (see --occurrence).
     #[arg(long)]
     pub(crate) section: Option<String>,
     /// One-based position of the matching entry in the entire form.
@@ -350,14 +350,7 @@ fn run_audition_score(args: &AuditionScoreArgs) -> ExitCode {
                 ));
             }
             if let Some((pattern, gain)) = lanes.pop() {
-                let gain_plan = score_gain_plan(
-                    &score,
-                    &id,
-                    args.section.as_deref(),
-                    args.occurrence,
-                    pattern.length_ticks,
-                )?;
-                Ok((pattern, gain, Some(gain_plan)))
+                Ok((pattern, gain))
             } else {
                 let mut empty = score.timeline.clone();
                 if let Some(section) = &args.section {
@@ -370,14 +363,7 @@ fn run_audition_score(args: &AuditionScoreArgs) -> ExitCode {
                     )
                     .map_err(|message| (1, score_selection_failure(message).diagnostics))?;
                 }
-                let gain_plan = score_gain_plan(
-                    &score,
-                    &id,
-                    args.section.as_deref(),
-                    args.occurrence,
-                    empty.length_ticks,
-                )?;
-                Ok((empty, 0.0, Some(gain_plan)))
+                Ok((empty, 0.0))
             }
         },
         Vec::new(),
@@ -443,7 +429,7 @@ fn run_audition_midi(args: &AuditionMidiArgs) -> ExitCode {
             }
         };
     let session = match crate::realtime::start_scheduled_audition(
-        |_| Ok((pattern.clone(), 0.0, None)),
+        |_| Ok((pattern.clone(), 0.0)),
         diagnostics,
         &ScheduledAuditionOptions {
             definition_path: &args.definition,
@@ -743,69 +729,6 @@ pub(super) fn run_play(args: &PlayArgs) -> ExitCode {
             None => ExitCode::SUCCESS,
         }
     }
-}
-
-fn score_gain_plan(
-    score: &crate::score::ScorePlan,
-    part_id: &str,
-    section_name: Option<&str>,
-    occurrence: Option<usize>,
-    pattern_length_ticks: u64,
-) -> Result<crate::realtime::ScheduledGainPlan, (u8, Vec<Diagnostic>)> {
-    let segments = if let Some(section_name) = section_name {
-        let section = if let Some(occurrence) = occurrence {
-            score
-                .sections
-                .get(occurrence.saturating_sub(1))
-                .filter(|section| occurrence > 0 && section.section == section_name)
-                .ok_or_else(|| {
-                    (
-                        1,
-                        score_selection_failure(
-                            "section occurrence does not match the selected form entry",
-                        )
-                        .diagnostics,
-                    )
-                })?
-        } else {
-            let mut matches = score
-                .sections
-                .iter()
-                .filter(|section| section.section == section_name);
-            let Some(section) = matches.next() else {
-                return Err((
-                    1,
-                    score_selection_failure("section does not occur in the Score form").diagnostics,
-                ));
-            };
-            if matches.next().is_some() {
-                return Err((
-                    1,
-                    score_selection_failure(
-                        "section selection must identify exactly one occurrence",
-                    )
-                    .diagnostics,
-                ));
-            }
-            section
-        };
-        vec![crate::realtime::ScheduledGainSegment {
-            start_tick: 0,
-            end_tick: pattern_length_ticks,
-            gain_db: section.part_gains.get(part_id).copied().unwrap_or(0.0),
-        }]
-    } else {
-        score
-            .sections
-            .iter()
-            .map(|section| crate::realtime::ScheduledGainSegment {
-                start_tick: section.start_tick,
-                end_tick: section.end_tick,
-                gain_db: section.part_gains.get(part_id).copied().unwrap_or(0.0),
-            })
-            .collect()
-    };
-    Ok(crate::realtime::ScheduledGainPlan { segments })
 }
 
 fn score_selection_failure(message: impl Into<String>) -> CliFailure {

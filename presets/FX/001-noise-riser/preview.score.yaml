@@ -1,28 +1,23 @@
 meta:
-  title: "Noise Riser preview"
+  title: Noise Riser preview
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 3
-    tonic: "C"
-    scale: "ionian"
-    last_bar_quarters: "2"
+- section: phrase
+  bars: 3
+  tonic: C
+  scale: ionian
+  last_bar_quarters: '2'
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1,"
-        duration_quarters: "9"
-        velocity: 100
+    parts:
+      preview:
+        instrument: preview
+        phrase:
+        - 1,@100:36 .:4
 instruments:
   preview:
-    preset: "FX/001-noise-riser"
+    preset: FX/001-noise-riser

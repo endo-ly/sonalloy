@@ -1,75 +1,82 @@
 meta:
-  title: "Sequences and Texture - Hold"
+  title: Sequences and Texture - Hold
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 9
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 9
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "16"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 5
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "4"
-        velocity: 62
-      -
-        instrument: "preview"
-        at:
-          bar: 6
-          offset_quarters: "0"
-        degree: "3"
-        duration_quarters: "4"
-        velocity: 70
-      -
-        instrument: "preview"
-        at:
-          bar: 7
-          offset_quarters: "0"
-        degree: "5"
-        duration_quarters: "4"
-        velocity: 85
-      -
-        instrument: "preview"
-        at:
-          bar: 8
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "8"
-        velocity: 90
-      -
-        instrument: "preview"
-        at:
-          bar: 8
-          offset_quarters: "0"
-        degree: "3"
-        duration_quarters: "8"
-        velocity: 90
-      -
-        instrument: "preview"
-        at:
-          bar: 8
-          offset_quarters: "0"
-        degree: "5"
-        duration_quarters: "8"
-        velocity: 90
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 5
+        offset_quarters: '0'
+      velocity: 62
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 6
+        offset_quarters: '0'
+      velocity: 70
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 7
+        offset_quarters: '0'
+      velocity: 85
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 8
+        offset_quarters: '0'
+      velocity: 90
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 8
+        offset_quarters: '0'
+      velocity: 90
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 8
+        offset_quarters: '0'
+      velocity: 90
+phrases:
+  p1:
+  - 1:64
+  p3:
+  - '1:16'
+  p5:
+  - '3:16'
+  p7:
+  - '5:16'
+  p9:
+  - '1:32'
+  p11:
+  - '3:32'
+  p13:
+  - '5:32'
 instruments:
   preview:
     external: true

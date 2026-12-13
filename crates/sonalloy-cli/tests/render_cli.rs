@@ -263,7 +263,7 @@ fn score_and_frame_ramps_render_the_same_filter_sweep() {
     let pattern = directory.path().join("ramp.score.yaml");
     let events = directory.path().join("ramp-events.json");
     let definition = fixture_path("instruments/basic-poly-synth.json");
-    let score = serde_json::json!({"meta":{"title":"Sweep","bpm":120,"meter":"4/4","tuning":"12edo","gate":1},"form":[{"section":"phrase","bars":2,"last_bar_quarters":2,"tonic":"C","scale":"ionian"}],"sections":{"phrase":{"placements":[{"instrument":"part","degree":"1","at":{"bar":1,"step":1},"duration_quarters":5}],"events":[{"kind":"automation","instrument":"part","at":{"bar":1,"step":3},"duration_quarters":4,"parameter":"voice.processor.tone.cutoff","from_value":1200,"to_value":8000}]}},"instruments":{"part":{"definition":definition}}});
+    let score = serde_json::json!({"meta":{"title":"Sweep","bpm":120,"meter":"4/4","tuning":"12edo","gate":1},"form":[{"section":"phrase","bars":2,"last_bar_quarters":2,"tonic":"C","scale":"ionian"}],"sections":{"phrase":{"parts":{"main":{"instrument":"part","phrase":["1:20 .:4"]}},"events":[{"kind":"automation","instrument":"part","at":{"bar":1,"step":3},"duration_quarters":4,"parameter":"voice.processor.tone.cutoff","from_value":1200,"to_value":8000}]}},"instruments":{"part":{"definition":definition}}});
     std::fs::write(
         &pattern,
         serde_json::to_string_pretty(&score).expect("score YAML"),
@@ -838,7 +838,7 @@ fn render_score_rejects_asset_and_stem_overwrites_without_changing_the_asset() {
         let score = serde_json::json!({
             "meta": {"title":"Asset guard", "bpm":120, "meter":"4/4", "tuning":"12edo", "gate":1},
             "form": [{"section":"phrase", "bars":1, "tonic":"C", "scale":"ionian"}],
-            "sections": {"phrase":{"placements":[{"instrument":instrument_id, "degree":"1", "at":{"bar":1,"step":1}, "duration_steps":4}]}},
+            "sections": {"phrase":{"parts":{"main":{"instrument":instrument_id, "phrase":["1:4 .:12"]}}}},
             "instruments": {instrument_id:{"definition":definition}}
         });
         std::fs::write(path, serde_json::to_vec(&score).expect("Score JSON")).expect("write Score");

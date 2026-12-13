@@ -1,163 +1,149 @@
 meta:
-  title: "Dusty Crushed Hat preview"
+  title: Dusty Crushed Hat preview
   bpm: 84
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 2
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 2
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "7/12"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 74
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "19/12"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 74
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "31/12"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 74
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "67/24"
-        degree: "#4,,"
-        duration_quarters: "1/8"
-        velocity: 52
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "43/12"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 74
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "7/12"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 74
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "1"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "19/12"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 74
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "31/12"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 74
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "67/24"
-        degree: "#4,,"
-        duration_quarters: "1/8"
-        velocity: 52
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "43/12"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 74
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 7/12
+      velocity: 74
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '1'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 19/12
+      velocity: 74
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 31/12
+      velocity: 74
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: 67/24
+      velocity: 52
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 43/12
+      velocity: 74
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 7/12
+      velocity: 74
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '1'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 19/12
+      velocity: 74
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 31/12
+      velocity: 74
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 2
+        offset_quarters: 67/24
+      velocity: 52
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 43/12
+      velocity: 74
+phrases:
+  p1:
+  - '#4,,:1'
+  p3:
+  - '#4,,:1/2'
 instruments:
   preview:
-    preset: "DRUM/026-dusty-crushed-hat"
+    preset: DRUM/026-dusty-crushed-hat
