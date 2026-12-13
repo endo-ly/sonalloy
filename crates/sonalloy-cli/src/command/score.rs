@@ -245,20 +245,6 @@ fn summary(plan: &PerformancePlan) -> Value {
             }
         }
     }
-    let mut occurrence_counts: std::collections::HashMap<&str, usize> =
-        std::collections::HashMap::new();
-    let section_occurrences: Vec<usize> = plan
-        .score
-        .sections
-        .iter()
-        .map(|section| {
-            let count = occurrence_counts
-                .entry(section.section.as_str())
-                .or_default();
-            *count += 1;
-            *count
-        })
-        .collect();
     let sections = plan
         .score
         .sections
@@ -268,7 +254,7 @@ fn summary(plan: &PerformancePlan) -> Value {
             let mut entry = json!({
                 "section": section.section,
                 "form_index": index + 1,
-                "occurrence": section_occurrences[index],
+                "occurrence": crate::score::section_occurrence(&plan.score.sections, index),
                 "bars": section.bars,
                 "start_tick": section.start_tick,
                 "end_tick": section.end_tick,

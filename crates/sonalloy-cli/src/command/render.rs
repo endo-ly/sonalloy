@@ -128,7 +128,7 @@ pub(super) struct RenderScoreArgs {
     score: PathBuf,
     #[command(flatten)]
     bindings: crate::performance::InstrumentBindings,
-    /// Select one named Section occurrence.
+    /// Select one named Section occurrence by its form position (see --occurrence).
     #[arg(long, conflicts_with = "bars")]
     section: Option<String>,
     /// One-based position of the matching entry in the entire form.
@@ -2032,12 +2032,11 @@ fn prefix_part_failure(
                         })
                     {
                         context.section = Some(section.section.clone());
-                        context.occurrence = Some(
-                            demo.score.sections[..=section_index]
-                                .iter()
-                                .filter(|candidate| candidate.section == section.section)
-                                .count(),
-                        );
+                        context.occurrence = Some(crate::score::section_occurrence(
+                            &demo.score.sections,
+                            section_index,
+                        ));
+                        context.form_index = Some(section_index + 1);
                     }
                 }
             }
@@ -2479,7 +2478,7 @@ fn analyze_score_sections(
 ) -> Result<Vec<SectionAnalysisReport>, CliFailure> {
     let ranges = section_analysis_ranges(demo, mix_audio.frames())?;
     let mut reports = Vec::new();
-    for (occurrence, ((section, range), parts)) in demo
+    for (form_index, ((section, range), parts)) in demo
         .score
         .sections
         .iter()
@@ -2507,11 +2506,8 @@ fn analyze_score_sections(
             .collect();
         reports.push(SectionAnalysisReport {
             section: section.section.clone(),
-            form_index: occurrence + 1,
-            occurrence: demo.score.sections[..=occurrence]
-                .iter()
-                .filter(|candidate| candidate.section == section.section)
-                .count(),
+            form_index: form_index + 1,
+            occurrence: crate::score::section_occurrence(&demo.score.sections, form_index),
             start_frame: range.start_frame,
             end_frame: range.end_frame,
             start_seconds: range.start_seconds,
@@ -2847,14 +2843,15 @@ mod mastering_tests {
     use super::*;
 
     #[test]
-    fn part_failure_maps_preroll_frames_to_the_global_form_occurrence() {
+    fn part_failure_maps_preroll_frames_to_the_form_and_section_occurrence() {
         let directory = tempfile::tempdir().expect("directory");
         let (mut definition, args) = fixture(directory.path());
         definition["form"] = serde_json::json!([
             {"section":"phrase","bars":1,"tonic":"C","scale":"ionian"},
-            {"section":"phrase","bars":1,"tonic":"C","scale":"ionian"},
+            {"section":"bridge","bars":1,"tonic":"C","scale":"ionian"},
             {"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}
         ]);
+        definition["sections"]["bridge"] = serde_json::json!({});
         std::fs::write(
             &args.score,
             serde_json::to_string_pretty(&definition).expect("Score YAML"),
@@ -2886,13 +2883,15 @@ mod mastering_tests {
         let context = diagnostic.context.as_deref().expect("render context");
         assert_eq!(context.part.as_deref(), Some("bass"));
         assert_eq!(context.section.as_deref(), Some("phrase"));
-        assert_eq!(context.occurrence, Some(3));
+        assert_eq!(context.occurrence, Some(2));
+        assert_eq!(context.form_index, Some(3));
         assert_eq!(context.block_start_frame, Some(206_000));
         assert_eq!(context.tail, Some(false));
         assert!((context.time_seconds.expect("score time") - 206_000.0 / 48_000.0).abs() < 1e-9);
         let value = crate::output::diagnostic_value(diagnostic);
         assert_eq!(value["part"], "bass");
-        assert_eq!(value["occurrence"], 3);
+        assert_eq!(value["occurrence"], 2);
+        assert_eq!(value["form_index"], 3);
         assert_eq!(value["block_start_frame"], 206_000);
     }
 
@@ -2957,6 +2956,7 @@ mod mastering_tests {
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].section, "phrase");
         assert_eq!(report[0].occurrence, 1);
+        assert_eq!(report[0].form_index, 1);
         assert_eq!(report[0].start_frame, 96_000);
         assert_eq!(report[0].end_frame, 288_000);
         assert!((report[0].start_seconds - 2.0).abs() < 1e-9);

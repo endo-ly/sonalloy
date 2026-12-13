@@ -480,6 +480,15 @@ pub(crate) fn compile(text: &str) -> Result<ScorePlan> {
         })
 }
 
+/// Returns the one-based count of `sections[index]` among sections with
+/// the same name up to and including `index`.
+pub(crate) fn section_occurrence(sections: &[Occurrence], index: usize) -> usize {
+    sections[..=index]
+        .iter()
+        .filter(|candidate| candidate.section == sections[index].section)
+        .count()
+}
+
 /// Returns the form section, occurrence, bar, and step of a tick.
 fn tick_position(
     tick: u64,
@@ -513,10 +522,7 @@ fn tick_position(
         * q(4, 1)
         + q(1, 1))
     .to_string();
-    let occurrence = sections[..=index]
-        .iter()
-        .filter(|candidate| candidate.section == section.section)
-        .count();
+    let occurrence = section_occurrence(sections, index);
     Some((
         section.section.clone(),
         occurrence,
