@@ -546,7 +546,7 @@ instruments:
 - MIDI Noteは0〜127、Velocityは1〜127。音源定義のGeneratorのKey / Velocity Triggerと照合して**発音可能Layerがない場合**はerror。
 - `sustain`・`pitch_bend`・`mod_wheel`・`aftertouch`、およびそれらを`control`に取る`automation`は、内蔵音源の演奏制御として扱う。
 - `parameter_change`と`automation.parameter`は内蔵音源のParameterを対象とし、Parameter IDは楽器のCatalogに存在し、Native値は範囲内の有限数とする。
-- `drums`と`hit`は対象楽器の`trigger_note_midi`（0〜127）を必須とする。音声処理専用の楽器（外部音声の受のみ）はダミーNoteを生成しない。
+- 音声処理専用の楽器（外部音声の受のみ）はダミーNoteを生成しない。
 
 ## 9. プリセット試聴・プレビュー
 

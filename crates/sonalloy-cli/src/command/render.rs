@@ -52,7 +52,7 @@ pub(super) enum RenderCommand {
     Midi(RenderMidiArgs),
     /// Render and mix a Score YAML performance.
     #[command(
-        long_about = "Render a Score to a final stereo WAV. A full-form render applies `meta.master` when present, and mastering requires FFmpeg even when loudness analysis and MP3 output are not requested. Section, bar, Part, and mute selections are partial renders and omit Score mastering unless `--apply-master` is set. A section occurrence is its one-based position in the entire form; use `score inspect --summary` to find the matching number. Preroll processes earlier bars before a selected range so stateful processors can settle."
+        long_about = "Render a Score to a final stereo WAV. A full-form render applies `meta.master` when present, and mastering requires FFmpeg even when loudness analysis and MP3 output are not requested. Section, bar, Part, and mute selections are partial renders and omit Score mastering unless `--apply-master` is set. A section occurrence is its one-based position in the entire form; use the `form_index` in `score inspect --summary` to find the matching number. Preroll processes earlier bars before a selected range so stateful processors can settle."
     )]
     Score(RenderScoreArgs),
 }
@@ -2032,7 +2032,12 @@ fn prefix_part_failure(
                         })
                     {
                         context.section = Some(section.section.clone());
-                        context.occurrence = Some(section_index + 1);
+                        context.occurrence = Some(
+                            demo.score.sections[..=section_index]
+                                .iter()
+                                .filter(|candidate| candidate.section == section.section)
+                                .count(),
+                        );
                     }
                 }
             }
@@ -2149,6 +2154,7 @@ struct PartRenderReport {
 #[derive(Debug, Serialize)]
 struct SectionAnalysisReport {
     section: String,
+    form_index: usize,
     occurrence: usize,
     start_frame: u64,
     end_frame: u64,
@@ -2501,7 +2507,11 @@ fn analyze_score_sections(
             .collect();
         reports.push(SectionAnalysisReport {
             section: section.section.clone(),
-            occurrence: occurrence + 1,
+            form_index: occurrence + 1,
+            occurrence: demo.score.sections[..=occurrence]
+                .iter()
+                .filter(|candidate| candidate.section == section.section)
+                .count(),
             start_frame: range.start_frame,
             end_frame: range.end_frame,
             start_seconds: range.start_seconds,

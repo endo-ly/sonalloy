@@ -427,28 +427,20 @@ impl Builder<'_> {
     ) -> Result<()> {
         let instrument_path = format!("instruments.{id}.trigger_note_midi");
         let instrument = self.instrument(id)?;
-        let note = instrument.get("trigger_note_midi").ok_or_else(|| {
-            Error::new(
-                path,
-                format!(
-                    "instrument `{id}` requires `{instrument_path}` (MIDI 0..127) for a trigger at score quarter {at}"
-                ),
-            )
-        })?;
-        let note = integer(note, &instrument_path)?;
-        if !(0..=127).contains(&note) {
-            return Err(Error::new(
-                path,
-                format!(
-                    "`{instrument_path}` must be MIDI 0..127 for a trigger at score quarter {at}"
-                ),
-            ));
-        }
+        // Resolve requires trigger_note_midi in 0..=127 for drums/hit
+        // instruments; lower only consumes the validated value.
+        let note = integer(
+            instrument
+                .get("trigger_note_midi")
+                .expect("validated trigger_note_midi"),
+            &instrument_path,
+        )
+        .expect("validated trigger_note_midi");
         self.note(
             id,
             at,
             duration,
-            i32::try_from(note).map_err(|_| Error::new(path, "trigger note is out of range"))?,
+            i32::try_from(note).expect("validated trigger_note_midi range"),
             velocity,
             path,
         )?;

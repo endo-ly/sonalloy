@@ -415,7 +415,6 @@ pub(crate) fn read(path: &Path) -> std::result::Result<ScorePlan, ReadError> {
 ///
 /// # Errors
 /// Returns a source-located error for invalid syntax, structure, or musical content.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn compile(text: &str) -> Result<ScorePlan> {
     let mut source = Source::default();
     let result = parse::parse(text, &mut source).and_then(|mut document| {
@@ -430,57 +429,15 @@ pub(crate) fn compile(text: &str) -> Result<ScorePlan> {
     result
         .map_err(|error| error.locate(&source))
         .map(|mut plan| {
-            let mut occurrence_counts: std::collections::HashMap<&str, usize> =
-                std::collections::HashMap::new();
-            let section_occurrences: Vec<usize> = plan
-                .sections
-                .iter()
-                .map(|section| {
-                    let count = occurrence_counts
-                        .entry(section.section.as_str())
-                        .or_default();
-                    *count += 1;
-                    *count
-                })
-                .collect();
             for lane in &mut plan.lanes {
                 for origin in &mut lane.sources {
-                    if let Some((section_index, section)) = plan
-                        .sections
-                        .iter()
-                        .enumerate()
-                        .find(|(_, section)| {
-                            origin.tick >= section.start_tick && origin.tick < section.end_tick
-                        })
-                        .or_else(|| {
-                            plan.sections
-                                .iter()
-                                .enumerate()
-                                .next_back()
-                                .filter(|(_, section)| origin.tick == section.end_tick)
-                        })
+                    if let Some((section, occurrence, bar, step)) =
+                        tick_position(origin.tick, &plan.sections, plan.ticks_per_beat)
                     {
-                        let (numerator, denominator) =
-                            syntax::meter(&section.meter).expect("resolved meter");
-                        let elapsed = q(
-                            i64::try_from(origin.tick - section.start_tick)
-                                .expect("resolved musical time"),
-                            i64::from(plan.ticks_per_beat),
-                        );
-                        let bar_length = q(i64::from(numerator) * 4, i64::from(denominator));
-                        let index = (&elapsed / &bar_length)
-                            .to_integer()
-                            .to_usize()
-                            .expect("resolved bar")
-                            .min(section.bars - 1);
-                        origin.section = section.section.clone();
-                        origin.occurrence = section_occurrences[section_index];
-                        origin.bar = index + 1;
-                        origin.step = ((elapsed
-                            - bar_length * q(i64::try_from(index).expect("resolved bar"), 1))
-                            * q(4, 1)
-                            + q(1, 1))
-                        .to_string();
+                        origin.section = section;
+                        origin.occurrence = occurrence;
+                        origin.bar = bar;
+                        origin.step = step;
                     }
                     let token_location = origin
                         .token_offset
@@ -523,6 +480,51 @@ pub(crate) fn compile(text: &str) -> Result<ScorePlan> {
         })
 }
 
+/// Returns the form section, occurrence, bar, and step of a tick.
+fn tick_position(
+    tick: u64,
+    sections: &[Occurrence],
+    ticks_per_beat: u16,
+) -> Option<(String, usize, usize, String)> {
+    let (index, section) = sections
+        .iter()
+        .enumerate()
+        .find(|(_, section)| tick >= section.start_tick && tick < section.end_tick)
+        .or_else(|| {
+            sections
+                .iter()
+                .enumerate()
+                .next_back()
+                .filter(|(_, section)| tick == section.end_tick)
+        })?;
+    let (numerator, denominator) = syntax::meter(&section.meter).expect("resolved meter");
+    let elapsed = q(
+        i64::try_from(tick - section.start_tick).expect("resolved musical time"),
+        i64::from(ticks_per_beat),
+    );
+    let bar_length = q(i64::from(numerator) * 4, i64::from(denominator));
+    let index_in_section = (&elapsed / &bar_length)
+        .to_integer()
+        .to_usize()
+        .expect("resolved bar")
+        .min(section.bars - 1);
+    let step = ((elapsed
+        - bar_length * q(i64::try_from(index_in_section).expect("resolved bar"), 1))
+        * q(4, 1)
+        + q(1, 1))
+    .to_string();
+    let occurrence = sections[..=index]
+        .iter()
+        .filter(|candidate| candidate.section == section.section)
+        .count();
+    Some((
+        section.section.clone(),
+        occurrence,
+        index_in_section + 1,
+        step,
+    ))
+}
+
 /// Excludes instruments whose external audio input has no played source.
 fn exclude_audio_dependents(plan: &mut ScorePlan) {
     loop {
@@ -545,24 +547,26 @@ fn exclude_audio_dependents(plan: &mut ScorePlan) {
     }
 }
 
-/// One key or array index in a Score field path.
-enum PathPart {
-    Key(String),
-    Index(usize),
+/// An extension notice site: the extension kind and its display path.
+type ExtensionNoticeSite = (Extension, String);
+
+/// An extension key to remove, as a chain of object keys from the document
+/// root. Events are never removed (see `ignore_extensions`), so removal
+/// paths are object keys only.
+type ExtensionRemoval = Vec<String>;
+
+/// Collects extension notice and removal sites from the document.
+fn collect_extension_sites(document: &Value) -> (Vec<ExtensionNoticeSite>, Vec<ExtensionRemoval>) {
+    let mut notices = Vec::new();
+    let mut removals = Vec::new();
+    collect_top_level_sites(document, &mut notices, &mut removals);
+    collect_instrument_sites(document, &mut notices, &mut removals);
+    collect_section_media_sites(document, &mut notices, &mut removals);
+    collect_event_sites(document, &mut notices);
+    (notices, removals)
 }
 
-/// An extension site with its display path and removal path.
-type ExtensionSite = (Extension, String, Vec<PathPart>);
-
-/// Collects extension sites from the document and its section events.
-fn collect_extension_sites(document: &mut Value, sites: &mut Vec<ExtensionSite>) {
-    collect_top_level_sites(document, sites);
-    collect_instrument_sites(document, sites);
-    collect_section_media_sites(document, sites);
-    collect_event_sites(document, sites);
-}
-
-fn collect_event_sites(document: &Value, sites: &mut Vec<ExtensionSite>) {
+fn collect_event_sites(document: &Value, notices: &mut Vec<ExtensionNoticeSite>) {
     let Some(sections) = document.get("sections").and_then(Value::as_object) else {
         return;
     };
@@ -572,54 +576,34 @@ fn collect_event_sites(document: &Value, sites: &mut Vec<ExtensionSite>) {
         };
         for (index, event) in events.iter().enumerate() {
             if let Some(extension) = event_extension(event) {
-                push_site(
-                    sites,
-                    extension,
-                    vec![
-                        PathPart::Key("sections".into()),
-                        PathPart::Key(name.clone()),
-                        PathPart::Key("events".into()),
-                        PathPart::Index(index),
-                    ],
-                );
+                notices.push((extension, format!("sections.{name}.events[{index}]")));
             }
         }
     }
 }
 
-fn push_site(sites: &mut Vec<ExtensionSite>, extension: Extension, parts: Vec<PathPart>) {
-    let mut path = String::new();
-    for part in &parts {
-        match part {
-            PathPart::Key(key) => {
-                if !path.is_empty() {
-                    path.push('.');
-                }
-                path.push_str(key);
-            }
-            PathPart::Index(index) => {
-                path.push('[');
-                path.push_str(&index.to_string());
-                path.push(']');
-            }
-        }
-    }
-    sites.push((extension, path, parts));
-}
-
-fn collect_top_level_sites(document: &Value, sites: &mut Vec<ExtensionSite>) {
+fn collect_top_level_sites(
+    document: &Value,
+    notices: &mut Vec<ExtensionNoticeSite>,
+    removals: &mut Vec<ExtensionRemoval>,
+) {
     for (key, extension) in [
         ("kits", Extension::Kits),
         ("lyrics", Extension::Lyrics),
         ("mix", Extension::Mix),
     ] {
         if document.get(key).is_some() {
-            push_site(sites, extension, vec![PathPart::Key(key.to_owned())]);
+            notices.push((extension, key.to_owned()));
+            removals.push(vec![key.to_owned()]);
         }
     }
 }
 
-fn collect_instrument_sites(document: &Value, sites: &mut Vec<ExtensionSite>) {
+fn collect_instrument_sites(
+    document: &Value,
+    notices: &mut Vec<ExtensionNoticeSite>,
+    removals: &mut Vec<ExtensionRemoval>,
+) {
     let Some(instruments) = document.get("instruments").and_then(Value::as_object) else {
         return;
     };
@@ -631,50 +615,47 @@ fn collect_instrument_sites(document: &Value, sites: &mut Vec<ExtensionSite>) {
             ("audio", Extension::InstrumentAudio),
         ] {
             if spec.get(key).is_some() {
-                push_site(
-                    sites,
-                    extension,
-                    vec![
-                        PathPart::Key("instruments".into()),
-                        PathPart::Key(id.clone()),
-                        PathPart::Key(key.into()),
-                    ],
-                );
+                notices.push((extension, format!("instruments.{id}.{key}")));
+                removals.push(vec!["instruments".to_owned(), id.clone(), key.to_owned()]);
             }
         }
     }
 }
 
-fn collect_section_media_sites(document: &Value, sites: &mut Vec<ExtensionSite>) {
+fn collect_section_media_sites(
+    document: &Value,
+    notices: &mut Vec<ExtensionNoticeSite>,
+    removals: &mut Vec<ExtensionRemoval>,
+) {
     let Some(sections) = document.get("sections").and_then(Value::as_object) else {
         return;
     };
     for (name, section) in sections {
         if section.get("audio_clips").is_some() {
-            push_site(
-                sites,
+            notices.push((
                 Extension::AudioClips,
-                vec![
-                    PathPart::Key("sections".into()),
-                    PathPart::Key(name.clone()),
-                    PathPart::Key("audio_clips".into()),
-                ],
-            );
+                format!("sections.{name}.audio_clips"),
+            ));
+            removals.push(vec![
+                "sections".to_owned(),
+                name.clone(),
+                "audio_clips".to_owned(),
+            ]);
         }
         if let Some(parts) = section.get("parts").and_then(Value::as_object) {
             for (part, value) in parts {
                 if value.get("lyrics").is_some() {
-                    push_site(
-                        sites,
+                    notices.push((
                         Extension::PartLyrics,
-                        vec![
-                            PathPart::Key("sections".into()),
-                            PathPart::Key(name.clone()),
-                            PathPart::Key("parts".into()),
-                            PathPart::Key(part.clone()),
-                            PathPart::Key("lyrics".into()),
-                        ],
-                    );
+                        format!("sections.{name}.parts.{part}.lyrics"),
+                    ));
+                    removals.push(vec![
+                        "sections".to_owned(),
+                        name.clone(),
+                        "parts".to_owned(),
+                        part.clone(),
+                        "lyrics".to_owned(),
+                    ]);
                 }
             }
         }
@@ -700,13 +681,15 @@ fn source_less_instruments(document: &Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Removes every extension site and reports each kind once.
+/// Removes every extension key and reports each ignored extension kind once.
+/// Extension events stay in place so following events keep their array
+/// indices, diagnostic paths, and source positions; validation and expansion
+/// skip them via `is_extension_event`.
 fn ignore_extensions(document: &mut Value, source: &Source) -> Vec<ExtensionNotice> {
-    let mut sites = Vec::new();
-    collect_extension_sites(document, &mut sites);
+    let (sites, removals) = collect_extension_sites(document);
     let mut seen = BTreeSet::new();
     let mut notices = Vec::new();
-    for (extension, path, _) in &sites {
+    for (extension, path) in &sites {
         if seen.insert(*extension) {
             let (line, column) = source.positions.get(path).copied().unwrap_or_default();
             notices.push(ExtensionNotice {
@@ -717,53 +700,25 @@ fn ignore_extensions(document: &mut Value, source: &Source) -> Vec<ExtensionNoti
             });
         }
     }
-    for (extension, _, path) in sites.into_iter().rev() {
-        // Events stay in place so following events keep their array indices,
-        // diagnostic paths, and source positions. Validation and expansion
-        // skip them via `is_extension_event`.
-        if !matches!(
-            extension,
-            Extension::Articulation
-                | Extension::Cc
-                | Extension::CcAutomation
-                | Extension::Breath
-                | Extension::VoiceDynamics
-                | Extension::VoiceStyle
-        ) {
-            remove_site(document, &path);
-        }
+    for removal in removals.into_iter().rev() {
+        remove_key_site(document, &removal);
     }
     notices
 }
 
-fn remove_site(document: &mut Value, path: &[PathPart]) {
-    let Some((last, parent)) = path.split_last() else {
+fn remove_key_site(document: &mut Value, path: &[String]) {
+    let Some((last, parent_path)) = path.split_last() else {
         return;
     };
-    let Some(parent) = value_at_mut(document, parent) else {
+    let Some(parent) = parent_path
+        .iter()
+        .try_fold(document, |value, key| value.get_mut(key))
+    else {
         return;
     };
-    match last {
-        PathPart::Key(key) => {
-            if let Some(map) = parent.as_object_mut() {
-                map.remove(key);
-            }
-        }
-        PathPart::Index(index) => {
-            if let Some(list) = parent.as_array_mut()
-                && *index < list.len()
-            {
-                list.remove(*index);
-            }
-        }
+    if let Some(map) = parent.as_object_mut() {
+        map.remove(last);
     }
-}
-
-fn value_at_mut<'a>(document: &'a mut Value, path: &[PathPart]) -> Option<&'a mut Value> {
-    path.iter().try_fold(document, |value, part| match part {
-        PathPart::Key(key) => value.get_mut(key),
-        PathPart::Index(index) => value.get_mut(*index),
-    })
 }
 
 /// Convert finite decibels to a finite linear gain, returning `None` on overflow.
@@ -1575,6 +1530,41 @@ instruments:
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn sections_from_merges_parts_and_drums_key_by_key() {
+        let mut doc = document();
+        doc["instruments"]["kick"] = json!({"external":true,"trigger_note_midi":36});
+        doc["instruments"]["hat"] = json!({"external":true,"trigger_note_midi":42});
+        doc["phrases"]["other"] = json!(["5 - - - | 3 - - - | 1 - - - | 7 - - -"]);
+        doc["sections"] = json!({
+            "phrase": {"velocity":100,
+                "parts":{"main":{"instrument":"part","phrase":"phrase"},"gone":{"instrument":"part","phrase":"other"}},
+                "drums":{"kick":"x...|....|....|....","velocity":90}},
+            "child": {"from":"phrase",
+                "parts":{"main":{"instrument":"part","phrase":"other"},"gone":null},
+                "drums":{"hat":format!("X{}", ".".repeat(15)),"velocity":100,"kick":null}}
+        });
+        doc["form"][0]["section"] = json!("child");
+        let plan = compile(&yaml(&doc)).unwrap();
+        assert_eq!(
+            notes(&plan, "part")
+                .iter()
+                .map(|note| note.2)
+                .collect::<Vec<_>>(),
+            [67, 64, 60, 71],
+            "the child part replaces main and null deletes gone"
+        );
+        assert!(
+            plan.lanes.iter().all(|lane| lane.id != "kick"),
+            "null deletes the parent kick pattern"
+        );
+        assert_eq!(
+            notes(&plan, "hat"),
+            [(q(0, 1), q(1, 4), 42, 120)],
+            "hat merges in and velocity 100 overrides the parent 90"
+        );
     }
 
     #[test]

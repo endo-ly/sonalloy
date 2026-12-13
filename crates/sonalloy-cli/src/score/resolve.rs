@@ -1125,6 +1125,30 @@ fn validate_bar_condition(v: &Value, path: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_hit_instruments(doc: &Value, entry: &Value, path: &str) -> Result<()> {
+    let targets: Vec<(String, String)> = match required(entry, "instrument", path)? {
+        Value::String(id) => vec![(id.clone(), format!("{path}.instrument"))],
+        Value::Array(ids) => ids
+            .iter()
+            .enumerate()
+            .map(|(j, id)| {
+                Ok((
+                    string(id, path)?.to_owned(),
+                    format!("{path}.instrument[{j}]"),
+                ))
+            })
+            .collect::<Result<_>>()?,
+        _ => Vec::new(),
+    };
+    for (id, target) in &targets {
+        if !instrument_exists(doc, id) {
+            return Err(Error::new(target, format!("undefined instrument {id}")));
+        }
+        require_trigger_note(doc, id, target)?;
+    }
+    Ok(())
+}
+
 fn require_trigger_note(doc: &Value, id: &str, path: &str) -> Result<()> {
     let has_trigger = doc["instruments"][id].get("trigger_note_midi").is_some();
     if !has_trigger {
@@ -1190,10 +1214,10 @@ fn validate_drums_map(doc: &Value, value: &Value, path: &str) -> Result<()> {
                 if !instrument_exists(doc, key) {
                     return Err(Error::new(&p, format!("undefined instrument {key}")));
                 }
-                require_trigger_note(doc, key, &p)?;
                 if item.is_null() {
                     continue;
                 }
+                require_trigger_note(doc, key, &p)?;
                 bar_strings(item, &p)?;
             }
         }
@@ -1228,7 +1252,6 @@ fn validate_drums_value(doc: &Value, value: &Value, path: &str) -> Result<()> {
     validate_drums_map(doc, value, path)
 }
 
-#[allow(clippy::too_many_lines)]
 fn validate_section_references(doc: &Value, section: &Value, path: &str) -> Result<()> {
     if let Some(parts) = section.get("parts") {
         for (name, part) in object(parts, &format!("{path}.parts"))? {
@@ -1291,30 +1314,7 @@ fn validate_section_references(doc: &Value, section: &Value, path: &str) -> Resu
                 Ok(())
             };
             match kind {
-                "hit" => match required(entry, "instrument", &p)? {
-                    Value::String(_) => {
-                        check_instrument(
-                            required(entry, "instrument", &p)?,
-                            &format!("{p}.instrument"),
-                        )?;
-                        require_trigger_note(
-                            doc,
-                            string(required(entry, "instrument", &p)?, &p)?,
-                            &format!("{p}.instrument"),
-                        )?;
-                    }
-                    Value::Array(ids) => {
-                        for (j, id) in ids.iter().enumerate() {
-                            check_instrument(id, &format!("{p}.instrument[{j}]"))?;
-                            require_trigger_note(
-                                doc,
-                                string(id, &p)?,
-                                &format!("{p}.instrument[{j}]"),
-                            )?;
-                        }
-                    }
-                    _ => {}
-                },
+                "hit" => validate_hit_instruments(doc, entry, &p)?,
                 "phrase" | "dynamics" | "parameter_change" => {
                     check_instrument(
                         required(entry, "instrument", &p)?,

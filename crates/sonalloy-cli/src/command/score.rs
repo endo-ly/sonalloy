@@ -245,6 +245,20 @@ fn summary(plan: &PerformancePlan) -> Value {
             }
         }
     }
+    let mut occurrence_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    let section_occurrences: Vec<usize> = plan
+        .score
+        .sections
+        .iter()
+        .map(|section| {
+            let count = occurrence_counts
+                .entry(section.section.as_str())
+                .or_default();
+            *count += 1;
+            *count
+        })
+        .collect();
     let sections = plan
         .score
         .sections
@@ -253,7 +267,8 @@ fn summary(plan: &PerformancePlan) -> Value {
         .map(|(index, section)| {
             let mut entry = json!({
                 "section": section.section,
-                "occurrence": index + 1,
+                "form_index": index + 1,
+                "occurrence": section_occurrences[index],
                 "bars": section.bars,
                 "start_tick": section.start_tick,
                 "end_tick": section.end_tick,
@@ -518,7 +533,7 @@ fn display_report(report: &Value) {
                 .map_or_else(String::new, |name| format!(" {name}"));
             println!(
                 "  #{} {}: {} bars, {}{}, {} BPM, {}, {} notes (ticks {}..{})",
-                s["occurrence"],
+                s["form_index"],
                 s["section"].as_str().expect("name"),
                 s["bars"],
                 s["tonic"].as_str().expect("tonic"),
@@ -664,6 +679,7 @@ mod tests {
             .map(|s| {
                 (
                     s["section"].as_str().expect("name"),
+                    s["form_index"].as_i64().expect("form_index"),
                     s["occurrence"].as_i64().expect("occurrence"),
                     s["note_count"].as_i64().expect("notes"),
                     s.get("scale").and_then(|scale| scale.as_str()),
@@ -673,9 +689,9 @@ mod tests {
         assert_eq!(
             entries,
             [
-                ("phrase", 1, 2, Some("ionian")),
-                ("phrase", 2, 2, None),
-                ("answer", 3, 1, None),
+                ("phrase", 1, 1, 2, Some("ionian")),
+                ("phrase", 2, 2, 2, None),
+                ("answer", 3, 1, 1, None),
             ]
         );
         let notes = summary["instruments"]
