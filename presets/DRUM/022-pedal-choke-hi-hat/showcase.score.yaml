@@ -1,227 +1,207 @@
 meta:
-  title: "Pedal Choke Hi-Hat - Closed, Pedal and Choked Opens"
+  title: Pedal Choke Hi-Hat - Closed, Pedal and Choked Opens
   bpm: 100
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 3
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 3
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1/2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 78
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1"
-        degree: "b6,,"
-        duration_quarters: "1/4"
-        velocity: 70
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 78
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "5/2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 78
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "b6,,"
-        duration_quarters: "1/4"
-        velocity: 70
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "7/2"
-        degree: "b7,,"
-        duration_quarters: "1/4"
-        velocity: 108
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "1/2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 78
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "1"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "1"
-        degree: "b6,,"
-        duration_quarters: "1/4"
-        velocity: 70
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 78
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "5/2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 78
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "b6,,"
-        duration_quarters: "1/4"
-        velocity: 70
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "7/2"
-        degree: "b7,,"
-        duration_quarters: "1/4"
-        velocity: 108
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "0"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "1/2"
-        degree: "b7,,"
-        duration_quarters: "1/4"
-        velocity: 116
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "2"
-        degree: "b6,,"
-        duration_quarters: "1/4"
-        velocity: 84
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "5/2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 90
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "3"
-        degree: "b7,,"
-        duration_quarters: "1/4"
-        velocity: 104
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "7/2"
-        degree: "#4,,"
-        duration_quarters: "1/4"
-        velocity: 96
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 1/2
+      velocity: 78
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '1'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '1'
+      velocity: 70
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 3/2
+      velocity: 78
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 5/2
+      velocity: 78
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 70
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: 7/2
+      velocity: 108
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 1/2
+      velocity: 78
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '1'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 2
+        offset_quarters: '1'
+      velocity: 70
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 3/2
+      velocity: 78
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 5/2
+      velocity: 78
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 70
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 2
+        offset_quarters: 7/2
+      velocity: 108
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 3
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 3
+        offset_quarters: 1/2
+      velocity: 116
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 3
+        offset_quarters: '2'
+      velocity: 84
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 3
+        offset_quarters: 5/2
+      velocity: 90
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 3
+        offset_quarters: '3'
+      velocity: 104
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 3
+        offset_quarters: 7/2
+      velocity: 96
+phrases:
+  p1:
+  - '#4,,:1'
+  p3:
+  - b6,,:1
+  p5:
+  - b7,,:1
 instruments:
   preview:
-    preset: "DRUM/022-pedal-choke-hi-hat"
+    preset: DRUM/022-pedal-choke-hi-hat

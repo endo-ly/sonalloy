@@ -1,83 +1,91 @@
 meta:
-  title: "Synth Brass Stab preview"
+  title: Synth Brass Stab preview
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 1
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 1
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "1/2"
-        velocity: 105
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "3"
-        duration_quarters: "1/2"
-        velocity: 105
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "5"
-        duration_quarters: "1/2"
-        velocity: 105
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 105
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "2"
-        duration_quarters: "1/2"
-        velocity: 115
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "4"
-        duration_quarters: "1/2"
-        velocity: 115
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "6"
-        duration_quarters: "1/2"
-        velocity: 115
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "2'"
-        duration_quarters: "1/2"
-        velocity: 115
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 105
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 105
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 105
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 105
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 115
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 115
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 115
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 115
+phrases:
+  p1:
+  - '1:2'
+  p3:
+  - '3:2'
+  p5:
+  - '5:2'
+  p7:
+  - 1':2
+  p9:
+  - '2:2'
+  p11:
+  - '4:2'
+  p13:
+  - '6:2'
+  p15:
+  - 2':2
 instruments:
   preview:
-    preset: "KEYS/006-synth-brass-stab"
+    preset: KEYS/006-synth-brass-stab

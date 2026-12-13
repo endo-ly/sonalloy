@@ -1,171 +1,176 @@
 meta:
-  title: "Breathy Whistle Lead preview"
+  title: Breathy Whistle Lead preview
   bpm: 104
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 4
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 4
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "3'"
-        duration_quarters: "9/16"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1/2"
-        degree: "5'"
-        duration_quarters: "9/16"
-        velocity: 90
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1"
-        degree: "6'"
-        duration_quarters: "47/48"
-        velocity: 104
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "5'"
-        duration_quarters: "9/16"
-        velocity: 88
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "5/2"
-        degree: "3'"
-        duration_quarters: "17/12"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "2'"
-        duration_quarters: "9/16"
-        velocity: 92
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "1/2"
-        degree: "3'"
-        duration_quarters: "9/16"
-        velocity: 90
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "1"
-        degree: "5'"
-        duration_quarters: "13/16"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "7/4"
-        degree: "6'"
-        duration_quarters: "5/16"
-        velocity: 84
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "1''"
-        duration_quarters: "23/12"
-        velocity: 108
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "0"
-        degree: "3'"
-        duration_quarters: "9/16"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "1/2"
-        degree: "5'"
-        duration_quarters: "9/16"
-        velocity: 90
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "1"
-        degree: "6'"
-        duration_quarters: "47/48"
-        velocity: 104
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "2"
-        degree: "7'"
-        duration_quarters: "9/16"
-        velocity: 92
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "5/2"
-        degree: "1''"
-        duration_quarters: "17/12"
-        velocity: 104
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "0"
-        degree: "6'"
-        duration_quarters: "9/16"
-        velocity: 92
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "1/2"
-        degree: "5'"
-        duration_quarters: "9/16"
-        velocity: 88
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "1"
-        degree: "3'"
-        duration_quarters: "9/16"
-        velocity: 92
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "3/2"
-        degree: "2'"
-        duration_quarters: "29/12"
-        velocity: 104
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: 1/2
+      velocity: 90
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: '1'
+      velocity: 104
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 88
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 1
+        offset_quarters: 5/2
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 92
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 1/2
+      velocity: 90
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 2
+        offset_quarters: '1'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 2
+        offset_quarters: 7/4
+      velocity: 84
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 108
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 3
+        offset_quarters: '0'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 3
+        offset_quarters: 1/2
+      velocity: 90
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 3
+        offset_quarters: '1'
+      velocity: 104
+    - kind: phrase
+      instrument: preview
+      phrase: p17
+      at:
+        bar: 3
+        offset_quarters: '2'
+      velocity: 92
+    - kind: phrase
+      instrument: preview
+      phrase: p19
+      at:
+        bar: 3
+        offset_quarters: 5/2
+      velocity: 104
+    - kind: phrase
+      instrument: preview
+      phrase: p21
+      at:
+        bar: 4
+        offset_quarters: '0'
+      velocity: 92
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 4
+        offset_quarters: 1/2
+      velocity: 88
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 4
+        offset_quarters: '1'
+      velocity: 92
+    - kind: phrase
+      instrument: preview
+      phrase: p23
+      at:
+        bar: 4
+        offset_quarters: 3/2
+      velocity: 104
+phrases:
+  p1:
+  - 3':9/4
+  p3:
+  - 5':9/4
+  p5:
+  - 6':47/12
+  p7:
+  - 3':17/3
+  p9:
+  - 2':9/4
+  p11:
+  - 5':13/4
+  p13:
+  - 6':5/4
+  p15:
+  - 1'':23/3
+  p17:
+  - 7':9/4
+  p19:
+  - 1'':17/3
+  p21:
+  - 6':9/4
+  p23:
+  - 2':29/3
 instruments:
   preview:
-    preset: "LEAD/010-breathy-whistle-lead"
+    preset: LEAD/010-breathy-whistle-lead

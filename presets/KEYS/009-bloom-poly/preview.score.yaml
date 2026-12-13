@@ -1,163 +1,173 @@
 meta:
-  title: "Bloom Poly preview"
+  title: Bloom Poly preview
   bpm: 128
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 2
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 2
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "5/4"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "b3"
-        duration_quarters: "5/4"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "5"
-        duration_quarters: "5/4"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/2"
-        degree: "1"
-        duration_quarters: "5/4"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/2"
-        degree: "b3"
-        duration_quarters: "5/4"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/2"
-        degree: "5"
-        duration_quarters: "5/4"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "b6,"
-        duration_quarters: "15/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "7,"
-        duration_quarters: "15/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "b3"
-        duration_quarters: "15/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "b6,"
-        duration_quarters: "5/4"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "7,"
-        duration_quarters: "5/4"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "b3"
-        duration_quarters: "5/4"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/2"
-        degree: "b7,"
-        duration_quarters: "5/4"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/2"
-        degree: "#1"
-        duration_quarters: "5/4"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/2"
-        degree: "4"
-        duration_quarters: "5/4"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "b7,"
-        duration_quarters: "15/16"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "#1"
-        duration_quarters: "15/16"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "4"
-        duration_quarters: "15/16"
-        velocity: 120
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 3/2
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: 3/2
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: 3/2
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p17
+      at:
+        bar: 2
+        offset_quarters: 3/2
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p19
+      at:
+        bar: 2
+        offset_quarters: 3/2
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p21
+      at:
+        bar: 2
+        offset_quarters: 3/2
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p23
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p25
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p27
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 120
+phrases:
+  p1:
+  - '1:5'
+  p3:
+  - b3:5
+  p5:
+  - '5:5'
+  p7:
+  - b6,:15/4
+  p9:
+  - 7,:15/4
+  p11:
+  - b3:15/4
+  p13:
+  - b6,:5
+  p15:
+  - 7,:5
+  p17:
+  - b7,:5
+  p19:
+  - '#1:5'
+  p21:
+  - '4:5'
+  p23:
+  - b7,:15/4
+  p25:
+  - '#1:15/4'
+  p27:
+  - 4:15/4
 instruments:
   preview:
-    preset: "KEYS/009-bloom-poly"
+    preset: KEYS/009-bloom-poly

@@ -675,27 +675,23 @@ fn render_score_part_audio(
         .transpose()?;
     let mut mix = StereoMix::new(demo.sample_rate);
     let mut traces = Vec::new();
-    for lane in &part.render_lanes {
-        let (audio, trace) = render_compiled_pattern(
-            &part.instrument,
-            &lane.compiled,
-            sample_rate,
-            block_size,
-            tail_frames,
-            trace_request,
-            external_audio,
-        )
-        .map_err(|failure| prefix_part_failure(failure, index, demo, sample_rate))?;
-        if let Some(trace) = trace {
-            traces.push(trace);
-        }
-        mix.add_part(&audio, lane.gain_db)
-            .map_err(|detail| score_routing_failure(index, &detail))?;
+    let (audio, trace) = render_compiled_pattern(
+        &part.instrument,
+        &part.compiled,
+        sample_rate,
+        block_size,
+        tail_frames,
+        trace_request,
+        external_audio,
+    )
+    .map_err(|failure| prefix_part_failure(failure, index, demo, sample_rate))?;
+    if let Some(trace) = trace {
+        traces.push(trace);
     }
-    mix.apply_pan(part.definition.pan);
-    let mut audio = mix.into_audio();
-    performance::apply_section_part_gain(&mut audio, demo, &part.definition.id)
+    mix.add_part(&audio, part.gain_db)
         .map_err(|detail| score_routing_failure(index, &detail))?;
+    mix.apply_pan(part.definition.pan);
+    let audio = mix.into_audio();
     Ok((audio, traces))
 }
 
@@ -1234,7 +1230,6 @@ fn render_score_mix(
             }
             part_reports.push(PartRenderReport {
                 id: part.definition.id.clone(),
-                lane_gains_db: part.render_lanes.iter().map(|lane| lane.gain_db).collect(),
                 frames,
                 loudness,
                 stem,
@@ -2143,7 +2138,7 @@ struct PartRenderReport {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     traces: Vec<RenderTraceReport>,
     id: String,
-    lane_gains_db: Vec<f64>,
+
     frames: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     loudness: Option<performance::AudioLoudnessReport>,
@@ -2918,9 +2913,9 @@ mod mastering_tests {
         let directory = tempfile::tempdir().expect("directory");
         let (mut definition, mut args) = fixture(directory.path());
         definition["form"][0]["bars"] = serde_json::json!(4);
-        definition["sections"]["phrase"]["placements"] = serde_json::json!([
-            {"instrument":"bass","degree":"1","at":{"bar":2,"step":1},"duration_quarters":1}
-        ]);
+        definition["sections"]["phrase"]["parts"] = serde_json::json!({
+            "main": {"instrument":"bass","phrase":[".:16 1:4 .:44"]}
+        });
         args.bars = Some("2-3".to_owned());
         args.analyze = true;
         args.stems_dir = None;
@@ -3041,7 +3036,7 @@ mod mastering_tests {
             let part = &plan.parts[0];
             let (audio, _) = render_compiled_pattern(
                 &part.instrument,
-                &part.render_lanes[0].compiled,
+                &part.compiled,
                 48000.0,
                 257,
                 4800,
@@ -3197,7 +3192,7 @@ mod mastering_tests {
         let definition = serde_json::json!({
             "meta":{"title":"Master test","bpm":120,"meter":"4/4","tuning":"12edo","gate":1,"fade_out_seconds":0.2},
             "form":[{"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}],
-            "sections":{"phrase":{"placements":[{"instrument":"bass","degree":"1","at":{"bar":1,"step":1},"duration_quarters":1}]}},
+            "sections":{"phrase":{"parts":{"main":{"instrument":"bass","phrase":["1:4 .:12"]}}}},
             "instruments":{"bass":{"definition":instrument,"gain_db":-6}}
         });
         std::fs::write(
@@ -3262,6 +3257,8 @@ mod mastering_tests {
         let directory = tempfile::tempdir().expect("directory");
         let (mut definition, mut args) = fixture(directory.path());
         definition["form"][0]["bars"] = serde_json::json!(2);
+        definition["sections"]["phrase"]["parts"]["main"]["phrase"] =
+            serde_json::json!(["1:4 .:28"]);
         definition["meta"]["fade_out_seconds"] = serde_json::json!(1.0);
         std::fs::write(
             &args.score,

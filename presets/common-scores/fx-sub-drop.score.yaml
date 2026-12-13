@@ -1,44 +1,23 @@
 meta:
-  title: "FX - Sub-Drop"
+  title: FX - Sub-Drop
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 8
-    tonic: "C"
-    scale: "ionian"
-    last_bar_quarters: "2"
+- section: phrase
+  bars: 8
+  tonic: C
+  scale: ionian
+  last_bar_quarters: '2'
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "6,,"
-        duration_quarters: "32/5"
-        velocity: 76
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "2"
-        degree: "6,,"
-        duration_quarters: "32/5"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 6
-          offset_quarters: "0"
-        degree: "6,,"
-        duration_quarters: "32/5"
-        velocity: 127
+    parts:
+      preview:
+        instrument: preview
+        phrase:
+        - 6,,@76:128/5 .:72/5 6,,@100:128/5 .:72/5 6,,@127:128/5 .:72/5
 instruments:
   preview:
     external: true

@@ -69,7 +69,7 @@
 ### score validate / inspect
 
 - `validate --json`: `status`、セクション数、楽器数、`diagnostics`を返します。
-- `inspect --json`: 展開済みScore（Section、Instrument、Lane、PartごとのEvent、時間情報、診断）を返します。各音の`sources[].spelling`は、旋律の音符表記・和音のコード表記を保持します。文法と演奏意味論は[Score仕様](score_spec.md)が正本です。
+- `inspect --json`: 展開済みScore（Section、楽器ごとのEvent、時間情報、診断）を返します。各音の`sources[].spelling`は、音符の表記・和音のコード表記を保持します。文法と演奏意味論は[Score仕様](score_spec.md)が正本です。
 - `inspect --summary`: イベント明細を省いた集計（`--json`と併用可）。同じ名前のSectionは出現別に集計します。
 
 | 集計対象 | 内容 |

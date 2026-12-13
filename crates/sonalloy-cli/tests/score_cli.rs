@@ -113,10 +113,9 @@ fn write_preroll_score(directory: &std::path::Path) -> std::path::PathBuf {
     let doc = json!({
         "meta":{"title":"Preroll","bpm":120,"meter":"4/4","tuning":"12edo","gate":1,"fade_out_seconds":0},
         "form":[{"section":"phrase","bars":4,"tonic":"C","scale":"ionian"}],
-        "sections":{"phrase":{"placements":[
-            {"instrument":"part","degree":"1","at":{"bar":1,"step":1},"duration_quarters":5},
-            {"instrument":"part","degree":"3","at":{"bar":3,"step":1},"duration_quarters":1}
-        ]}},
+        "sections":{"phrase":{"parts":{
+            "main":{"instrument":"part","phrase":["1:20 .:12 3:4 .:28"]}
+        }}},
         "instruments":{
             "part":{"definition":definition},
             "silent":{"definition":definition}
@@ -436,12 +435,12 @@ fn score_analysis_reports_loudness_when_ffmpeg_is_available() {
 }
 
 #[test]
-fn routed_lanes_apply_gain_before_stems_and_reject_invalid_graphs() {
+fn routed_parts_apply_gain_before_stems_and_reject_invalid_graphs() {
     let directory = tempdir().expect("directory");
     let score = directory.path().join("routed.score.yaml");
     let output = directory.path().join("mix.wav");
     let stems = directory.path().join("stems");
-    let mut doc = json!({"meta":{"title":"Routed score","bpm":120,"meter":"4/4","tuning":"12edo","gate":1},"form":[{"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}],"sections":{"phrase":{"placements":[{"instrument":"source","degree":"1","at":{"bar":1,"step":1},"duration_quarters":1},{"instrument":"source","degree":"3","gain_db":-6,"at":{"bar":1,"step":1},"duration_quarters":1},{"instrument":"receiver","degree":"1","at":{"bar":1,"step":1},"duration_quarters":1}]}},"instruments":{"receiver":{"definition":fixture_path("instruments/sidechain-ducking.json"),"audio_input":"source"},"source":{"definition":fixture_path("instruments/basic-poly-synth.json"),"gain_db":-6}}});
+    let mut doc = json!({"meta":{"title":"Routed score","bpm":120,"meter":"4/4","tuning":"12edo","gate":1},"form":[{"section":"phrase","bars":1,"tonic":"C","scale":"ionian"}],"sections":{"phrase":{"parts":{"source":{"instrument":"source","phrase":["(1 3):4 .:12"]},"receiver":{"instrument":"receiver","phrase":["1:4 .:12"]}}}},"instruments":{"receiver":{"definition":fixture_path("instruments/sidechain-ducking.json"),"audio_input":"source"},"source":{"definition":fixture_path("instruments/basic-poly-synth.json"),"gain_db":-6}}});
     std::fs::write(&score, serde_json::to_string_pretty(&doc).expect("YAML")).expect("score");
     Command::cargo_bin("sonalloy")
         .expect("binary")
@@ -670,22 +669,28 @@ fn midi_export_preserves_notes_across_ports_and_reports_omitted_controls() {
         let path = directory.path().join("score.yaml");
         let output = directory.path().join("score.mid");
         let mut instruments = serde_json::Map::new();
-        let mut placements = Vec::new();
+        let mut parts = serde_json::Map::new();
         for i in 0..count {
             let id = format!("part{i:02}");
             instruments.insert(
                 id.clone(),
                 json!({"definition":fixture_path("instruments/basic-poly-synth.json")}),
             );
-            placements.push(json!({"instrument":id,"degree":"1","at":{"bar":1,"step":1},"duration_quarters":1,"velocity":100}));
+            parts.insert(
+                id.clone(),
+                json!({"instrument":id,"phrase":["1@100:4 .:12"]}),
+            );
         }
-        placements.push(json!({"instrument":"part00","degree":"1","at":{"bar":1,"step":3},"duration_quarters":1,"gain_db":-6,"velocity":80}));
+        parts.insert(
+            "part00b".to_owned(),
+            json!({"instrument":"part00","phrase":[".:2 1@80:4 .:10"]}),
+        );
         instruments["part01"]["gain_db"] = json!(-12);
         let at = json!({"bar":1,"step":1});
         let doc = json!({"meta":{"title":"Ports","bpm":120,"meter":"4/4","tuning":"12edo"},
         "form":[{"section":"a","bars":1,"tonic":"C"}],"instruments":instruments,
-        "sections":{"a":{"placements":placements,"events":[
-            {"kind":"sustain_pedal","instrument":"part00","at":at,"down":true},
+        "sections":{"a":{"parts":parts,"events":[
+            {"kind":"sustain","instrument":"part00","at":at,"down":true},
             {"kind":"pitch_bend","instrument":"part00","at":at,"value":0.5},
             {"kind":"mod_wheel","instrument":"part00","at":at,"value":0.5},
             {"kind":"aftertouch","instrument":"part00","at":at,"value":0.5},
@@ -708,10 +713,6 @@ fn midi_export_preserves_notes_across_ports_and_reports_omitted_controls() {
         let report: serde_json::Value = serde_json::from_slice(&result).unwrap();
         let warnings = report["diagnostics"].as_array().unwrap();
         for expected in [
-            "sustain pedal omitted",
-            "pitch bend omitted",
-            "mod wheel omitted",
-            "aftertouch omitted",
             "1 ParameterChange, 1 ParameterRamp",
             "1 overlapping same-pitch",
         ] {
@@ -722,24 +723,12 @@ fn midi_export_preserves_notes_across_ports_and_reports_omitted_controls() {
                 "{expected}: {report}"
             );
         }
-        let gain_infos: Vec<_> = warnings
-            .iter()
-            .filter(|d| {
-                d["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("audio gain is omitted from MIDI")
-            })
-            .collect();
-        assert_eq!(gain_infos.len(), 1);
-        assert_eq!(gain_infos[0]["severity"], "info");
         assert!(
-            gain_infos[0]["message"]
+            !warnings.iter().any(|d| d["message"]
                 .as_str()
                 .unwrap()
-                .contains("for: part00, part01; note velocities are unchanged"),
-            "{}",
-            gain_infos[0]["message"].as_str().unwrap()
+                .contains("audio gain is omitted from MIDI")),
+            "instrument gain is not reported as a MIDI omission: {report}"
         );
         let bytes = std::fs::read(&output).unwrap();
         let smf = Smf::parse(&bytes).unwrap();
@@ -779,6 +768,7 @@ fn assert_exported_tracks(smf: &Smf<'_>) {
         );
         let mut tick = 0_u64;
         let mut notes = Vec::new();
+        let mut controls = Vec::new();
         for event in track {
             tick += u64::from(event.delta.as_int());
             if let TrackEventKind::Midi { channel, message } = event.kind {
@@ -790,9 +780,21 @@ fn assert_exported_tracks(smf: &Smf<'_>) {
                     MidiMessage::NoteOff { key, .. } => {
                         notes.push((tick, false, key.as_int(), 0));
                     }
-                    _ => panic!("conflicting controls must be omitted"),
+                    MidiMessage::Controller { controller, .. } => {
+                        controls.push(controller.as_int());
+                    }
+                    MidiMessage::PitchBend { .. } => controls.push(255),
+                    MidiMessage::ChannelAftertouch { .. } => controls.push(254),
+                    _ => panic!("unexpected MIDI message in exported track"),
                 }
             }
+        }
+        if i == 0 {
+            let mut sorted = controls.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, [1, 64, 254, 255]);
+        } else {
+            assert_eq!(controls, [] as [u8; 0]);
         }
         assert_eq!(
             notes,
@@ -818,8 +820,8 @@ fn text_inspection_reports_ignored_score_extensions() {
         &score,
         r#"meta: {title: Extensions, bpm: 120, meter: 4/4, tuning: 12edo}
 form: [{section: verse, bars: 1, tonic: C}]
-sections: {verse: {lines: {main: {instrument: lead, melody: theme}}}}
-melodies: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
+sections: {verse: {parts: {main: {instrument: lead, phrase: theme}}}}
+phrases: {theme: ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]}
 instruments: {lead: {preset: LEAD/001-analog-saw-lead}}
 kits: {drums: {source: {vst3: {plugin: Addictive Drums 2}}}}
 "#,

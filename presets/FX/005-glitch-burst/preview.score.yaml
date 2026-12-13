@@ -1,43 +1,22 @@
 meta:
-  title: "Glitch Burst preview"
+  title: Glitch Burst preview
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 1
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 1
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "1/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1/2"
-        degree: "1"
-        duration_quarters: "1/4"
-        velocity: 115
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1"
-        degree: "1"
-        duration_quarters: "1/4"
-        velocity: 90
+    parts:
+      preview:
+        instrument: preview
+        phrase:
+        - 1@100:1 .:1 1@115:1 .:1 1@90:1 .:11
 instruments:
   preview:
-    preset: "FX/005-glitch-burst"
+    preset: FX/005-glitch-burst

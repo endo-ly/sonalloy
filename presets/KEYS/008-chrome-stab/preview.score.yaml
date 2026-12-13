@@ -1,163 +1,161 @@
 meta:
-  title: "Chrome Stab preview"
+  title: Chrome Stab preview
   bpm: 128
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 2
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 2
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "5/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "b3"
-        duration_quarters: "5/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "5"
-        duration_quarters: "5/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/2"
-        degree: "1"
-        duration_quarters: "5/16"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/2"
-        degree: "b3"
-        duration_quarters: "5/16"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/2"
-        degree: "5"
-        duration_quarters: "5/16"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "b6,"
-        duration_quarters: "5/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "7,"
-        duration_quarters: "5/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "b3"
-        duration_quarters: "5/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "b6,"
-        duration_quarters: "5/16"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "7,"
-        duration_quarters: "5/16"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "b3"
-        duration_quarters: "5/16"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/2"
-        degree: "b7,"
-        duration_quarters: "5/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/2"
-        degree: "#1"
-        duration_quarters: "5/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/2"
-        degree: "4"
-        duration_quarters: "5/16"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "b7,"
-        duration_quarters: "5/16"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "#1"
-        duration_quarters: "5/16"
-        velocity: 120
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "4"
-        duration_quarters: "5/16"
-        velocity: 120
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 3/2
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: 3/2
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: 3/2
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 2
+        offset_quarters: 3/2
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 2
+        offset_quarters: 3/2
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 2
+        offset_quarters: 3/2
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 120
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 120
+phrases:
+  p1:
+  - 1:5/4
+  p3:
+  - b3:5/4
+  p5:
+  - 5:5/4
+  p7:
+  - b6,:5/4
+  p9:
+  - 7,:5/4
+  p11:
+  - b7,:5/4
+  p13:
+  - '#1:5/4'
+  p15:
+  - 4:5/4
 instruments:
   preview:
-    preset: "KEYS/008-chrome-stab"
+    preset: KEYS/008-chrome-stab

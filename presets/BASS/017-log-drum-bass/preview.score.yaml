@@ -1,211 +1,209 @@
 meta:
-  title: "Log Drum Bass preview"
+  title: Log Drum Bass preview
   bpm: 113
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 4
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 4
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "4,,"
-        duration_quarters: "17/24"
-        velocity: 112
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/4"
-        degree: "4,,"
-        duration_quarters: "11/24"
-        velocity: 84
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/2"
-        degree: "b6,,"
-        duration_quarters: "11/24"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "5/2"
-        degree: "4,,"
-        duration_quarters: "11/24"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "1,"
-        duration_quarters: "17/24"
-        velocity: 108
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "15/4"
-        degree: "b7,,"
-        duration_quarters: "5/24"
-        velocity: 80
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "b3,,"
-        duration_quarters: "17/24"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/4"
-        degree: "b3,,"
-        duration_quarters: "11/24"
-        velocity: 82
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/2"
-        degree: "4,,"
-        duration_quarters: "17/24"
-        velocity: 104
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "4,,"
-        duration_quarters: "23/24"
-        velocity: 98
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "11/4"
-        degree: "b6,,"
-        duration_quarters: "11/24"
-        velocity: 90
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "13/4"
-        degree: "1,,"
-        duration_quarters: "17/24"
-        velocity: 116
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "0"
-        degree: "4,,"
-        duration_quarters: "17/24"
-        velocity: 112
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "3/4"
-        degree: "4,,"
-        duration_quarters: "11/24"
-        velocity: 84
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "3/2"
-        degree: "b6,,"
-        duration_quarters: "11/24"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "5/2"
-        degree: "4,,"
-        duration_quarters: "11/24"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "3"
-        degree: "1,"
-        duration_quarters: "17/24"
-        velocity: 108
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "15/4"
-        degree: "b7,,"
-        duration_quarters: "5/24"
-        velocity: 80
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "0"
-        degree: "b3,,"
-        duration_quarters: "17/24"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "3/4"
-        degree: "b3,,"
-        duration_quarters: "11/24"
-        velocity: 84
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "3/2"
-        degree: "4,,"
-        duration_quarters: "11/24"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "2"
-        degree: "b6,,"
-        duration_quarters: "1"
-        velocity: 104
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "5/2"
-        degree: "1,"
-        duration_quarters: "23/24"
-        velocity: 112
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "13/4"
-        degree: "4,,"
-        duration_quarters: "17/24"
-        velocity: 118
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 112
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: 3/4
+      velocity: 84
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: 3/2
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: 5/2
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 108
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 1
+        offset_quarters: 15/4
+      velocity: 80
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 2
+        offset_quarters: 3/4
+      velocity: 82
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 3/2
+      velocity: 104
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 98
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 2
+        offset_quarters: 11/4
+      velocity: 90
+    - kind: phrase
+      instrument: preview
+      phrase: p17
+      at:
+        bar: 2
+        offset_quarters: 13/4
+      velocity: 116
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 3
+        offset_quarters: '0'
+      velocity: 112
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 3
+        offset_quarters: 3/4
+      velocity: 84
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 3
+        offset_quarters: 3/2
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 3
+        offset_quarters: 5/2
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 3
+        offset_quarters: '3'
+      velocity: 108
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 3
+        offset_quarters: 15/4
+      velocity: 80
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 4
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 4
+        offset_quarters: 3/4
+      velocity: 84
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 4
+        offset_quarters: 3/2
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p19
+      at:
+        bar: 4
+        offset_quarters: '2'
+      velocity: 104
+    - kind: phrase
+      instrument: preview
+      phrase: p21
+      at:
+        bar: 4
+        offset_quarters: 5/2
+      velocity: 112
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 4
+        offset_quarters: 13/4
+      velocity: 118
+phrases:
+  p1:
+  - 4,,:17/6
+  p3:
+  - 4,,:11/6
+  p5:
+  - b6,,:11/6
+  p7:
+  - 1,:17/6
+  p9:
+  - b7,,:5/6
+  p11:
+  - b3,,:17/6
+  p13:
+  - b3,,:11/6
+  p15:
+  - 4,,:23/6
+  p17:
+  - 1,,:17/6
+  p19:
+  - b6,,:4
+  p21:
+  - 1,:23/6
 instruments:
   preview:
-    preset: "BASS/017-log-drum-bass"
+    preset: BASS/017-log-drum-bass

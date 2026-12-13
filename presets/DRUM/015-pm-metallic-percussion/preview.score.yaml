@@ -1,115 +1,107 @@
 meta:
-  title: "PM Metallic Percussion preview"
+  title: PM Metallic Percussion preview
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 4
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 4
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/2"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 70
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 92
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "1/2"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 66
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "7/2"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 70
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "1"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 90
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "5/2"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 68
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "0"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 95
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "3/2"
-        degree: "1'"
-        duration_quarters: "5/12"
-        velocity: 75
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "7/4"
-        degree: "1'"
-        duration_quarters: "5/12"
-        velocity: 85
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "2"
-        degree: "1'"
-        duration_quarters: "1/2"
-        velocity: 102
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 3/2
+      velocity: 70
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 92
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 1/2
+      velocity: 66
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 7/2
+      velocity: 70
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 3
+        offset_quarters: '1'
+      velocity: 90
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 3
+        offset_quarters: 5/2
+      velocity: 68
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 4
+        offset_quarters: '0'
+      velocity: 95
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 4
+        offset_quarters: 3/2
+      velocity: 75
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 4
+        offset_quarters: 7/4
+      velocity: 85
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 4
+        offset_quarters: '2'
+      velocity: 102
+phrases:
+  p1:
+  - 1':2
+  p3:
+  - 1':5/3
 instruments:
   preview:
-    preset: "DRUM/015-pm-metallic-percussion"
+    preset: DRUM/015-pm-metallic-percussion

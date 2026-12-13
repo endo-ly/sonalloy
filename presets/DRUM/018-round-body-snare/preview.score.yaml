@@ -1,99 +1,91 @@
 meta:
-  title: "Round Body Snare preview"
+  title: Round Body Snare preview
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 4
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 4
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "7/4"
-        degree: "#4,"
-        duration_quarters: "1/2"
-        velocity: 42
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "#4,"
-        duration_quarters: "1/2"
-        velocity: 108
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "7/2"
-        degree: "#4,"
-        duration_quarters: "1/2"
-        velocity: 48
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/2"
-        degree: "#4,"
-        duration_quarters: "1/2"
-        velocity: 40
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "#4,"
-        duration_quarters: "1/2"
-        velocity: 112
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "3/2"
-        degree: "#4,"
-        duration_quarters: "1/2"
-        velocity: 45
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "2"
-        degree: "#4,"
-        duration_quarters: "1/2"
-        velocity: 104
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "7/2"
-        degree: "#4,"
-        duration_quarters: "1/2"
-        velocity: 50
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "3/2"
-        degree: "#4,"
-        duration_quarters: "1/2"
-        velocity: 44
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "2"
-        degree: "#4,"
-        duration_quarters: "1/2"
-        velocity: 115
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 7/4
+      velocity: 42
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 108
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: 7/2
+      velocity: 48
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: 3/2
+      velocity: 40
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 112
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 3
+        offset_quarters: 3/2
+      velocity: 45
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 3
+        offset_quarters: '2'
+      velocity: 104
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 3
+        offset_quarters: 7/2
+      velocity: 50
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 4
+        offset_quarters: 3/2
+      velocity: 44
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 4
+        offset_quarters: '2'
+      velocity: 115
+phrases:
+  p1:
+  - '#4,:2'
 instruments:
   preview:
-    preset: "DRUM/018-round-body-snare"
+    preset: DRUM/018-round-body-snare

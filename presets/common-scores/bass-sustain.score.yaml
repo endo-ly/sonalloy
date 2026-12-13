@@ -1,128 +1,136 @@
 meta:
-  title: "Bass - Sustain, Glide and Motion"
+  title: Bass - Sustain, Glide and Motion
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 7
-    tonic: "C"
-    scale: "aeolian"
+- section: phrase
+  bars: 7
+  tonic: C
+  scale: aeolian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1,,"
-        duration_quarters: "8"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "0"
-        degree: "1,,"
-        duration_quarters: "9/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "2"
-        degree: "b3,,"
-        duration_quarters: "5/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "3"
-        degree: "4,,"
-        duration_quarters: "5/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "0"
-        degree: "5,,"
-        duration_quarters: "3/4"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "3/2"
-        degree: "5,,"
-        duration_quarters: "1/2"
-        velocity: 80
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "2"
-        degree: "b7,,,"
-        duration_quarters: "3/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 4
-          offset_quarters: "3"
-        degree: "1,,"
-        duration_quarters: "1"
-        velocity: 105
-      -
-        instrument: "preview"
-        at:
-          bar: 5
-          offset_quarters: "0"
-        degree: "5,,,"
-        duration_quarters: "8"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 7
-          offset_quarters: "0"
-        degree: "4,,,"
-        duration_quarters: "1"
-        velocity: 95
-      -
-        instrument: "preview"
-        at:
-          bar: 7
-          offset_quarters: "1"
-        degree: "1,,"
-        duration_quarters: "3"
-        velocity: 110
     events:
-      -
-        kind: "automation"
-        instrument: "preview"
-        control: "mod_wheel"
-        at:
-          bar: 5
-          offset_quarters: "0"
-        from_value: 0
-        to_value: 1
-        duration_quarters: "4"
-      -
-        kind: "automation"
-        instrument: "preview"
-        control: "mod_wheel"
-        at:
-          bar: 6
-          offset_quarters: "1"
-        from_value: 1
-        to_value: 0
-        duration_quarters: "2"
+    - kind: automation
+      instrument: preview
+      control: mod_wheel
+      at:
+        bar: 5
+        offset_quarters: '0'
+      from_value: 0
+      to_value: 1
+      duration_quarters: '4'
+    - kind: automation
+      instrument: preview
+      control: mod_wheel
+      at:
+        bar: 6
+        offset_quarters: '1'
+      from_value: 1
+      to_value: 0
+      duration_quarters: '2'
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 3
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 3
+        offset_quarters: '2'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 3
+        offset_quarters: '3'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 4
+        offset_quarters: '0'
+      velocity: 110
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 4
+        offset_quarters: 3/2
+      velocity: 80
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 4
+        offset_quarters: '2'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 4
+        offset_quarters: '3'
+      velocity: 105
+    - kind: phrase
+      instrument: preview
+      phrase: p17
+      at:
+        bar: 5
+        offset_quarters: '0'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p19
+      at:
+        bar: 7
+        offset_quarters: '0'
+      velocity: 95
+    - kind: phrase
+      instrument: preview
+      phrase: p21
+      at:
+        bar: 7
+        offset_quarters: '1'
+      velocity: 110
+phrases:
+  p1:
+  - 1,,:32
+  p3:
+  - 1,,:9
+  p5:
+  - b3,,:5
+  p7:
+  - 4,,:5
+  p9:
+  - 5,,:3
+  p11:
+  - 5,,:2
+  p13:
+  - b7,,,:3
+  p15:
+  - 1,,:4
+  p17:
+  - 5,,,:32
+  p19:
+  - 4,,,:4
+  p21:
+  - 1,,:12
 instruments:
   preview:
     external: true

@@ -1,39 +1,114 @@
 use super::{Error, Result, array, fields, integer, number, object, required, string, text_field};
 use serde_json::Value;
 
-fn validate_voicing(value: &Value, path: &str) -> Result<()> {
-    if let Some(roles) = value.get("voicing") {
-        let roles = array(roles, path)?;
-        if roles.is_empty() {
-            return Err(Error::new(path, "voicing must contain at least one tone"));
+pub(super) const DRUM_RESERVED_KEYS: &[&str] = &["from", "velocity", "overrides", "when"];
+
+fn merge_drums_into(result: &mut Value, overlay: &Value, path: &str) -> Result<()> {
+    let out = result
+        .as_object_mut()
+        .ok_or_else(|| Error::new(path, "expected a drums mapping"))?;
+    for (key, value) in object(overlay, path)? {
+        if key == "from" {
+            continue;
         }
-        for role in roles {
-            super::syntax::voicing_role(string(role, path)?).map_err(|e| e.at(path))?;
+        if value.is_null() {
+            out.remove(key);
+            continue;
+        }
+        if key == "overrides" {
+            let target = out
+                .entry(key.clone())
+                .or_insert_with(|| serde_json::json!([]));
+            target
+                .as_array_mut()
+                .ok_or_else(|| Error::new(path, "expected overrides list"))?
+                .extend(array(value, path)?.iter().cloned());
+        } else {
+            out.insert(key.clone(), value.clone());
         }
     }
     Ok(())
 }
 
-pub(super) fn inherit(dict: &Value, name: &str, drums: bool, path: &str) -> Result<Value> {
-    fn annotated(list: &Value, field: &str, name: &str, path: &str) -> Result<Vec<Value>> {
-        Ok(array(list, path)?
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let mut item = item.clone();
-                item.as_object_mut().expect("validated placement").insert(
-                    "$origin".to_owned(),
-                    Value::String(format!("sections.{name}.{field}[{index}]")),
-                );
-                item
-            })
-            .collect())
+fn resolve_named_drums(top_drums: Option<&Value>, name: &str, path: &str) -> Result<Value> {
+    let top = top_drums.ok_or_else(|| Error::new(path, "undefined drums reference"))?;
+    inherit(top, name, true, path, Some(top))
+}
+
+fn merge_section_drums(
+    result: &mut Value,
+    child: &Value,
+    path: &str,
+    top_drums: Option<&Value>,
+) -> Result<()> {
+    if child.is_null() {
+        result
+            .as_object_mut()
+            .expect("merged section mapping")
+            .remove("drums");
+        return Ok(());
     }
+    if child.is_string() {
+        result["drums"] = child.clone();
+        return Ok(());
+    }
+    let child_map = object(child, path)?;
+    let mut base = if let Some(from) = child_map.get("from") {
+        resolve_named_drums(top_drums, string(from, path)?, path)?
+    } else {
+        match result.get("drums") {
+            Some(Value::String(name)) => resolve_named_drums(top_drums, name, path)?,
+            Some(Value::Object(_)) => result["drums"].clone(),
+            _ => serde_json::json!({}),
+        }
+    };
+    merge_drums_into(&mut base, child, path)?;
+    result["drums"] = base;
+    Ok(())
+}
+
+fn merge_parts(result: &mut Value, child: &Value, path: &str) -> Result<()> {
+    if child.is_null() {
+        result
+            .as_object_mut()
+            .expect("merged section mapping")
+            .remove("parts");
+        return Ok(());
+    }
+    let target = result
+        .as_object_mut()
+        .expect("merged section mapping")
+        .entry("parts".to_owned())
+        .or_insert_with(|| serde_json::json!({}));
+    for (name, part) in object(child, path)? {
+        if part.is_null() {
+            target
+                .as_object_mut()
+                .expect("merged parts mapping")
+                .remove(name);
+        } else {
+            target[name] = part.clone();
+        }
+    }
+    Ok(())
+}
+
+/// Merges a `from` chain. With `drums = true`, `dict` is the top-level
+/// `drums` dictionary and entries are flat drum definitions; otherwise
+/// `dict` holds sections and `parts`/`drums` merge key by key.
+pub(super) fn inherit(
+    dict: &Value,
+    name: &str,
+    drums: bool,
+    path: &str,
+    top_drums: Option<&Value>,
+) -> Result<Value> {
     fn visit(
         dict: &Value,
         name: &str,
         drums: bool,
         path: &str,
+        top_drums: Option<&Value>,
         stack: &mut Vec<String>,
     ) -> Result<Value> {
         if stack.len() >= 128 || stack.iter().any(|s| s == name) {
@@ -44,88 +119,86 @@ pub(super) fn inherit(dict: &Value, name: &str, drums: bool, path: &str) -> Resu
             .ok_or_else(|| Error::new(path, format!("undefined reference {name}")))?;
         stack.push(name.into());
         let mut result = if let Some(from) = value.get("from") {
-            visit(dict, string(from, path)?, drums, path, stack)?
+            visit(dict, string(from, path)?, drums, path, top_drums, stack)?
         } else {
             serde_json::json!({})
         };
-        for (key, value) in object(value, path)? {
-            if key == "from" || key == "add_placements" {
-                continue;
-            }
-            if drums && key == "parts" {
-                let target = result
-                    .as_object_mut()
-                    .expect("mapping")
-                    .entry(key.clone())
-                    .or_insert_with(|| serde_json::json!({}));
-                for (id, part) in object(value, path)? {
-                    target[id] = part.clone();
+        if drums {
+            merge_drums_into(&mut result, value, path)?;
+        } else {
+            for (key, child) in object(value, path)?.clone() {
+                if key == "from" {
+                    continue;
                 }
-            } else if drums && key == "overrides" {
-                let target = result
-                    .as_object_mut()
-                    .expect("mapping")
-                    .entry(key.clone())
-                    .or_insert_with(|| serde_json::json!([]));
-                target
-                    .as_array_mut()
-                    .ok_or_else(|| Error::new(path, "expected overrides list"))?
-                    .extend(array(value, path)?.iter().cloned());
-            } else if !drums && key == "placements" {
-                result[key] = Value::Array(annotated(value, "placements", name, path)?);
-            } else {
-                result[key] = value.clone();
-            }
-        }
-        if !drums {
-            if let Some(additions) = value.get("add_placements") {
-                let target = result
-                    .as_object_mut()
-                    .expect("mapping")
-                    .entry("placements".to_owned())
-                    .or_insert_with(|| serde_json::json!([]));
-                target
-                    .as_array_mut()
-                    .ok_or_else(|| Error::new(path, "expected placements list"))?
-                    .extend(annotated(additions, "add_placements", name, path)?);
+                match key.as_str() {
+                    "parts" => merge_parts(&mut result, &child, path)?,
+                    "drums" => merge_section_drums(&mut result, &child, path, top_drums)?,
+                    _ => {
+                        if child.is_null() {
+                            result
+                                .as_object_mut()
+                                .expect("merged section mapping")
+                                .remove(&key);
+                        } else {
+                            result[&key] = child;
+                        }
+                    }
+                }
             }
         }
         stack.pop();
         Ok(result)
     }
-    visit(dict, name, drums, path, &mut Vec::new())
+    visit(dict, name, drums, path, top_drums, &mut Vec::new())
+}
+
+/// Resolves a section `drums` value (reference name or inline definition)
+/// against the top-level `drums` dictionary into one flat definition.
+pub(super) fn drums_definition(doc: &Value, value: &Value, path: &str) -> Result<Value> {
+    let top = doc.get("drums");
+    if let Some(name) = value.as_str() {
+        return resolve_named_drums(top, name, path);
+    }
+    let map = object(value, path)?;
+    let mut base = if let Some(from) = map.get("from") {
+        resolve_named_drums(top, string(from, path)?, path)?
+    } else {
+        serde_json::json!({})
+    };
+    merge_drums_into(&mut base, value, path)?;
+    Ok(base)
 }
 
 #[derive(Clone)]
-pub(super) struct MelodyItem {
+pub(super) struct PhraseItem {
     pub(super) text: String,
     pub(super) path: String,
     pub(super) shift: super::time::Quarter,
     pub(super) source_item: usize,
-    pub(super) replaced: Option<Box<MelodyItem>>,
+    pub(super) replaced: Option<Box<PhraseItem>>,
 }
 
-pub(super) struct Melody {
-    pub(super) items: Vec<MelodyItem>,
+pub(super) struct Phrase {
+    pub(super) items: Vec<PhraseItem>,
     pub(super) chord_bass: bool,
     pub(super) pickup: super::time::Quarter,
 }
 
-pub(super) fn melody(dict: &Value, name: &str, path: &str) -> Result<Melody> {
-    visit_melody(dict, name, path, &mut Vec::new())
+pub(super) fn phrase(dict: &Value, name: &str, path: &str) -> Result<Phrase> {
+    visit_phrase(dict, name, path, &mut Vec::new())
 }
 
-fn visit_melody(dict: &Value, name: &str, path: &str, stack: &mut Vec<String>) -> Result<Melody> {
+fn visit_phrase(dict: &Value, name: &str, path: &str, stack: &mut Vec<String>) -> Result<Phrase> {
     if stack.len() >= 128 || stack.iter().any(|s| s == name) {
-        return Err(Error::new(path, format!("cyclic melody reference {name}")));
+        return Err(Error::new(path, format!("cyclic phrase reference {name}")));
     }
     let mut value = dict;
     for key in name.split('.') {
         value = value
             .get(key)
-            .ok_or_else(|| Error::new(path, format!("undefined melody {name}")))?;
+            .ok_or_else(|| Error::new(path, format!("undefined phrase {name}")))?;
     }
-    let path = &format!("melodies.{name}");
+    let path = &format!("phrases.{name}");
     stack.push(name.into());
     if !value.is_array() {
         fields(
@@ -141,15 +214,15 @@ fn visit_melody(dict: &Value, name: &str, path: &str, stack: &mut Vec<String>) -
         }
     }
     let mut result = if let Some(from) = value.get("from") {
-        visit_melody(dict, string(from, path)?, path, stack)?
+        visit_phrase(dict, string(from, path)?, path, stack)?
     } else {
         let list = if value.is_array() {
             value
         } else {
             required(value, "items", path)?
         };
-        let items = melody_items(dict, list, value.is_array(), path, stack)?;
-        Melody {
+        let items = phrase_items(dict, list, value.is_array(), path, stack)?;
+        Phrase {
             items,
             chord_bass: false,
             pickup: super::q(0, 1),
@@ -175,9 +248,9 @@ fn visit_melody(dict: &Value, name: &str, path: &str, stack: &mut Vec<String>) -
                 .parse::<usize>()
                 .ok()
                 .filter(|i| *i > 0 && *i <= result.items.len())
-                .ok_or_else(|| Error::new(&origin, "replacement item is outside melody"))?;
+                .ok_or_else(|| Error::new(&origin, "replacement item is outside phrase"))?;
             let previous = result.items[index - 1].clone();
-            result.items[index - 1] = MelodyItem {
+            result.items[index - 1] = PhraseItem {
                 text: string(text, &origin)?.into(),
                 path: origin,
                 shift: previous.shift.clone(),
@@ -190,13 +263,29 @@ fn visit_melody(dict: &Value, name: &str, path: &str, stack: &mut Vec<String>) -
     Ok(result)
 }
 
-fn melody_items(
+/// Builds a phrase from an inline item list (a part's `phrase` array).
+pub(super) fn inline_phrase(
+    dict: &Value,
+    items: &Value,
+    bare: bool,
+    chord_bass: bool,
+    pickup: super::time::Quarter,
+    path: &str,
+) -> Result<Phrase> {
+    Ok(Phrase {
+        items: phrase_items(dict, items, bare, path, &mut Vec::new())?,
+        chord_bass,
+        pickup,
+    })
+}
+
+fn phrase_items(
     dict: &Value,
     list: &Value,
     bare: bool,
     path: &str,
     stack: &mut Vec<String>,
-) -> Result<Vec<MelodyItem>> {
+) -> Result<Vec<PhraseItem>> {
     let mut items = Vec::new();
     for (index, item) in array(list, path)?.iter().enumerate() {
         let origin = if bare {
@@ -205,7 +294,7 @@ fn melody_items(
             format!("{path}.items[{index}]")
         };
         if let Some(text) = item.as_str() {
-            items.push(MelodyItem {
+            items.push(PhraseItem {
                 text: text.into(),
                 path: origin,
                 shift: super::q(0, 1),
@@ -214,7 +303,7 @@ fn melody_items(
             });
         } else {
             fields(item, &["use", "items", "shift_steps"], &origin)?;
-            let source = visit_melody(dict, text_field(item, "use", &origin)?, &origin, stack)?;
+            let source = visit_phrase(dict, text_field(item, "use", &origin)?, &origin, stack)?;
             let range = array(required(item, "items", &origin)?, &origin)?;
             if range.len() != 2 {
                 return Err(Error::new(&origin, "items must be [start,end]"));
@@ -222,7 +311,7 @@ fn melody_items(
             let start = usize::try_from(integer(&range[0], &origin)?).unwrap_or(0);
             let end = usize::try_from(integer(&range[1], &origin)?).unwrap_or(0);
             if start == 0 || end < start || end > source.items.len() {
-                return Err(Error::new(&origin, "item range is outside melody"));
+                return Err(Error::new(&origin, "item range is outside phrase"));
             }
             let shift = item
                 .get("shift_steps")
@@ -235,9 +324,35 @@ fn melody_items(
         }
     }
     if items.is_empty() {
-        return Err(Error::new(path, "melody requires at least one item"));
+        return Err(Error::new(path, "phrase requires at least one item"));
     }
     Ok(items)
+}
+
+fn validate_velocity_value(value: &Value, path: &str, relative: bool) -> Result<()> {
+    if let Some(text) = value.as_str() {
+        if !relative {
+            return Err(Error::new(path, "expected velocity 1..127"));
+        }
+        let digits = text
+            .strip_prefix(['+', '-'])
+            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+        if digits.is_none() {
+            return Err(Error::new(path, "expected \"+N\" or \"-N\" velocity"));
+        }
+        return Ok(());
+    }
+    let velocity = integer(value, path)?;
+    if relative && velocity < 0 {
+        return Err(Error::new(
+            path,
+            format!("quote relative velocity as \"{velocity}\""),
+        ));
+    }
+    if !(1..=127).contains(&velocity) {
+        return Err(Error::new(path, "expected velocity 1..127"));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -252,15 +367,9 @@ pub(super) fn validate_structure(
             "form",
             "time_changes",
             "sections",
-            "melodies",
-            "scale_definitions",
+            "phrases",
             "drums",
-            "comp",
-            "arps",
-            "counters",
-            "macros",
             "instruments",
-            "transitions",
             "notes",
         ],
         "",
@@ -284,18 +393,20 @@ pub(super) fn validate_structure(
     if let Some(value) = meta.get("swing") {
         super::time::Swing::parse(value, "meta.swing")?;
     }
-    if let Some(fade) = meta.get("fade_out_seconds") {
-        if number(fade, "meta.fade_out_seconds")? < 0.0 {
-            return Err(Error::new(
-                "meta.fade_out_seconds",
-                "fade must be nonnegative",
-            ));
-        }
+    if let Some(fade) = meta.get("fade_out_seconds")
+        && number(fade, "meta.fade_out_seconds")? < 0.0
+    {
+        return Err(Error::new(
+            "meta.fade_out_seconds",
+            "fade must be nonnegative",
+        ));
     }
-    for key in ["title", "meter", "tuning"] {
+    for key in ["title", "meter"] {
         text_field(meta, key, "meta")?;
     }
-    if text_field(meta, "tuning", "meta")? != "12edo" {
+    if let Some(tuning) = meta.get("tuning")
+        && string(tuning, "meta.tuning")? != "12edo"
+    {
         return Err(Error::new("meta.tuning", "expected 12edo"));
     }
     if let Some(master) = meta.get("master") {
@@ -314,13 +425,13 @@ pub(super) fn validate_structure(
                 return Err(Error::new(path, format!("expected {min}..{max}")));
             }
         }
-        if let Some(lra) = master.get("target_lra_lu") {
-            if number(lra, "meta.master.target_lra_lu")? < 0.0 {
-                return Err(Error::new(
-                    "meta.master.target_lra_lu",
-                    "expected nonnegative LRA target",
-                ));
-            }
+        if let Some(lra) = master.get("target_lra_lu")
+            && number(lra, "meta.master.target_lra_lu")? < 0.0
+        {
+            return Err(Error::new(
+                "meta.master.target_lra_lu",
+                "expected nonnegative LRA target",
+            ));
         }
     }
     for (i, entry) in array(required(doc, "form", "")?, "form")?
@@ -342,49 +453,71 @@ pub(super) fn validate_structure(
             &format!("form[{i}]"),
         )?;
     }
+    if let Some(changes) = doc.get("time_changes") {
+        for (i, v) in array(changes, "time_changes")?.iter().enumerate() {
+            let path = format!("time_changes[{i}]");
+            fields(v, &["at", "bpm", "over_quarters"], &path)?;
+            let at = required(v, "at", &path)?;
+            let at_path = format!("{path}.at");
+            fields(
+                at,
+                &["section", "occurrence", "bar", "step", "offset_quarters"],
+                &at_path,
+            )?;
+            required(at, "bar", &at_path)?;
+            if at.get("step").is_some() && at.get("offset_quarters").is_some() {
+                return Err(Error::new(
+                    &at_path,
+                    "step and offset_quarters are mutually exclusive",
+                ));
+            }
+            if let Some(section) = at.get("section") {
+                string(section, &at_path)?;
+            }
+            if let Some(occurrence) = at.get("occurrence")
+                && integer(occurrence, &at_path)? < 1
+            {
+                return Err(Error::new(&at_path, "occurrence must be positive"));
+            }
+        }
+    }
     let sections = required(doc, "sections", "")?;
+    let instruments = required(doc, "instruments", "")?;
     validate_sections(sections)?;
-    validate_part_gains(sections, required(doc, "instruments", "")?)?;
-    validate_instruments(required(doc, "instruments", "")?, source_less_instruments)?;
-    validate_materials(doc)?;
+    validate_instruments(instruments, source_less_instruments)?;
     if let Some(notes) = doc.get("notes") {
         string(notes, "notes")?;
     }
-    if let Some(comp) = doc.get("comp") {
-        for (name, value) in object(comp, "comp")? {
-            if name == "hold" {
-                return Err(Error::new("comp.hold", "hold is a reserved comp pattern"));
-            }
-            string(value, &format!("comp.{name}"))?;
-        }
+    if let Some(phrases) = doc.get("phrases") {
+        validate_phrases(phrases, phrases, "")?;
     }
-    if let Some(melodies) = doc.get("melodies") {
-        validate_melodies(melodies, melodies, "")?;
+    if let Some(drums) = doc.get("drums") {
+        for (name, value) in object(drums, "drums")? {
+            let p = format!("drums.{name}");
+            validate_drums_map(doc, value, &p)?;
+            inherit(drums, name, true, &p, Some(drums))?;
+        }
     }
     for (name, _) in object(sections, "sections")? {
         let path = format!("sections.{name}");
-        let section = inherit(sections, name, false, &path)?;
+        let top = doc.get("drums");
+        let section = inherit(sections, name, false, &path, top)?;
         validate_section_references(doc, &section, &path)?;
-    }
-    if let Some(drums) = doc.get("drums") {
-        for (name, _) in object(drums, "drums")? {
-            inherit(drums, name, true, &format!("drums.{name}"))?;
-        }
     }
     Ok(())
 }
 
-fn validate_melodies(root: &Value, node: &Value, prefix: &str) -> Result<()> {
-    for (name, value) in object(node, "melodies")? {
+fn validate_phrases(root: &Value, node: &Value, prefix: &str) -> Result<()> {
+    for (name, value) in object(node, "phrases")? {
         let name = if prefix.is_empty() {
             name.clone()
         } else {
             format!("{prefix}.{name}")
         };
         if value.is_array() || value.get("from").is_some() || value.get("items").is_some() {
-            melody(root, &name, &format!("melodies.{name}"))?;
+            phrase(root, &name, &format!("phrases.{name}"))?;
         } else {
-            validate_melodies(root, value, &name)?;
+            validate_phrases(root, value, &name)?;
         }
     }
     Ok(())
@@ -401,100 +534,103 @@ fn position(v: &Value, path: &str) -> Result<()> {
     Ok(())
 }
 
+const EVENT_COMMON_KEYS: &[&str] = &[
+    "kind",
+    "at",
+    "instrument",
+    "phrase",
+    "slice_steps",
+    "take_notes",
+    "velocity",
+    "register",
+    "octave",
+    "tonic",
+    "transpose",
+    "duration_steps",
+    "duration_quarters",
+    "except_instruments",
+    "from",
+    "to",
+    "down",
+    "value",
+    "parameter",
+    "control",
+    "native_value",
+    "from_value",
+    "to_value",
+];
+
 fn event(v: &Value, path: &str) -> Result<()> {
-    fields(
-        v,
-        &[
-            "kind",
-            "macro",
-            "at",
-            "instrument",
-            "instruments",
-            "duration_steps",
-            "duration_quarters",
-            "parameter",
-            "control",
-            "from",
-            "to",
-            "native_value",
-            "from_value",
-            "to_value",
-            "down",
-            "value",
-            "degree",
-            "except_instruments",
-            "bars",
-            "bar",
-            "from_step",
-            "through_step",
-            "velocity_from",
-            "velocity_to",
-            "early_hits_per_beat",
-            "final_hits_per_beat",
-            "last_bar_end_beat",
-            "riser",
-            "velocity",
-        ],
-        path,
-    )?;
-    if v.get("kind").is_some() == v.get("macro").is_some() {
-        return Err(Error::new(path, "expected exactly one of kind or macro"));
-    }
+    fields(v, EVENT_COMMON_KEYS, path)?;
+    text_field(v, "kind", path)?;
     if let Some(at) = v.get("at") {
         position(at, &format!("{path}.at"))?;
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn event_kind(v: &Value, path: &str) -> Result<()> {
+    event(v, path)?;
     let kind = text_field(v, "kind", path)?;
-    let specific: &[&str] = match kind {
-        "hit" => &["instrument", "velocity"],
-        "hits" => &["instruments", "velocity"],
-        "degree" => &["instrument", "degree", "velocity"],
-        "silence" => &["except_instruments"],
-        "part_window" => &["instrument", "bars"],
-        "dynamics" => &["instrument", "from", "to"],
-        "step_roll" => &[
-            "instrument",
-            "bar",
-            "from_step",
-            "through_step",
-            "velocity_from",
-            "velocity_to",
-        ],
-        "drum_roll" => &[
-            "instrument",
-            "bars",
-            "early_hits_per_beat",
-            "final_hits_per_beat",
-            "last_bar_end_beat",
-            "velocity_from",
-            "velocity_to",
-            "riser",
-        ],
-        "sustain_pedal" => &["instrument", "down"],
-        "pitch_bend" | "mod_wheel" | "aftertouch" => &["instrument", "value"],
-        "parameter_change" => &["instrument", "parameter", "native_value"],
-        "automation" => &[
-            "instrument",
-            "parameter",
-            "control",
-            "from_value",
-            "to_value",
-        ],
+    let (specific, required_keys): (&[&str], &[&str]) = match kind {
+        "hit" => (&["instrument", "velocity"], &["instrument"]),
+        "phrase" => (
+            &[
+                "instrument",
+                "phrase",
+                "slice_steps",
+                "take_notes",
+                "velocity",
+                "register",
+                "octave",
+                "tonic",
+                "transpose",
+            ],
+            &["instrument", "phrase"],
+        ),
+        "silence" => (&["except_instruments"], &[]),
+        "dynamics" => (&["instrument", "from", "to"], &["instrument", "from", "to"]),
+        "sustain" => (&["instrument", "down"], &["instrument", "down"]),
+        "pitch_bend" | "mod_wheel" | "aftertouch" => {
+            (&["instrument", "value"], &["instrument", "value"])
+        }
+        "parameter_change" => (
+            &["instrument", "parameter", "native_value"],
+            &["instrument", "parameter", "native_value"],
+        ),
+        "automation" => (
+            &[
+                "instrument",
+                "parameter",
+                "control",
+                "from_value",
+                "to_value",
+            ],
+            &["instrument", "from_value", "to_value"],
+        ),
         _ => return Err(Error::new(format!("{path}.kind"), "unknown event kind")),
     };
+    let mut allowed = vec!["kind", "at"];
+    allowed.extend_from_slice(specific);
+    if matches!(kind, "hit" | "silence" | "dynamics" | "automation") {
+        allowed.extend(["duration_steps", "duration_quarters"]);
+    }
+    fields(v, &allowed, path)?;
+    required(v, "at", path)?;
+    for key in required_keys {
+        required(v, key, path)?;
+    }
     if kind == "automation" && v.get("parameter").is_some() == v.get("control").is_some() {
         return Err(Error::new(
             path,
             "automation requires exactly one of parameter or control",
         ));
     }
-    if let Some(control) = v.get("control") {
-        if !["mod_wheel", "aftertouch", "pitch_bend"].contains(&string(control, path)?) {
-            return Err(Error::new(path, "unknown automation control"));
-        }
+    if let Some(control) = v.get("control")
+        && !["mod_wheel", "aftertouch", "pitch_bend"].contains(&string(control, path)?)
+    {
+        return Err(Error::new(path, "unknown automation control"));
     }
     if kind == "dynamics" {
         for key in ["from", "to"] {
@@ -503,30 +639,46 @@ pub(super) fn event_kind(v: &Value, path: &str) -> Result<()> {
             }
         }
     }
-    let mut allowed = vec!["kind"];
-    allowed.extend_from_slice(specific);
-    for key in specific {
-        if !(matches!(*key, "velocity" | "riser" | "except_instruments")
-            || kind == "automation" && matches!(*key, "parameter" | "control"))
-        {
-            required(v, key, path)?;
+    if kind == "hit"
+        && let Some(instrument) = v.get("instrument")
+    {
+        match instrument {
+            Value::String(_) => {}
+            Value::Array(list) => {
+                if list.is_empty() {
+                    return Err(Error::new(path, "hit instrument array must not be empty"));
+                }
+                for item in list {
+                    string(item, path)?;
+                }
+            }
+            _ => return Err(Error::new(path, "expected a string or string array")),
         }
     }
-    if !matches!(kind, "part_window" | "step_roll" | "drum_roll") {
-        allowed.push("at");
-        required(v, "at", path)?;
+    if kind == "phrase" {
+        validate_pitch_settings(v, path)?;
+        if let Some(slice) = v.get("slice_steps") {
+            fields(slice, &["start", "count"], &format!("{path}.slice_steps"))?;
+            integer(
+                required(slice, "start", &format!("{path}.slice_steps"))?,
+                path,
+            )?;
+            integer(
+                required(slice, "count", &format!("{path}.slice_steps"))?,
+                path,
+            )?;
+        }
+        if let Some(take) = v.get("take_notes")
+            && integer(take, path)? < 1
+        {
+            return Err(Error::new(path, "take_notes must be positive"));
+        }
     }
-    if matches!(
-        kind,
-        "hit" | "hits" | "degree" | "silence" | "automation" | "dynamics"
-    ) {
-        allowed.extend(["duration_steps", "duration_quarters"]);
+    if matches!(kind, "hit" | "phrase")
+        && let Some(velocity) = v.get("velocity")
+    {
+        validate_velocity_value(velocity, &format!("{path}.velocity"), false)?;
     }
-    fields(v, &allowed, path)?;
-    if kind == "hits" && array(required(v, "instruments", path)?, path)?.is_empty() {
-        return Err(Error::new(path, "hits requires at least one instrument"));
-    }
-    validate_event_values(v, kind, path)?;
     if matches!(kind, "silence" | "automation" | "dynamics")
         && v.get("duration_steps").is_none()
         && v.get("duration_quarters").is_none()
@@ -536,14 +688,21 @@ pub(super) fn event_kind(v: &Value, path: &str) -> Result<()> {
             "duration_steps or duration_quarters is required",
         ));
     }
+    if v.get("duration_steps").is_some() && v.get("duration_quarters").is_some() {
+        return Err(Error::new(
+            path,
+            "duration_steps and duration_quarters are mutually exclusive",
+        ));
+    }
+    validate_event_values(v, kind, path)?;
     Ok(())
 }
 
 fn validate_event_values(v: &Value, kind: &str, path: &str) -> Result<()> {
-    if let Some(down) = v.get("down") {
-        if !down.is_boolean() {
-            return Err(Error::new(format!("{path}.down"), "expected a boolean"));
-        }
+    if let Some(down) = v.get("down")
+        && !down.is_boolean()
+    {
+        return Err(Error::new(format!("{path}.down"), "expected a boolean"));
     }
     for key in ["native_value", "from_value", "to_value"] {
         if let Some(value) = v.get(key) {
@@ -560,24 +719,18 @@ fn validate_event_values(v: &Value, kind: &str, path: &str) -> Result<()> {
             ));
         }
     }
-    Ok(())
-}
-
-fn validate_part_gains(sections: &Value, instruments: &Value) -> Result<()> {
-    for (name, _) in object(sections, "sections")? {
-        let path = format!("sections.{name}");
-        let section = inherit(sections, name, false, &path)?;
-        let Some(gains) = section.get("part_gains") else {
-            continue;
-        };
-        for (id, value) in object(gains, &format!("{path}.part_gains"))? {
-            if instruments.get(id).is_none() {
+    if kind == "automation"
+        && let Some(control) = v.get("control").and_then(Value::as_str)
+    {
+        let min = if control == "pitch_bend" { -1.0 } else { 0.0 };
+        for key in ["from_value", "to_value"] {
+            let value = number(required(v, key, path)?, &format!("{path}.{key}"))?;
+            if !(min..=1.0).contains(&value) {
                 return Err(Error::new(
-                    format!("{path}.part_gains.{id}"),
-                    "part_gains key must name an instrument",
+                    format!("{path}.{key}"),
+                    format!("expected {min}..1"),
                 ));
             }
-            number(value, &format!("{path}.part_gains.{id}"))?;
         }
     }
     Ok(())
@@ -586,144 +739,194 @@ fn validate_part_gains(sections: &Value, instruments: &Value) -> Result<()> {
 fn validate_sections(sections: &Value) -> Result<()> {
     for (name, section) in object(sections, "sections")? {
         let path = format!("sections.{name}");
-        if let Some(velocity) = section.get("velocity") {
-            if !(1..=127).contains(&integer(velocity, &format!("{path}.velocity"))?) {
-                return Err(Error::new(
-                    format!("{path}.velocity"),
-                    "expected velocity 1..127",
-                ));
-            }
+        if section.is_null() {
+            continue;
+        }
+        if let Some(velocity) = section.get("velocity")
+            && !velocity.is_null()
+            && !(1..=127).contains(&integer(velocity, &format!("{path}.velocity"))?)
+        {
+            return Err(Error::new(
+                format!("{path}.velocity"),
+                "expected velocity 1..127",
+            ));
         }
         fields(
             section,
             &[
-                "from",
-                "chords",
-                "chord_changes",
-                "lines",
-                "drums",
-                "comp",
-                "pad",
-                "arp",
-                "counter",
-                "placements",
-                "add_placements",
-                "events",
-                "velocity",
-                "part_gains",
-                "notes",
+                "from", "chords", "parts", "drums", "events", "velocity", "notes",
             ],
             &path,
         )?;
-        if let Some(notes) = section.get("notes") {
+        if let Some(notes) = section.get("notes")
+            && !notes.is_null()
+        {
             string(notes, &format!("{path}.notes"))?;
         }
-        for field in ["pad", "arp", "counter"] {
-            if let Some(v) = section.get(field) {
-                let allowed = if field == "counter" {
-                    vec!["instrument", "pattern", "follows"]
-                } else {
-                    vec!["instrument", "pattern", "voicing"]
-                };
-                fields(v, &allowed, &format!("{path}.{field}"))?;
-                validate_voicing(v, &format!("{path}.{field}"))?;
+        if let Some(chords) = section.get("chords")
+            && !chords.is_null()
+        {
+            for item in array(chords, &path)? {
+                string(item, &path)?;
             }
         }
-        validate_lines(section, &path)?;
-        validate_placements(section, &path)?;
-        if let Some(events) = section.get("events") {
+        if let Some(parts) = section.get("parts")
+            && !parts.is_null()
+        {
+            for (part_name, part) in object(parts, &format!("{path}.parts"))? {
+                if part.is_null() {
+                    continue;
+                }
+                validate_part(part, &format!("{path}.parts.{part_name}"))?;
+            }
+        }
+        if let Some(events) = section.get("events")
+            && !events.is_null()
+        {
             for (i, e) in array(events, &path)?.iter().enumerate() {
                 event(e, &format!("{path}.events[{i}]"))?;
             }
         }
-        if let Some(changes) = section.get("chord_changes") {
-            for (i, e) in array(changes, &path)?.iter().enumerate() {
-                let p = format!("{path}.chord_changes[{i}]");
-                fields(e, &["at", "chord"], &p)?;
-                position(required(e, "at", &p)?, &format!("{p}.at"))?;
-            }
-        }
     }
     Ok(())
 }
 
-fn validate_placements(section: &Value, path: &str) -> Result<()> {
-    for field in ["placements", "add_placements"] {
-        if let Some(list) = section.get(field) {
-            for (i, item) in array(list, path)?.iter().enumerate() {
-                let p = format!("{path}.{field}[{i}]");
-                fields(
-                    item,
-                    &[
-                        "instrument",
-                        "at",
-                        "melody",
-                        "degree",
-                        "chord",
-                        "register",
-                        "tonic",
-                        "velocity",
-                        "duration_steps",
-                        "duration_quarters",
-                        "transpose",
-                        "gain_db",
-                        "mark",
-                        "slice_steps",
-                        "take_notes",
-                        "voicing_floor_midi",
-                        "voicing",
-                        "add_root_degree",
-                    ],
-                    &p,
-                )?;
-                validate_voicing(item, &p)?;
-                validate_pitch_settings(item, &p)?;
-                position(required(item, "at", &p)?, &format!("{p}.at"))?;
-                if let Some(slice) = item.get("slice_steps") {
-                    fields(slice, &["start", "count"], &format!("{p}.slice_steps"))?;
-                }
-            }
+#[allow(clippy::too_many_lines)]
+fn validate_part(value: &Value, path: &str) -> Result<()> {
+    fields(
+        value,
+        &[
+            "instrument",
+            "phrase",
+            "at_bar",
+            "loop",
+            "velocity",
+            "pedal",
+            "register",
+            "octave",
+            "relative_to",
+            "pickup_steps",
+            "slice_items",
+            "tonic",
+            "transpose",
+        ],
+        path,
+    )?;
+    let phrase_value = required(value, "phrase", path)?;
+    let inline = phrase_value.is_array();
+    if inline {
+        if array(phrase_value, path)?.is_empty() {
+            return Err(Error::new(path, "phrase must not be empty"));
         }
-    }
-    Ok(())
-}
-
-fn validate_lines(section: &Value, path: &str) -> Result<()> {
-    if let Some(lines) = section.get("lines") {
-        for (name, line) in object(lines, path)? {
-            let path = format!("{path}.lines.{name}");
-            fields(
-                line,
-                &[
-                    "instrument",
-                    "melody",
-                    "slice_items",
-                    "loop",
-                    "register",
-                    "tonic",
-                    "transpose",
-                    "gain_db",
-                ],
-                &path,
-            )?;
-            validate_pitch_settings(line, &path)?;
-            if let Some(value) = line.get("loop") {
-                if !value.is_boolean() {
-                    return Err(Error::new(&path, "loop must be boolean"));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-fn validate_pitch_settings(value: &Value, path: &str) -> Result<()> {
-    if let Some(register) = value.get("register") {
-        if !["melody", "bass"].contains(&string(register, path)?) {
+        if value.get("slice_items").is_some() {
             return Err(Error::new(
-                format!("{path}.register"),
-                "register must be melody or bass",
+                format!("{path}.slice_items"),
+                "slice_items requires a phrase reference",
             ));
         }
+    } else {
+        if string(phrase_value, path)?.is_empty() {
+            return Err(Error::new(path, "phrase reference must not be empty"));
+        }
+        if value.get("relative_to").is_some() {
+            return Err(Error::new(
+                format!("{path}.relative_to"),
+                "relative_to requires an inline phrase",
+            ));
+        }
+        if value.get("pickup_steps").is_some() {
+            return Err(Error::new(
+                format!("{path}.pickup_steps"),
+                "pickup_steps requires an inline phrase",
+            ));
+        }
+    }
+    if let Some(instrument) = value.get("instrument") {
+        string(instrument, &format!("{path}.instrument"))?;
+    }
+    if let Some(at_bar) = value.get("at_bar") {
+        match at_bar {
+            Value::String(text) if text == "last" => {}
+            _ => {
+                if integer(at_bar, &format!("{path}.at_bar"))? < 1 {
+                    return Err(Error::new(
+                        format!("{path}.at_bar"),
+                        "at_bar must be positive or last",
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(loop_) = value.get("loop")
+        && !loop_.is_boolean()
+    {
+        return Err(Error::new(format!("{path}.loop"), "loop must be boolean"));
+    }
+    if let Some(velocity) = value.get("velocity") {
+        validate_velocity_value(velocity, &format!("{path}.velocity"), true)?;
+    }
+    if let Some(pedal) = value.get("pedal") {
+        match pedal {
+            Value::String(_) => {}
+            Value::Array(list) => {
+                if list.is_empty() {
+                    return Err(Error::new(path, "pedal must not be empty"));
+                }
+                for item in list {
+                    string(item, path)?;
+                }
+            }
+            _ => return Err(Error::new(path, "expected a pedal string or list")),
+        }
+    }
+    if let Some(relative) = value.get("relative_to")
+        && !["tonic", "chord_bass"].contains(&string(relative, path)?)
+    {
+        return Err(Error::new(
+            format!("{path}.relative_to"),
+            "relative_to must be tonic or chord_bass",
+        ));
+    }
+    if let Some(pickup) = value.get("pickup_steps")
+        && super::time::rational(pickup, path)? <= super::q(0, 1)
+    {
+        return Err(Error::new(
+            format!("{path}.pickup_steps"),
+            "pickup_steps must be positive",
+        ));
+    }
+    if let Some(slice) = value.get("slice_items") {
+        let range = array(slice, &format!("{path}.slice_items"))?;
+        if range.len() != 2
+            || range
+                .iter()
+                .any(|item| integer(item, path).is_err() || integer(item, path).unwrap_or(0) < 1)
+        {
+            return Err(Error::new(
+                format!("{path}.slice_items"),
+                "slice_items must be [start, end] positive integers",
+            ));
+        }
+    }
+    validate_pitch_settings(value, path)
+}
+
+fn validate_pitch_settings(value: &Value, path: &str) -> Result<()> {
+    if let Some(register) = value.get("register")
+        && !["standard", "bass"].contains(&string(register, path)?)
+    {
+        return Err(Error::new(
+            format!("{path}.register"),
+            "register must be standard or bass",
+        ));
+    }
+    if let Some(octave) = value.get("octave")
+        && !(-1..=9).contains(&integer(octave, &format!("{path}.octave"))?)
+    {
+        return Err(Error::new(format!("{path}.octave"), "octave must be -1..9"));
+    }
+    if let Some(transpose) = value.get("transpose") {
+        integer(transpose, &format!("{path}.transpose"))?;
     }
     if let Some(tonic) = value.get("tonic") {
         super::syntax::tonic(string(tonic, path)?).map_err(|e| e.at(&format!("{path}.tonic")))?;
@@ -749,10 +952,10 @@ fn validate_articulations(v: &Value, path: &str) -> Result<()> {
                 },
                 &p,
             )?;
-            if let Some(value) = settings.get("velocity") {
-                if !(-126..=126).contains(&integer(value, &p)?) {
-                    return Err(Error::new(&p, "articulation velocity must be -126..126"));
-                }
+            if let Some(value) = settings.get("velocity")
+                && !(-126..=126).contains(&integer(value, &p)?)
+            {
+                return Err(Error::new(&p, "articulation velocity must be -126..126"));
             }
             if let Some(value) = settings.get("gate") {
                 let gate = super::time::rational(value, &p)?;
@@ -780,6 +983,13 @@ fn validate_instruments(
         ));
     }
     for (name, v) in object(instruments, "instruments")? {
+        let path = format!("instruments.{name}");
+        if DRUM_RESERVED_KEYS.contains(&name.as_str()) {
+            return Err(Error::new(
+                &path,
+                "drum reserved keys cannot be used as instrument ids",
+            ));
+        }
         fields(
             v,
             &[
@@ -790,21 +1000,20 @@ fn validate_instruments(
                 "pan",
                 "role",
                 "sound",
-                "voicing_floor_midi",
-                "voicing_ceiling_midi",
+                "register",
+                "octave",
                 "articulations",
                 "swing",
                 "timing_offset_steps",
-                "voicing",
                 "gate",
                 "trigger_note_midi",
                 "bass_floor_midi",
                 "bass_ceiling_midi",
                 "audio_input",
             ],
-            &format!("instruments.{name}"),
+            &path,
         )?;
-        let path = format!("instruments.{name}");
+        validate_pitch_settings(v, &path)?;
         if let Some(value) = v.get("sound") {
             string(value, &format!("{path}.sound"))?;
         }
@@ -815,7 +1024,6 @@ fn validate_instruments(
             super::time::rational(value, &format!("{path}.timing_offset_steps"))?;
         }
         validate_articulations(v, &path)?;
-        validate_voicing(v, &path)?;
         if let Some(value) = v.get("gate") {
             let gate = super::time::rational(value, &format!("{path}.gate"))?;
             if gate <= super::q(0, 1) || gate > super::q(1, 1) {
@@ -831,7 +1039,9 @@ fn validate_instruments(
             }
         }
         if let Some(value) = v.get("gain_db") {
-            number(value, &format!("{path}.gain_db"))?;
+            let gain_path = format!("{path}.gain_db");
+            let gain = number(value, &gain_path)?;
+            super::validate_gain_db(gain, &gain_path)?;
         }
         if let Some(value) = v.get("pan") {
             let pan = number(value, &format!("{path}.pan"))?;
@@ -839,23 +1049,16 @@ fn validate_instruments(
                 return Err(Error::new(format!("{path}.pan"), "expected pan -1..1"));
             }
         }
-        for key in [
-            "voicing_floor_midi",
-            "voicing_ceiling_midi",
-            "trigger_note_midi",
-            "bass_floor_midi",
-            "bass_ceiling_midi",
-        ] {
-            if let Some(value) = v.get(key) {
-                if !(0..=127).contains(&integer(value, &format!("{path}.{key}"))?) {
-                    return Err(Error::new(
-                        format!("{path}.{key}"),
-                        "expected MIDI note 0..127",
-                    ));
-                }
+        for key in ["trigger_note_midi", "bass_floor_midi", "bass_ceiling_midi"] {
+            if let Some(value) = v.get(key)
+                && !(0..=127).contains(&integer(value, &format!("{path}.{key}"))?)
+            {
+                return Err(Error::new(
+                    format!("{path}.{key}"),
+                    "expected MIDI note 0..127",
+                ));
             }
         }
-        validate_voicing_range(v, &path)?;
         if super::optional_int(v, "bass_floor_midi", 28, &path)?
             > super::optional_int(v, "bass_ceiling_midi", 39, &path)?
         {
@@ -870,235 +1073,234 @@ fn validate_instruments(
                 continue;
             }
             return Err(Error::new(
-                format!("instruments.{name}"),
+                &path,
                 "expected exactly one of preset, definition, or external: true",
             ));
         }
         if count != 1 || v.get("external").is_some_and(|v| v != &Value::Bool(true)) {
             return Err(Error::new(
-                format!("instruments.{name}"),
+                &path,
                 "expected exactly one of preset, definition, or external: true",
             ));
-        }
-    }
-    Ok(())
-}
-fn validate_voicing_range(v: &Value, path: &str) -> Result<()> {
-    if let Some(ceiling) = v.get("voicing_ceiling_midi") {
-        if integer(ceiling, path)? <= super::optional_int(v, "voicing_floor_midi", 48, path)? {
-            return Err(Error::new(
-                format!("{path}.voicing_ceiling_midi"),
-                "voicing ceiling must be above floor",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_materials(doc: &Value) -> Result<()> {
-    for (key, allowed) in [
-        (
-            "arps",
-            vec!["order", "voicing_floor_midi", "retrigger_each_step"],
-        ),
-        ("counters", vec!["when", "cell"]),
-    ] {
-        if let Some(dict) = doc.get(key) {
-            for (name, v) in object(dict, key)? {
-                let path = format!("{key}.{name}");
-                fields(v, &allowed, &path)?;
-                validate_material(key, v, &path)?;
-            }
-        }
-    }
-    if let Some(dict) = doc.get("drums") {
-        for (name, v) in object(dict, "drums")? {
-            let p = format!("drums.{name}");
-            fields(v, &["from", "parts", "overrides"], &p)?;
-            let resolved = inherit(dict, name, true, &p)?;
-            validate_parts(doc, required(&resolved, "parts", &p)?, &p, true)?;
-            if let Some(list) = v.get("overrides") {
-                for (i, v) in array(list, &p)?.iter().enumerate() {
-                    let p = format!("{p}.overrides[{i}]");
-                    fields(v, &["when", "parts"], &p)?;
-                    validate_parts(doc, required(v, "parts", &p)?, &p, false)?;
-                    validate_bar_condition(required(v, "when", &p)?, &format!("{p}.when"))?;
-                }
-            }
-        }
-    }
-    if let Some(macros) = doc.get("macros") {
-        for (name, v) in object(macros, "macros")? {
-            event(v, &format!("macros.{name}"))?;
-        }
-    }
-    if let Some(changes) = doc.get("time_changes") {
-        for (i, v) in array(changes, "time_changes")?.iter().enumerate() {
-            fields(
-                v,
-                &["at_quarters", "bpm", "over_quarters"],
-                &format!("time_changes[{i}]"),
-            )?;
-        }
-    }
-    if let Some(transitions) = doc.get("transitions") {
-        for (i, v) in array(transitions, "transitions")?.iter().enumerate() {
-            fields(
-                v,
-                &["from", "to", "method", "description"],
-                &format!("transitions[{i}]"),
-            )?;
         }
     }
     Ok(())
 }
 
 fn validate_bar_condition(v: &Value, path: &str) -> Result<()> {
-    fields(v, &["odd", "even", "every", "bars"], path)
-}
-fn instrument_ref(doc: &Value, value: &Value, path: &str) -> Result<()> {
-    let id = string(value, path)?;
-    if doc["instruments"].get(id).is_none() {
-        return Err(Error::new(path, format!("undefined instrument {id}")));
-    }
-    Ok(())
-}
-fn material_ref(doc: &Value, category: &str, value: &Value, path: &str) -> Result<()> {
-    let name = string(value, path)?;
-    if category == "comp" && name == "hold" {
-        return Ok(());
-    }
-    if doc.get(category).and_then(|v| v.get(name)).is_none() {
+    let map = object(v, path)?;
+    if map.len() != 1 {
         return Err(Error::new(
             path,
-            format!("undefined {category} reference {name}"),
+            "override requires exactly one bar condition",
         ));
     }
-    Ok(())
-}
-fn validate_parts(doc: &Value, parts: &Value, path: &str, phrases: bool) -> Result<()> {
-    for (id, value) in object(parts, path)? {
-        instrument_ref(doc, &Value::String(id.clone()), path)?;
-        if let Some(list) = value.as_array().filter(|_| phrases) {
-            if list.is_empty() {
-                return Err(Error::new(path, "drum phrase must not be empty"));
+    let key = map.keys().next().expect("one condition");
+    match key.as_str() {
+        "odd" | "even" => {
+            if map[key] != Value::Bool(true) {
+                return Err(Error::new(path, "bar condition must be true"));
             }
-            for item in list {
-                string(item, path)?;
-            }
-        } else {
-            string(value, path)?;
         }
+        "every" => {
+            if integer(&map[key], path)? < 1 {
+                return Err(Error::new(path, "every must be positive"));
+            }
+        }
+        "bars" => {
+            let bars = array(&map[key], path)?;
+            if bars.is_empty() {
+                return Err(Error::new(path, "bars must not be empty"));
+            }
+            for bar in bars {
+                if bar != "last" {
+                    integer(bar, path)?;
+                }
+            }
+        }
+        _ => return Err(Error::new(path, "unknown bar condition")),
     }
     Ok(())
 }
-fn validate_material(category: &str, value: &Value, path: &str) -> Result<()> {
-    match category {
-        "arps" => {
-            text_field(value, "order", path)?;
-            if let Some(retrigger) = value.get("retrigger_each_step") {
-                if !retrigger.is_boolean() {
-                    return Err(Error::new(path, "retrigger_each_step must be boolean"));
+
+fn instrument_exists(doc: &Value, id: &str) -> bool {
+    doc.get("instruments").and_then(|v| v.get(id)).is_some()
+}
+
+fn validate_drums_map(doc: &Value, value: &Value, path: &str) -> Result<()> {
+    let map = object(value, path)?;
+    for (key, item) in map {
+        let p = format!("{path}.{key}");
+        match key.as_str() {
+            "from" => {
+                let name = string(item, &p)?;
+                if doc.get("drums").and_then(|drums| drums.get(name)).is_none() {
+                    return Err(Error::new(&p, format!("undefined drums reference {name}")));
                 }
             }
-            if let Some(floor) = value.get("voicing_floor_midi") {
-                if !(0..=127).contains(&integer(floor, path)?) {
-                    return Err(Error::new(path, "voicing floor must be MIDI 0..127"));
-                }
-            }
-        }
-        "counters" => {
-            if text_field(value, "when", path)? != "silent_full_beat" {
-                return Err(Error::new(path, "expected silent_full_beat"));
-            }
-            let cells: Vec<_> = text_field(value, "cell", path)?
-                .split_whitespace()
-                .enumerate()
-                .map(|(i, token)| {
-                    if token != "." && token != "-" {
-                        super::syntax::degree(token).map_err(|e| e.at(path))?;
+            "velocity" => validate_velocity_value(item, &p, true)?,
+            "overrides" => {
+                for (i, entry) in array(item, &p)?.iter().enumerate() {
+                    let ep = format!("{p}[{i}]");
+                    let entry_map = object(entry, &ep)?;
+                    validate_bar_condition(required(entry, "when", &ep)?, &format!("{ep}.when"))?;
+                    for (id, pattern) in entry_map {
+                        if id == "when" {
+                            continue;
+                        }
+                        if !instrument_exists(doc, id) {
+                            return Err(Error::new(
+                                format!("{ep}.{id}"),
+                                format!("undefined instrument {id}"),
+                            ));
+                        }
+                        if pattern.is_null() {
+                            return Err(Error::new(
+                                format!("{ep}.{id}"),
+                                "override pattern must be a bar string",
+                            ));
+                        }
+                        string(pattern, &format!("{ep}.{id}"))?;
                     }
-                    Ok((
-                        super::q(
-                            i64::try_from(i)
-                                .map_err(|_| Error::new(path, "counter cell is too long"))?,
-                            1,
-                        ),
-                        super::q(1, 1),
-                        token.into(),
-                    ))
-                })
-                .collect::<Result<_>>()?;
-            if cells.is_empty() {
-                return Err(Error::new(path, "counter cell must not be empty"));
+                }
             }
-            let end = super::q(
-                i64::try_from(cells.len())
-                    .map_err(|_| Error::new(path, "counter cell is too long"))?,
-                1,
-            );
-            super::syntax::note_spans(cells, &super::q(1, 1), &end, path)?;
+            _ => {
+                if key == "when" {
+                    return Err(Error::new(
+                        &p,
+                        "when is only allowed inside drums overrides",
+                    ));
+                }
+                if !instrument_exists(doc, key) {
+                    return Err(Error::new(&p, format!("undefined instrument {key}")));
+                }
+                if item.is_null() {
+                    continue;
+                }
+                bar_strings(item, &p)?;
+            }
         }
-        _ => unreachable!("material category"),
     }
     Ok(())
 }
+
+/// Checks a drum pattern: one bar string, or a non-empty list of bar strings.
+fn bar_strings(value: &Value, path: &str) -> Result<()> {
+    let Some(list) = value.as_array() else {
+        return string(value, path).map(|_| ());
+    };
+    if list.is_empty() {
+        return Err(Error::new(path, "drum pattern must not be empty"));
+    }
+    for item in list {
+        string(item, path)?;
+    }
+    Ok(())
+}
+
+fn validate_drums_value(doc: &Value, value: &Value, path: &str) -> Result<()> {
+    if let Some(name) = value.as_str() {
+        if doc.get("drums").and_then(|drums| drums.get(name)).is_none() {
+            return Err(Error::new(
+                path,
+                format!("undefined drums reference {name}"),
+            ));
+        }
+        return Ok(());
+    }
+    validate_drums_map(doc, value, path)
+}
+
 fn validate_section_references(doc: &Value, section: &Value, path: &str) -> Result<()> {
-    if let Some(lines) = section.get("lines") {
-        for (name, line) in object(lines, path)? {
-            let p = format!("{path}.lines.{name}");
-            instrument_ref(doc, required(line, "instrument", &p)?, &p)?;
-            melody(&doc["melodies"], text_field(line, "melody", &p)?, &p)?;
-        }
-    }
-    if let Some(counter) = section.get("counter") {
-        let p = format!("{path}.counter.follows");
-        let follows = array(required(counter, "follows", path)?, &p)?;
-        if follows.is_empty() {
-            return Err(Error::new(&p, "follows must name at least one line"));
-        }
-        for name in follows {
-            if section["lines"].get(string(name, &p)?).is_none() {
-                return Err(Error::new(&p, "undefined melody line"));
+    if let Some(parts) = section.get("parts") {
+        for (name, part) in object(parts, &format!("{path}.parts"))? {
+            if part.is_null() {
+                continue;
             }
-        }
-    }
-    for (field, category) in [("pad", "comp"), ("arp", "arps"), ("counter", "counters")] {
-        if let Some(value) = section.get(field) {
-            instrument_ref(doc, required(value, "instrument", path)?, path)?;
-            material_ref(doc, category, required(value, "pattern", path)?, path)?;
-        }
-    }
-    if let Some(comp) = section.get("comp") {
-        for (id, value) in object(comp, path)? {
-            instrument_ref(doc, &Value::String(id.clone()), path)?;
-            if value.is_string() {
-                material_ref(doc, "comp", value, path)?;
-            } else {
-                fields(value, &["pattern", "voicing"], path)?;
-                validate_voicing(value, path)?;
-                material_ref(doc, "comp", required(value, "pattern", path)?, path)?;
+            let p = format!("{path}.parts.{name}");
+            let id = part
+                .get("instrument")
+                .map_or(Ok(name.as_str()), |v| string(v, &p))?;
+            if !instrument_exists(doc, id) {
+                return Err(Error::new(
+                    format!("{p}.instrument"),
+                    format!("undefined instrument {id}"),
+                ));
+            }
+            match required(part, "phrase", &p)? {
+                Value::String(reference) => {
+                    phrase(&doc["phrases"], reference, &p)?;
+                }
+                Value::Array(_) => {
+                    let phrase_path = format!("{p}.phrase");
+                    inline_phrase(
+                        &doc["phrases"],
+                        required(part, "phrase", &p)?,
+                        true,
+                        false,
+                        super::q(0, 1),
+                        &phrase_path,
+                    )?;
+                }
+                _ => {
+                    return Err(Error::new(
+                        format!("{p}.phrase"),
+                        "phrase must be a reference name or an item list",
+                    ));
+                }
             }
         }
     }
     if let Some(drums) = section.get("drums") {
-        material_ref(doc, "drums", drums, path)?;
+        validate_drums_value(doc, drums, &format!("{path}.drums"))?;
     }
-    if let Some(list) = section.get("placements") {
-        for (i, placement) in array(list, path)?.iter().enumerate() {
-            let path = placement
-                .get("$origin")
-                .and_then(Value::as_str)
-                .map_or_else(|| format!("{path}.placements[{i}]"), str::to_owned);
-            instrument_ref(doc, required(placement, "instrument", &path)?, &path)?;
-            if let Some(name) = placement.get("melody") {
-                melody(&doc["melodies"], string(name, &path)?, &path)?;
+    if let Some(list) = section.get("events") {
+        for (i, entry) in array(list, path)?.iter().enumerate() {
+            let p = format!("{path}.events[{i}]");
+            event_kind(entry, &p)?;
+            let kind = text_field(entry, "kind", &p)?;
+            let check_instrument = |value: &Value, target_path: &str| -> Result<()> {
+                let id = string(value, target_path)?;
+                if !instrument_exists(doc, id) {
+                    return Err(Error::new(
+                        target_path,
+                        format!("undefined instrument {id}"),
+                    ));
+                }
+                Ok(())
+            };
+            match kind {
+                "hit" => match required(entry, "instrument", &p)? {
+                    Value::String(_) => {
+                        check_instrument(
+                            required(entry, "instrument", &p)?,
+                            &format!("{p}.instrument"),
+                        )?;
+                    }
+                    Value::Array(ids) => {
+                        for (j, id) in ids.iter().enumerate() {
+                            check_instrument(id, &format!("{p}.instrument[{j}]"))?;
+                        }
+                    }
+                    _ => {}
+                },
+                "phrase" | "dynamics" | "parameter_change" => {
+                    check_instrument(
+                        required(entry, "instrument", &p)?,
+                        &format!("{p}.instrument"),
+                    )?;
+                }
+                _ => {}
             }
-            if let Some(note) = placement.get("degree") {
-                super::syntax::pitch(string(note, &path)?).map_err(|e| e.at(&path))?;
+            if kind == "phrase"
+                && let Some(reference) = entry.get("phrase")
+            {
+                phrase(&doc["phrases"], string(reference, &p)?, &p)?;
             }
-            if let Some(chord) = placement.get("chord") {
-                super::syntax::chord(string(chord, &path)?).map_err(|e| e.at(&path))?;
+            if let Some(except) = entry.get("except_instruments") {
+                for (j, id) in array(except, &p)?.iter().enumerate() {
+                    check_instrument(id, &format!("{p}.except_instruments[{j}]"))?;
+                }
             }
         }
     }

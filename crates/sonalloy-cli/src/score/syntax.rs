@@ -9,27 +9,49 @@ pub(super) enum Pitch<'a> {
 
 pub(super) fn pitch(token: &str) -> Result<Pitch<'_>> {
     if let Some(role) = token.strip_prefix('c') {
-        voicing_role(role)?;
+        chord_role(role)?;
         Ok(Pitch::ChordTone(role))
     } else {
         degree(token).map(Pitch::Degree)
     }
 }
 
-pub(super) struct NoteToken<'a> {
+/// One tone of a note token. For a single tone the articulation marks live on
+/// the enclosing [`NoteToken`]; inside a chord each tone may carry its own
+/// `^` and `@velocity`.
+pub(super) struct Tone<'a> {
     pub(super) pitch: Pitch<'a>,
+    pub(super) accent: bool,
     pub(super) velocity: Option<i64>,
-    legato: bool,
 }
 
-fn note_parts(token: &str) -> Result<(&str, Option<i64>, bool)> {
-    let legato = token.ends_with('~');
-    let body = token.strip_suffix('~').unwrap_or(token);
-    let (pitch, velocity) = body
-        .split_once('@')
-        .map_or((body, None), |(p, v)| (p, Some(v)));
-    let articulation_start = pitch.find(['^', '!', '_']).unwrap_or(pitch.len());
-    let marks = &pitch[articulation_start..];
+/// A single note or an inline chord such as `(3 5 7)^!@108:2~`.
+#[allow(clippy::struct_excessive_bools)]
+pub(super) struct NoteToken<'a> {
+    pub(super) tones: Vec<Tone<'a>>,
+    pub(super) accent: bool,
+    pub(super) staccato: bool,
+    pub(super) tenuto: bool,
+    pub(super) velocity: Option<i64>,
+    pub(super) legato: bool,
+}
+
+fn split_velocity(body: &str) -> Result<(&str, Option<i64>)> {
+    let Some((head, velocity)) = body.split_once('@') else {
+        return Ok((body, None));
+    };
+    if velocity.is_empty() || !velocity.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::new("", "expected velocity 1..127 after @"));
+    }
+    let velocity = velocity
+        .parse::<i64>()
+        .ok()
+        .filter(|v| (1..=127).contains(v))
+        .ok_or_else(|| Error::new("", "expected velocity 1..127 after @"))?;
+    Ok((head, Some(velocity)))
+}
+
+fn articulation_marks(marks: &str, legato: bool) -> Result<(bool, bool, bool)> {
     for mark in ['^', '!', '_'] {
         if marks.matches(mark).count() > 1 {
             return Err(Error::new("", "duplicate articulation"));
@@ -41,31 +63,84 @@ fn note_parts(token: &str) -> Result<(&str, Option<i64>, bool)> {
     {
         return Err(Error::new("", "incompatible articulation or legato"));
     }
-    let pitch = &pitch[..articulation_start];
-    let velocity = velocity
-        .map(|v| {
-            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(Error::new("", "expected velocity 1..127 after @"));
-            }
-            v.parse::<i64>()
-                .ok()
-                .filter(|v| (1..=127).contains(v))
-                .ok_or_else(|| Error::new("", "expected velocity 1..127 after @"))
-        })
-        .transpose()?;
-    Ok((pitch, velocity, legato))
+    Ok((
+        marks.contains('^'),
+        marks.contains('!'),
+        marks.contains('_'),
+    ))
+}
+
+fn chord_tone_element(element: &str) -> Result<Tone<'_>> {
+    let (head, velocity) = split_velocity(element)?;
+    let (pitch_text, accent) = if head.contains('^') {
+        if head.matches('^').count() > 1 || !head.ends_with('^') {
+            return Err(Error::new("", "invalid chord tone accent"));
+        }
+        (&head[..head.len() - 1], true)
+    } else {
+        (head, false)
+    };
+    Ok(Tone {
+        pitch: pitch(pitch_text)?,
+        accent,
+        velocity,
+    })
 }
 
 pub(super) fn note(token: &str) -> Result<NoteToken<'_>> {
-    let (pitch, velocity, legato) = note_parts(token)?;
+    let legato = token.ends_with('~');
+    let body = token.strip_suffix('~').unwrap_or(token);
+    if let Some(inner) = body.strip_prefix('(') {
+        let close = body
+            .find(')')
+            .ok_or_else(|| Error::new("", "unclosed chord"))?;
+        if inner[..close - 1].contains('(') {
+            return Err(Error::new("", "nested chord is not allowed"));
+        }
+        let (marks, velocity) = split_velocity(&body[close + 1..])?;
+        let (accent, staccato, tenuto) = articulation_marks(marks, legato)?;
+        let elements: Vec<&str> = inner[..close - 1].split_whitespace().collect();
+        if elements.len() < 2 {
+            return Err(Error::new("", "chord requires at least two tones"));
+        }
+        let tones = elements
+            .into_iter()
+            .map(chord_tone_element)
+            .collect::<Result<Vec<_>>>()?;
+        if accent && tones.iter().any(|tone| tone.accent) {
+            return Err(Error::new("", "duplicate accent inside and outside chord"));
+        }
+        return Ok(NoteToken {
+            tones,
+            accent,
+            staccato,
+            tenuto,
+            velocity,
+            legato,
+        });
+    }
+    let (head, velocity) = split_velocity(body)?;
+    let start = head.find(['^', '!', '_']).unwrap_or(head.len());
+    let (accent, staccato, tenuto) = articulation_marks(&head[start..], legato)?;
     Ok(NoteToken {
-        pitch: self::pitch(pitch)?,
+        tones: vec![Tone {
+            pitch: pitch(&head[..start])?,
+            accent: false,
+            velocity: None,
+        }],
+        accent,
+        staccato,
+        tenuto,
         velocity,
         legato,
     })
 }
 
-pub(super) fn degree(token: &str) -> Result<i32> {
+pub(crate) fn degree(token: &str) -> Result<i32> {
+    degree_parts(token).map(|(semitone, _)| semitone)
+}
+
+fn degree_parts(token: &str) -> Result<(i32, u8)> {
     let bytes = token.as_bytes();
     let mut index = 0;
     let mut accidental = 0;
@@ -97,10 +172,10 @@ pub(super) fn degree(token: &str) -> Result<i32> {
     }
     let octaves =
         i32::try_from(suffix.len()).unwrap_or(0) * if suffix.starts_with(',') { -1 } else { 1 };
-    Ok(semitone + accidental + 12 * octaves)
+    Ok((semitone + accidental + 12 * octaves, *n - b'0'))
 }
 
-pub(super) fn tonic(token: &str) -> Result<i32> {
+pub(crate) fn tonic(token: &str) -> Result<i32> {
     let mut chars = token.chars();
     let base: i32 = match chars.next() {
         Some('C') => 0,
@@ -125,11 +200,10 @@ pub(super) fn tonic(token: &str) -> Result<i32> {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Chord {
+pub(crate) struct Chord {
     pub(super) spelling: String,
-    pub(super) root: i32,
-    pub(super) bass: i32,
-    slash_bass: bool,
+    pub(crate) root: i32,
+    pub(crate) bass: i32,
     tones: Vec<ChordTone>,
 }
 
@@ -277,7 +351,7 @@ fn normalize_tones(mut tones: Vec<ChordTone>) -> Result<Vec<ChordTone>> {
     Ok(tones)
 }
 
-pub(super) fn chord(text: &str) -> Result<Option<Chord>> {
+pub(crate) fn chord(text: &str) -> Result<Option<Chord>> {
     if text == "NC" {
         return Ok(None);
     }
@@ -287,225 +361,22 @@ pub(super) fn chord(text: &str) -> Result<Option<Chord>> {
     let (root, quality) = body
         .split_once(':')
         .ok_or_else(|| Error::new("", "expected degree:quality[/bass] or NC"))?;
-    let root = degree(root)?;
-    let slash_bass = bass.is_some();
-    let bass = bass.map(degree).transpose()?.unwrap_or(root);
+    let (root, root_step) = degree_parts(root)?;
+    let (bass, _) = bass
+        .map(degree_parts)
+        .transpose()?
+        .unwrap_or((root, root_step));
     let tones = chord_quality(quality)?;
     Ok(Some(Chord {
         spelling: text.into(),
         root,
         bass,
-        slash_bass,
         tones,
     }))
 }
 
-pub(super) fn voicing(chord: &Chord, tonic: i32, floor: i32) -> Vec<i32> {
-    let bass = floor + (tonic + chord.bass - floor).rem_euclid(12);
-    let root = bass + (tonic + chord.root - bass).rem_euclid(12);
-    let mut notes = vec![bass];
-    for tone in &chord.tones {
-        if tone.degree > 7 {
-            notes.push(root + tone.semitones);
-            continue;
-        }
-        let pitch_class = (tonic + chord.root + tone.semitones).rem_euclid(12);
-        if pitch_class == bass.rem_euclid(12) {
-            continue;
-        }
-        let note = bass + 1 + (pitch_class - bass - 1).rem_euclid(12);
-        notes.push(note);
-    }
-    notes.sort_unstable();
-    notes.dedup();
-    notes
-}
-
-const MAX_AUTOMATIC_UPPER_VOICES: usize = 6;
-
-pub(super) fn connected_voicing(
-    chord: &Chord,
-    tonic: i32,
-    floor: i32,
-    ceiling: i32,
-    previous: Option<&[i32]>,
-) -> Result<Vec<i32>> {
-    if ceiling <= floor {
-        return Err(Error::new("", "voicing ceiling must be above floor"));
-    }
-    let initial = voicing(chord, tonic, floor);
-    let bass = initial[0];
-    if bass > ceiling {
-        return Err(Error::new("", "voicing range contains no bass"));
-    }
-    let reference = previous.unwrap_or(&initial[1..]);
-    let mut classes: Vec<_> = chord
-        .tones
-        .iter()
-        .map(|t| (tonic + chord.root + t.semitones).rem_euclid(12))
-        .filter(|pc| *pc != bass.rem_euclid(12))
-        .collect();
-    classes.sort_unstable();
-    classes.dedup();
-    if classes.len() > MAX_AUTOMATIC_UPPER_VOICES {
-        return Err(Error::new(
-            "",
-            format!(
-                "automatic voicing supports at most {MAX_AUTOMATIC_UPPER_VOICES} upper tones; specify an explicit voicing"
-            ),
-        ));
-    }
-    let mut positions_by_class = Vec::with_capacity(classes.len());
-    for pc in classes {
-        let positions: Vec<_> = (bass + 1..=ceiling)
-            .filter(|n| n.rem_euclid(12) == pc)
-            .collect();
-        if positions.is_empty() {
-            return Err(Error::new(
-                "",
-                "voicing range contains no matching chord tone",
-            ));
-        }
-        positions_by_class.push(positions);
-    }
-    let mut candidate = Vec::with_capacity(positions_by_class.len());
-    let mut best = None;
-    search_connected_voicings(&positions_by_class, 0, &mut candidate, reference, &mut best);
-    let (_, _, mut best) = best.expect("voicing candidate");
-    best.insert(0, bass);
-    Ok(best)
-}
-
-fn search_connected_voicings(
-    positions_by_class: &[Vec<i32>],
-    index: usize,
-    candidate: &mut Vec<i32>,
-    reference: &[i32],
-    best: &mut Option<(i32, i32, Vec<i32>)>,
-) {
-    if index == positions_by_class.len() {
-        let distance = candidate
-            .iter()
-            .map(|note| {
-                reference
-                    .iter()
-                    .map(|previous| (note - previous).abs())
-                    .min()
-                    .unwrap_or(0)
-            })
-            .sum::<i32>()
-            + reference
-                .iter()
-                .map(|previous| {
-                    candidate
-                        .iter()
-                        .map(|note| (previous - note).abs())
-                        .min()
-                        .unwrap_or(0)
-                })
-                .sum::<i32>();
-        let highest = candidate.iter().copied().max().unwrap_or(i32::MIN);
-        let better = best
-            .as_ref()
-            .is_none_or(|(best_distance, best_highest, best_notes)| {
-                distance < *best_distance
-                    || (distance == *best_distance
-                        && (highest < *best_highest
-                            || (highest == *best_highest
-                                && lexicographically_less_unordered(candidate, best_notes))))
-            });
-        if better {
-            let mut notes = candidate.clone();
-            notes.sort_unstable();
-            *best = Some((distance, highest, notes));
-        }
-        return;
-    }
-
-    for note in &positions_by_class[index] {
-        candidate.push(*note);
-        search_connected_voicings(positions_by_class, index + 1, candidate, reference, best);
-        candidate.pop();
-    }
-}
-
-fn lexicographically_less_unordered(candidate: &[i32], sorted: &[i32]) -> bool {
-    let mut previous = None;
-    for expected in sorted {
-        let Some(note) = candidate
-            .iter()
-            .copied()
-            .filter(|note| previous.is_none_or(|previous| *note > previous))
-            .min()
-        else {
-            return false;
-        };
-        if note != *expected {
-            return note < *expected;
-        }
-        previous = Some(note);
-    }
-    false
-}
-
-pub(super) fn explicit_voicing(
-    chord: &Chord,
-    tonic: i32,
-    floor: i32,
-    roles: &[String],
-) -> Result<Vec<i32>> {
-    if roles.is_empty() {
-        return Err(Error::new("", "voicing must contain at least one tone"));
-    }
-    let bass = floor + (tonic + chord.bass - floor).rem_euclid(12);
-    let root = bass + (tonic + chord.root - bass).rem_euclid(12);
-    let mut notes = Vec::new();
-    if chord.slash_bass {
-        notes.push(bass);
-    }
-    for role in roles {
-        let (degree, accidental, octave) = voicing_role(role)?;
-        let candidates: Vec<_> = chord
-            .tones
-            .iter()
-            .filter(|t| t.degree == degree && accidental.is_none_or(|a| t.accidental == a))
-            .collect();
-        let [tone] = candidates.as_slice() else {
-            return Err(Error::new(
-                "",
-                format!(
-                    "voicing tone `{role}` is absent or ambiguous in `{}`; available tones: {}",
-                    chord.spelling,
-                    chord
-                        .tones
-                        .iter()
-                        .map(|tone| tone.spelling.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            ));
-        };
-        let note = root + tone.semitones + octave;
-        if !(0..=127).contains(&note) {
-            return Err(Error::new("", "voicing is outside MIDI range"));
-        }
-        if chord.slash_bass && note < bass {
-            return Err(Error::new(
-                "",
-                format!(
-                    "voicing tone `{role}` resolves to MIDI {note}, below the slash bass MIDI {bass}"
-                ),
-            ));
-        }
-        notes.push(note);
-    }
-    notes.sort_unstable();
-    notes.dedup();
-    Ok(notes)
-}
-
 pub(super) fn chord_tone_interval(chord: &Chord, role: &str) -> Result<i32> {
-    let (degree, accidental, octave) = voicing_role(role)?;
+    let (degree, accidental, octave) = chord_role(role)?;
     let candidates: Vec<_> = chord
         .tones
         .iter()
@@ -533,12 +404,12 @@ pub(super) fn chord_tone_interval(chord: &Chord, role: &str) -> Result<i32> {
         .ok_or_else(|| Error::new("", "chord tone interval is out of range"))
 }
 
-pub(super) fn voicing_role(role: &str) -> Result<(u8, Option<i32>, i32)> {
+pub(super) fn chord_role(role: &str) -> Result<(u8, Option<i32>, i32)> {
     let body = role.trim_end_matches(['\'', ',']);
     let suffix = &role[body.len()..];
     if suffix.len() > 12 || !(suffix.chars().all(|c| c == '\'') || suffix.chars().all(|c| c == ','))
     {
-        return Err(Error::new("", "invalid voicing octave marks"));
+        return Err(Error::new("", "invalid chord tone octave marks"));
     }
     let tone = chord_tone(body)?;
     let accidental = body.starts_with(['b', '#']).then_some(tone.accidental);
@@ -593,10 +464,7 @@ pub(super) fn pattern(
     drums: bool,
 ) -> Result<Vec<GridCell>> {
     if meter.1 > 16 {
-        return Err(Error::new(
-            "",
-            "use placements for meter denominators above 16",
-        ));
+        return Err(Error::new("", "use events for meter denominators above 16"));
     }
     PatternParser {
         text,
@@ -718,11 +586,26 @@ impl PatternParser<'_> {
                     .map(|(i, c)| (c.to_string(), self.cursor + 1 + i)),
             );
         } else {
-            let mut pos = 0;
-            for token in inner.split_whitespace() {
-                let i = inner[pos..].find(token).expect("token") + pos;
-                tokens.push((token.to_owned(), self.cursor + 1 + i));
-                pos = i + token.len();
+            let mut index = 0;
+            while index < inner.len() {
+                let rest = &inner[index..];
+                let Some(ch) = rest.chars().next() else {
+                    break;
+                };
+                if ch.is_whitespace() {
+                    index += ch.len_utf8();
+                    continue;
+                }
+                let end = if ch == '(' {
+                    match rest.find(')') {
+                        Some(close) => index + close + 1,
+                        None => return Err(self.error(offset, "unclosed chord")),
+                    }
+                } else {
+                    index + rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len())
+                };
+                tokens.push((inner[index..end].to_owned(), self.cursor + 1 + index));
+                index = end;
             }
         }
         if tokens.is_empty() || tokens.iter().any(|(t, _)| t.contains(':')) {
@@ -770,6 +653,14 @@ impl PatternParser<'_> {
         }
         let end = if self.drums {
             offset + ch.len_utf8()
+        } else if ch == '(' {
+            let Some(close) = self.text[offset..].find(')') else {
+                return Err(self.error(offset, "unclosed chord"));
+            };
+            let after = offset + close + 1;
+            self.text[after..]
+                .find(|c: char| c.is_whitespace() || matches!(c, '|' | '[' | ']'))
+                .map_or(self.text.len(), |i| after + i)
         } else {
             self.text[offset..]
                 .find(|c: char| c.is_whitespace() || matches!(c, '|' | '[' | ']'))
@@ -816,6 +707,213 @@ fn token_length(text: &str) -> Result<Quarter> {
     Ok(length / q(4, 1))
 }
 
+/// One chord of a `chords` bar: its nominal offset in the bar and the offset
+/// after applying `<` anticipation (one step earlier per `<`).
+pub(super) struct ChordSlot {
+    pub(super) chord: Option<Chord>,
+    pub(super) offset: Quarter,
+    pub(super) actual: Quarter,
+}
+
+fn split_chord_length(rest: &str) -> (String, Option<Quarter>) {
+    if let Some(index) = rest.rfind(':') {
+        let (prefix, suffix) = rest.split_at(index);
+        let suffix = &suffix[1..];
+        if !prefix.is_empty()
+            && !suffix.is_empty()
+            && suffix.bytes().all(|c| c.is_ascii_digit() || c == b'/')
+            && chord(prefix).is_ok()
+            && let Ok(length) = token_length(suffix)
+        {
+            return (prefix.to_owned(), Some(length));
+        }
+    }
+    (rest.to_owned(), None)
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) fn chords_bar(
+    text: &str,
+    bar_length: &Quarter,
+    interval: &Quarter,
+) -> Result<Vec<ChordSlot>> {
+    enum Entry {
+        Chord {
+            chord: Option<Chord>,
+            length: Option<Quarter>,
+            anticipation: usize,
+        },
+        Assertion,
+    }
+    let mut entries = Vec::new();
+    for token in text.split_whitespace() {
+        if token == "|" {
+            entries.push(Entry::Assertion);
+            continue;
+        }
+        let anticipation = token.bytes().take_while(|c| *c == b'<').count();
+        let rest = &token[anticipation..];
+        if rest.is_empty() {
+            return Err(Error::new("", "expected chord after anticipation"));
+        }
+        let (text, length) = split_chord_length(rest);
+        let chord = chord(&text)?;
+        entries.push(Entry::Chord {
+            chord,
+            length,
+            anticipation,
+        });
+    }
+    let chords: Vec<&Entry> = entries
+        .iter()
+        .filter(|e| matches!(e, Entry::Chord { .. }))
+        .collect();
+    if chords.is_empty() {
+        return Err(Error::new("", "chords bar requires at least one chord"));
+    }
+    let explicit = chords.iter().any(|entry| {
+        matches!(
+            entry,
+            Entry::Chord {
+                length: Some(_),
+                ..
+            }
+        )
+    });
+    let mut offsets = Vec::with_capacity(chords.len());
+    if explicit {
+        let mut cursor = q(0, 1);
+        for entry in &chords {
+            let Entry::Chord { length, .. } = entry else {
+                unreachable!("filtered chords")
+            };
+            let Some(length) = length else {
+                return Err(Error::new(
+                    "",
+                    "every chord must specify a length when one chord does",
+                ));
+            };
+            offsets.push(cursor.clone());
+            cursor += length;
+        }
+        if cursor != *bar_length {
+            return Err(Error::new("", "chord lengths must sum to the bar length"));
+        }
+    } else {
+        let unit = bar_length / q(i64::try_from(chords.len()).expect("chord count"), 1);
+        let mut cursor = q(0, 1);
+        for _ in &chords {
+            offsets.push(cursor.clone());
+            cursor += &unit;
+        }
+    }
+    let mut slots = Vec::with_capacity(chords.len());
+    let mut index = 0;
+    let mut assertion = false;
+    for entry in &entries {
+        match entry {
+            Entry::Assertion => {
+                if index == 0 || index >= offsets.len() || assertion {
+                    return Err(Error::new(
+                        "",
+                        "boundary assertion must occur between chord tokens",
+                    ));
+                }
+                if !(&offsets[index] / interval).is_integer() {
+                    return Err(Error::new(
+                        "",
+                        "boundary assertion is not at the requested boundary",
+                    ));
+                }
+                assertion = true;
+            }
+            Entry::Chord {
+                chord,
+                anticipation,
+                ..
+            } => {
+                let offset = offsets[index].clone();
+                slots.push(ChordSlot {
+                    chord: chord.clone(),
+                    actual: &offset
+                        - &q(i64::try_from(*anticipation).expect("anticipation count"), 4),
+                    offset,
+                });
+                index += 1;
+                assertion = false;
+            }
+        }
+    }
+    if assertion {
+        return Err(Error::new(
+            "",
+            "boundary assertion must occur between chord tokens",
+        ));
+    }
+    Ok(slots)
+}
+
+/// One cell of a `pedal` bar: `p` presses, `-` holds, `.` releases.
+pub(super) struct PedalCell {
+    pub(super) at: Quarter,
+    pub(super) mark: char,
+    pub(super) token_offset: usize,
+}
+
+pub(super) fn pedal_bar(
+    text: &str,
+    bar_length: &Quarter,
+    interval: &Quarter,
+) -> Result<Vec<PedalCell>> {
+    let steps = bar_length / &q(1, 4);
+    if !steps.is_integer() {
+        return Err(Error::new("", "pedal bar must align to sixteenth steps"));
+    }
+    let mut cells = Vec::new();
+    let mut assertion = false;
+    for (position, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if ch == '|' {
+            let follows = text[position + 1..]
+                .chars()
+                .any(|c| matches!(c, 'p' | '-' | '.'));
+            let at = q(i64::try_from(cells.len()).unwrap_or(i64::MAX), 4);
+            if cells.is_empty() || assertion || !follows || !(&at / interval).is_integer() {
+                return Err(Error::new(
+                    "",
+                    "boundary assertion must occur between pedal cells at an interval boundary",
+                ));
+            }
+            assertion = true;
+            continue;
+        }
+        if !matches!(ch, 'p' | '-' | '.') {
+            return Err(Error::new("", "pedal cells must be p, -, or ."));
+        }
+        cells.push(PedalCell {
+            at: q(i64::try_from(cells.len()).expect("pedal cell count"), 4),
+            mark: ch,
+            token_offset: position,
+        });
+        assertion = false;
+    }
+    if assertion {
+        return Err(Error::new(
+            "",
+            "boundary assertion must occur between pedal cells at an interval boundary",
+        ));
+    }
+    if Quarter::from_integer(cells.len().into()) != steps {
+        return Err(Error::new(
+            "",
+            "pedal pattern length must equal the bar length",
+        ));
+    }
+    Ok(cells)
+}
+
 pub(super) struct Span {
     pub(super) at: Quarter,
     pub(super) duration: Quarter,
@@ -825,21 +923,6 @@ pub(super) struct Span {
     pub(super) source_bar: Option<usize>,
     unit: Quarter,
     pub(super) shift: Quarter,
-}
-
-pub(super) fn note_spans(
-    cells: Vec<(Quarter, Quarter, String)>,
-    gate: &Quarter,
-    end: &Quarter,
-    path: &str,
-) -> Result<Vec<Span>> {
-    articulate(
-        spans(cells, path)?,
-        gate,
-        end,
-        path,
-        &serde_json::Value::Null,
-    )
 }
 
 pub(super) fn articulate(
@@ -860,11 +943,12 @@ pub(super) fn articulate(
             };
             error.with_score_position(span.at.clone(), span.source_bar)
         };
-        let connected = note(&span.token).map_err(token_error)?.legato;
+        let parsed = note(&span.token).map_err(token_error)?;
+        let connected = parsed.legato;
         if !connected {
-            let articulation = if span.token.contains('!') {
+            let articulation = if parsed.staccato {
                 Some(("staccato", q(1, 2)))
-            } else if span.token.contains('_') {
+            } else if parsed.tenuto {
                 Some(("tenuto", q(1, 1)))
             } else {
                 None
@@ -907,7 +991,7 @@ pub(super) fn articulate(
 }
 
 #[derive(Clone)]
-pub(super) struct MelodyCell {
+pub(super) struct PhraseCell {
     pub(super) at: Quarter,
     pub(super) duration: Quarter,
     pub(super) token: String,
@@ -918,10 +1002,10 @@ pub(super) struct MelodyCell {
     pub(super) tuplet: Option<(Quarter, Quarter)>,
 }
 
-pub(super) fn spans_with_source(cells: Vec<MelodyCell>) -> Result<Vec<Span>> {
+pub(super) fn spans_with_source(cells: Vec<PhraseCell>) -> Result<Vec<Span>> {
     let mut result: Vec<Span> = Vec::new();
     let mut active = false;
-    for MelodyCell {
+    for PhraseCell {
         at,
         duration: unit,
         token,
@@ -967,45 +1051,12 @@ pub(super) fn spans_with_source(cells: Vec<MelodyCell>) -> Result<Vec<Span>> {
     Ok(result)
 }
 
-pub(super) fn spans(cells: Vec<(Quarter, Quarter, String)>, path: &str) -> Result<Vec<Span>> {
-    let mut result: Vec<Span> = Vec::new();
-    let mut active = false;
-    for (at, unit, token) in cells {
-        match token.as_str() {
-            "-" => {
-                if !active {
-                    return Err(Error::new(path, "tie has no preceding note"));
-                }
-                let last = result.last_mut().expect("active note");
-                if &last.at + &last.duration != at {
-                    return Err(Error::new(path, "tie crosses an unnotated gap"));
-                }
-                last.duration = at + unit - &last.at;
-            }
-            "." => active = false,
-            _ => {
-                result.push(Span {
-                    at,
-                    duration: unit.clone(),
-                    unit,
-                    token,
-                    source_path: None,
-                    token_offset: None,
-                    source_bar: None,
-                    shift: q(0, 1),
-                });
-                active = true;
-            }
-        }
-    }
-    Ok(result)
-}
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn chord_qualities_normalize_tones_and_preserve_closed_voicings() {
+    fn chord_qualities_normalize_tones() {
         for (quality, expected) in [
             ("maj", vec![0, 4, 7]),
             ("m", vec![0, 3, 7]),
@@ -1023,10 +1074,6 @@ mod tests {
             assert_eq!(
                 chord.tones.iter().map(|t| t.semitones).collect::<Vec<_>>(),
                 expected
-            );
-            assert_eq!(
-                voicing(&chord, 0, 48),
-                expected.iter().map(|n| n + 48).collect::<Vec<_>>()
             );
         }
         for (quality, expected) in [
@@ -1083,122 +1130,127 @@ mod tests {
     }
 
     #[test]
-    fn explicit_voicings_select_chord_roles_and_keep_compound_intervals() {
-        let chord = chord("1:m9/5").unwrap().unwrap();
-        let roles = ["3", "7", "9'"].map(str::to_owned);
-        assert_eq!(
-            explicit_voicing(&chord, 0, 48, &roles).unwrap(),
-            [55, 63, 70, 86]
-        );
-        let chord = super::chord("1:7(b9,#9)").unwrap().unwrap();
-        assert!(explicit_voicing(&chord, 0, 48, &["9".into()]).is_err());
-        assert_eq!(
-            explicit_voicing(&chord, 0, 48, &["b9".into(), "#9".into()]).unwrap(),
-            [61, 63]
-        );
-        assert!(explicit_voicing(&chord, 0, 120, &["#9'".into()]).is_err());
+    fn chord_tone_roles_select_degrees_and_keep_compound_intervals() {
+        let chord = chord("1:7(b9,#9)").unwrap().unwrap();
+        assert!(chord_tone_interval(&chord, "9").is_err());
+        assert_eq!(chord_tone_interval(&chord, "b9").unwrap(), 13);
+        assert_eq!(chord_tone_interval(&chord, "#9'").unwrap(), 27);
         let direct = super::chord("1:(1,b3,5,b7,#11)/5").unwrap().unwrap();
-        assert_eq!(
-            explicit_voicing(&direct, 0, 48, &["3".into(), "7".into(), "#11'".into()]).unwrap(),
-            [55, 63, 70, 90]
-        );
-        let inversion = super::chord("1:9/3").unwrap().unwrap();
-        assert_eq!(
-            explicit_voicing(&inversion, 0, 48, &["1".into(), "3".into(), "5".into()]).unwrap(),
-            [52, 60, 64, 67]
-        );
-        assert_eq!(
-            explicit_voicing(&inversion, 0, 48, &["9,".into()]).unwrap(),
-            [52, 62]
-        );
-        for role in ["1,", "9,,"] {
-            assert!(
-                explicit_voicing(&inversion, 0, 48, &[role.into()])
-                    .unwrap_err()
-                    .message
-                    .contains("below the slash bass")
-            );
-        }
-        let root_bass = super::chord("1:maj/1").unwrap().unwrap();
-        assert!(explicit_voicing(&root_bass, 0, 48, &["1,".into()]).is_err());
+        assert_eq!(chord_tone_interval(&direct, "#11'").unwrap(), 30);
+        assert!(chord_tone_interval(&direct, "2").is_err());
     }
 
     #[test]
-    fn automatic_voicings_preserve_simple_intervals_above_the_bass() {
-        for (quality, expected) in [
-            ("maj", vec![55, 60, 64]),
-            ("m", vec![55, 60, 63]),
-            ("dim", vec![55, 60, 63, 66]),
-            ("aug", vec![55, 56, 60, 64]),
-            ("maj7", vec![55, 59, 60, 64]),
-            ("m7", vec![55, 58, 60, 63]),
-            ("7", vec![55, 58, 60, 64]),
-            ("m7b5", vec![55, 58, 60, 63, 66]),
-            ("dim7", vec![55, 57, 60, 63, 66]),
-            ("sus4", vec![55, 60, 65]),
-            ("7sus4", vec![55, 58, 60, 65]),
-        ] {
-            let chord = chord(&format!("1:{quality}/5")).unwrap().unwrap();
-            assert_eq!(voicing(&chord, 0, 48), expected, "{quality}");
-        }
-    }
-
-    #[test]
-    fn connected_voicings_minimize_distance_with_deterministic_ties() {
-        let mut previous = None;
-        let mut result = Vec::new();
-        for symbol in ["1:maj", "4:maj", "5:maj", "1:maj"] {
-            let chord = chord(symbol).unwrap().unwrap();
-            let notes = connected_voicing(&chord, 0, 48, 72, previous.as_deref()).unwrap();
-            previous = Some(notes[1..].to_vec());
-            result.push(notes);
-        }
+    fn inline_chords_parse_tones_marks_and_velocities() {
+        let parsed = note("(3 5@80 7^)!@108").unwrap();
+        assert_eq!(parsed.tones.len(), 3);
+        assert!(parsed.staccato);
+        assert!(!parsed.accent);
+        assert_eq!(parsed.velocity, Some(108));
+        assert!(!parsed.legato);
+        assert!(note("(1 3)~").unwrap().legato);
+        assert_eq!(parsed.tones[1].velocity, Some(80));
+        assert!(parsed.tones[2].accent);
+        let plain = note("(c1 c3 7,)").unwrap();
         assert_eq!(
-            result,
+            plain.tones.iter().map(|t| t.pitch).collect::<Vec<_>>(),
             [
-                vec![48, 52, 55],
-                vec![53, 57, 60],
-                vec![55, 59, 62],
-                vec![48, 55, 64]
+                Pitch::ChordTone("1"),
+                Pitch::ChordTone("3"),
+                Pitch::Degree(-1)
             ]
         );
-        let chord = chord("1:maj").unwrap().unwrap();
-        assert_eq!(
-            connected_voicing(&chord, 0, 48, 72, Some(&[58])).unwrap(),
-            [48, 52, 55]
-        );
-        let error = connected_voicing(&chord, 0, 48, 54, None).unwrap_err();
-        assert_eq!(
-            error.message,
-            "voicing range contains no matching chord tone"
-        );
+        for token in [
+            "(1)",
+            "(1 2",
+            "((1 2) 3)",
+            "(1 - 3)",
+            "(1 . 3)",
+            "(1! 3)",
+            "(1 3:_)",
+            "(1^ 3)^",
+            "(1 3)~!",
+            "(1 3)@0",
+            "(1 3):x",
+        ] {
+            assert!(note(token).is_err(), "{token}");
+        }
     }
 
     #[test]
-    fn connected_voicing_handles_the_full_midi_range_with_bounded_memory() {
-        let chord = chord("1:13").unwrap().unwrap();
-        let result = connected_voicing(&chord, 0, 0, 127, None).unwrap();
+    fn chords_bars_divide_equally_or_by_explicit_lengths_and_anticipate() {
+        let bar = q(4, 1);
+        let interval = q(1, 1);
+        let slots = chords_bar("1:maj7 4:maj7", &bar, &interval).unwrap();
+        assert_eq!(
+            slots.iter().map(|s| s.offset.clone()).collect::<Vec<_>>(),
+            [q(0, 1), q(2, 1)]
+        );
+        let slots = chords_bar("3:m7:8 | 6:m7:4 <2:m7:4", &bar, &interval).unwrap();
+        assert_eq!(
+            slots
+                .iter()
+                .map(|s| (s.offset.clone(), s.actual.clone()))
+                .collect::<Vec<_>>(),
+            [(q(0, 1), q(0, 1)), (q(2, 1), q(2, 1)), (q(3, 1), q(11, 4))]
+        );
+        assert_eq!(slots[2].chord.as_ref().unwrap().root, 2);
+        let slots = chords_bar("1:7:16", &bar, &interval).unwrap();
+        assert_eq!(slots.len(), 1);
+        assert!(chords_bar("1:maj 4:maj:8", &bar, &interval).is_err());
+        assert!(chords_bar("1:maj:8 4:maj:4", &bar, &interval).is_err());
+        assert!(chords_bar("1:maj:6 4:maj:6 5:maj:6", &bar, &interval).is_err());
+        assert!(chords_bar("| 1:maj", &bar, &interval).is_err());
+        assert!(chords_bar("1:maj |", &bar, &interval).is_err());
+        assert!(chords_bar("1:maj | | 4:maj", &bar, &interval).is_err());
+        assert!(chords_bar("<", &bar, &interval).is_err());
+    }
 
-        assert_eq!(result, [0, 4, 7, 10, 14, 17, 21]);
+    #[test]
+    fn pedal_bars_require_one_cell_per_step_without_tuplets() {
+        let bar = q(4, 1);
+        let interval = q(1, 1);
+        let cells = pedal_bar("p--- ---- | p--- ----", &bar, &interval).unwrap();
+        assert_eq!(cells.len(), 16);
+        assert_eq!(cells[0].mark, 'p');
+        assert_eq!(cells[8].mark, 'p');
+        assert!(pedal_bar("p--- ----", &bar, &interval).is_err());
+        assert!(pedal_bar("p-pa ---- p--- ----", &bar, &interval).is_err());
+        assert!(pedal_bar("[pp]-- ---- ---- ----", &bar, &interval).is_err());
+        assert!(pedal_bar("|p--- ---- p--- ----", &bar, &interval).is_err());
+        assert!(pedal_bar("p-- | p----- ---- ----", &bar, &interval).is_err());
     }
 
     #[test]
     fn note_attributes_are_strict_and_legato_stays_within_the_next_note() {
         let note = note("bb3'@127~").unwrap();
+        assert_eq!(note.tones.len(), 1);
         assert_eq!(
-            (note.pitch, note.velocity, note.legato),
+            (note.tones[0].pitch, note.velocity, note.legato),
             (Pitch::Degree(14), Some(127), true)
         );
         assert_eq!(super::note("1@1").unwrap().velocity, Some(1));
-        let connected = note_spans(
-            vec![
-                (q(0, 1), q(1, 128), "1~".into()),
-                (q(1, 128), q(1, 128), "3".into()),
-                (q(1, 64), q(1, 128), "-".into()),
-            ],
+        let cell = |at: Quarter, token: &str| PhraseCell {
+            at,
+            duration: q(1, 128),
+            token: token.into(),
+            source_path: "line".into(),
+            token_offset: 0,
+            source_item: 1,
+            shift: q(0, 1),
+            tuplet: None,
+        };
+        let connected = articulate(
+            spans_with_source(vec![
+                cell(q(0, 1), "1~"),
+                cell(q(1, 128), "3"),
+                cell(q(1, 64), "-"),
+            ])
+            .unwrap(),
             &q(1, 1),
             &q(3, 128),
             "line",
+            &serde_json::Value::Null,
         )
         .unwrap();
         assert_eq!(connected[0].duration, q(5, 512));

@@ -54,21 +54,6 @@ pub(crate) fn export_score(
         }
         tracks.push(track);
     }
-    let gain_parts = plan
-        .parts
-        .iter()
-        .filter(|part| has_nonzero_lane_gain(part))
-        .map(|part| part.definition.id.as_str())
-        .collect::<Vec<_>>();
-    if !gain_parts.is_empty() {
-        diagnostics.push(Diagnostic::info(
-            DiagnosticCode::MidiError,
-            format!(
-                "audio gain is omitted from MIDI for: {}; note velocities are unchanged",
-                gain_parts.join(", ")
-            ),
-        ));
-    }
     let mut smf = Smf::new(Header::new(
         Format::Parallel,
         Timing::Metrical(u15::new(conductor_pattern.ticks_per_beat)),
@@ -89,16 +74,6 @@ fn warning(part: &PartLane, message: impl Into<String>) -> Diagnostic {
         .with_path(format!("instruments.{}", part.definition.id))
 }
 
-fn control_kind(event: &MusicalEvent) -> Option<usize> {
-    match event {
-        MusicalEvent::SustainPedal { .. } => Some(0),
-        MusicalEvent::PitchBend { .. } => Some(1),
-        MusicalEvent::ModWheel { .. } => Some(2),
-        MusicalEvent::Aftertouch { .. } => Some(3),
-        _ => None,
-    }
-}
-
 fn event_tick(event: &MusicalEvent) -> u64 {
     match event {
         MusicalEvent::Note { tick, .. }
@@ -111,45 +86,8 @@ fn event_tick(event: &MusicalEvent) -> u64 {
     }
 }
 
-fn has_nonzero_lane_gain(part: &PartLane) -> bool {
-    part.render_lanes
-        .iter()
-        .any(|lane| lane.gain_db != 0.0 && lane.pattern.events.iter().any(MusicalEvent::is_note))
-}
-
 fn merge_lanes(part: &PartLane, diagnostics: &mut Vec<Diagnostic>) -> PerformanceEvents {
     let mut pattern = part.pattern.clone();
-    pattern.events.retain(MusicalEvent::is_note);
-    for (kind, label) in ["sustain pedal", "pitch bend", "mod wheel", "aftertouch"]
-        .iter()
-        .enumerate()
-    {
-        let sequences: Vec<Vec<_>> = part
-            .render_lanes
-            .iter()
-            .map(|lane| {
-                let mut events: Vec<_> = lane
-                    .pattern
-                    .events
-                    .iter()
-                    .filter(|e| control_kind(e) == Some(kind))
-                    .cloned()
-                    .collect();
-                events.sort_by_key(event_tick);
-                events
-            })
-            .collect();
-        if sequences.windows(2).all(|pair| pair[0] == pair[1]) {
-            if let Some(events) = sequences.into_iter().next() {
-                pattern.events.extend(events);
-            }
-        } else {
-            diagnostics.push(warning(
-                part,
-                format!("{label} omitted because gain lanes have different controller sequences"),
-            ));
-        }
-    }
     let mut changes = 0;
     let mut ramps = 0;
     let mut parameters = BTreeSet::new();
@@ -169,6 +107,12 @@ fn merge_lanes(part: &PartLane, diagnostics: &mut Vec<Diagnostic>) -> Performanc
     if changes + ramps > 0 {
         diagnostics.push(warning(part, format!("Sonalloy parameters omitted: {changes} ParameterChange, {ramps} ParameterRamp; IDs: {}", parameters.into_iter().collect::<Vec<_>>().join(", "))));
     }
+    pattern.events.retain(|event| {
+        !matches!(
+            event,
+            MusicalEvent::ParameterChange { .. } | MusicalEvent::ParameterRamp { .. }
+        )
+    });
     let mut notes: Vec<_> = pattern
         .events
         .iter()
@@ -202,11 +146,22 @@ fn merge_lanes(part: &PartLane, diagnostics: &mut Vec<Diagnostic>) -> Performanc
     pattern.events.sort_by_key(event_tick);
     pattern
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::performance::InstrumentBindings;
     use serde_json::json;
+
+    fn is_control(event: &MusicalEvent) -> bool {
+        matches!(
+            event,
+            MusicalEvent::SustainPedal { .. }
+                | MusicalEvent::PitchBend { .. }
+                | MusicalEvent::ModWheel { .. }
+                | MusicalEvent::Aftertouch { .. }
+        )
+    }
 
     #[test]
     fn export_keeps_the_conductor_when_every_instrument_is_ignored() {
@@ -217,8 +172,8 @@ mod tests {
             serde_json::json!({
                 "meta":{"title":"Ignored","bpm":120,"meter":"4/4","tuning":"12edo","gate":1},
                 "form":[{"section":"a","bars":1,"tonic":"C"}],
-                "sections":{"a":{"lines":{"main":{"instrument":"part","melody":"theme"}}}},
-                "melodies":{"theme":["1 - - - | 3 - - - | 5 - - - | 1' - - -"]},
+                "sections":{"a":{"parts":{"main":{"instrument":"part","phrase":"theme"}}}},
+                "phrases":{"theme":["1 - - - | 3 - - - | 5 - - - | 1' - - -"]},
                 "instruments":{"part":{"source":{"vst3":{"plugin":"Surge XT"}}}}
             })
             .to_string(),
@@ -247,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn identical_lane_controls_merge_once_and_conflicts_are_isolated_by_kind() {
+    fn controls_are_exported_once_and_parameters_are_reported() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("score.yaml");
         let instrument = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -255,43 +210,26 @@ mod tests {
         let doc = json!({"meta":{"title":"Controls","bpm":120,"meter":"4/4","tuning":"12edo"},
             "form":[{"section":"a","bars":1,"tonic":"C"}],
             "instruments":{"part":{"definition":instrument}},
-            "sections":{"a":{"placements":[
-                {"instrument":"part","degree":"1","at":{"bar":1,"step":1},"duration_quarters":1},
-                {"instrument":"part","degree":"3","at":{"bar":1,"step":3},"duration_quarters":1,"gain_db":-6}],
-                "events":[{"kind":"sustain_pedal","instrument":"part","at":{"bar":1,"step":1},"down":true},
-                    {"kind":"mod_wheel","instrument":"part","at":{"bar":1,"step":2},"value":0.5},
-                    {"kind":"part_window","instrument":"part","bars":[1,1]}]}}});
+            "sections":{"a":{"parts":{"main":{"instrument":"part","phrase":["1:4 3:4 5:4 1':4"]}},
+                "events":[{"kind":"sustain","instrument":"part","at":{"bar":1,"step":1},"down":true},
+                    {"kind":"mod_wheel","instrument":"part","at":{"bar":1,"step":2},"value":0.5}]}}});
         std::fs::write(&path, doc.to_string()).unwrap();
         let mut plan =
             crate::performance::load(&path, &InstrumentBindings::default(), 48000, 257).unwrap();
         let part = &mut plan.parts[0];
-        let controls: Vec<_> = part.render_lanes[0]
+        let controls: Vec<_> = part
             .pattern
             .events
             .iter()
-            .filter(|e| control_kind(e).is_some())
+            .filter(|e| is_control(e))
             .cloned()
             .collect();
-        part.render_lanes[1].pattern.events.extend(controls.clone());
+        assert_eq!(controls.len(), 2);
         let mut diagnostics = Vec::new();
         let merged = merge_lanes(part, &mut diagnostics);
         assert_eq!(diagnostics, [] as [Diagnostic; 0]);
-        assert_eq!(
-            merged
-                .events
-                .iter()
-                .filter(|e| control_kind(e).is_some())
-                .count(),
-            controls.len()
-        );
-        assert_eq!(merged.events.iter().filter(|e| e.is_note()).count(), 2);
-        assert!(controls.iter().any(|e| matches!(
-            e,
-            MusicalEvent::SustainPedal {
-                tick: 1920,
-                down: false
-            }
-        )));
+        assert_eq!(merged.events.iter().filter(|e| is_control(e)).count(), 2);
+        assert_eq!(merged.events.iter().filter(|e| e.is_note()).count(), 4);
 
         part.pattern.events.extend([
             MusicalEvent::ParameterChange {
@@ -308,81 +246,40 @@ mod tests {
             },
         ]);
         let merged = merge_lanes(part, &mut diagnostics);
-        assert_eq!(midi_events(&merged).unwrap().len(), 4 + controls.len());
+        assert_eq!(midi_events(&merged).unwrap().len(), 8 + controls.len());
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics.iter().any(|diagnostic| {
             diagnostic
                 .message
                 .contains("1 ParameterChange, 1 ParameterRamp; IDs: layer.body.gain")
         }));
-        part.pattern
-            .events
-            .retain(|event| event.is_note() || control_kind(event).is_some());
-        diagnostics.clear();
-
-        part.render_lanes[1]
-            .pattern
-            .events
-            .retain(|e| control_kind(e) != Some(1));
-        part.render_lanes[1]
-            .pattern
-            .events
-            .push(MusicalEvent::PitchBend {
-                tick: 120,
-                value: 0.5,
-            });
-        let merged = merge_lanes(part, &mut diagnostics);
-        assert_eq!(diagnostics.len(), 1);
-        assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.message.contains("pitch bend omitted"))
-        );
-        assert_eq!(
-            merged
-                .events
-                .iter()
-                .filter(|e| control_kind(e).is_some())
-                .count(),
-            controls.len()
-        );
     }
 
     #[test]
-    fn export_reports_nonzero_lane_gains_once_as_information() {
+    fn instrument_gain_does_not_change_exported_velocities() {
         let directory = tempfile::tempdir().unwrap();
         let instrument = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/instruments/basic-poly-synth.json");
-        let score = |gain_db: f64| {
-            json!({"meta":{"title":"Gain","bpm":120,"meter":"4/4","tuning":"12edo"},
-                "form":[{"section":"a","bars":1,"tonic":"C"}],
-                "instruments":{"part":{"definition":instrument,"gain_db":gain_db}},
-                "sections":{"a":{"placements":[
-                    {"instrument":"part","degree":"1","at":{"bar":1,"step":1},"duration_quarters":1}]}}})
-        };
+        let score = json!({"meta":{"title":"Gain","bpm":120,"meter":"4/4","tuning":"12edo"},
+            "form":[{"section":"a","bars":1,"tonic":"C"}],
+            "instruments":{"part":{"definition":instrument,"gain_db":-6.0}},
+            "sections":{"a":{"parts":{"main":{"instrument":"part","phrase":["1:16"]}}}}});
         let path = directory.path().join("score.yaml");
+        std::fs::write(&path, score.to_string()).unwrap();
+        let plan =
+            crate::performance::load(&path, &InstrumentBindings::default(), 48000, 257).unwrap();
         let output = directory.path().join("out.mid");
-
-        std::fs::write(&path, score(-6.0).to_string()).unwrap();
-        let plan =
-            crate::performance::load(&path, &InstrumentBindings::default(), 48000, 257).unwrap();
         let diagnostics = export_score(&output, &plan).unwrap();
-        assert_eq!(diagnostics.len(), 1);
-        assert_eq!(
-            diagnostics[0].severity,
-            sonalloy_core::DiagnosticSeverity::Info
-        );
-        assert!(
-            diagnostics[0].message.contains(
-                "audio gain is omitted from MIDI for: part; note velocities are unchanged"
-            ),
-            "{}",
-            diagnostics[0].message
-        );
-
-        std::fs::write(&path, score(0.0).to_string()).unwrap();
-        let plan =
-            crate::performance::load(&path, &InstrumentBindings::default(), 48000, 257).unwrap();
-        assert_eq!(export_score(&output, &plan).unwrap(), [] as [Diagnostic; 0]);
+        assert_eq!(diagnostics, [] as [Diagnostic; 0]);
+        let parsed = crate::midi::parse_midi(&output).unwrap();
+        let velocities: Vec<_> = parsed
+            .events
+            .iter()
+            .filter_map(|event| match event.kind {
+                crate::midi::parse::RawMidiEventKind::NoteOn { velocity, .. } => Some(velocity),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(velocities, [100]);
     }
 }

@@ -1,9 +1,9 @@
 use crate::output::CliFailure;
 use crate::score::events::{MusicalEvent, PerformanceEvents};
-use crate::score::{EventSource, PartWindow, ScoreLane, ScorePlan, gain_linear};
+use crate::score::{ScorePlan, gain_linear};
 use serde::Serialize;
 use sonalloy_core::{Diagnostic, DiagnosticCode, DiagnosticContext, DiagnosticSeverity};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -91,11 +91,6 @@ pub(crate) struct PerformancePlan {
 pub(crate) struct PartLane {
     pub(crate) definition: Part,
     pub(crate) instrument: Arc<sonalloy_core::CompiledInstrument>,
-    pub(crate) pattern: PerformanceEvents,
-    pub(crate) render_lanes: Vec<RenderLane>,
-}
-#[derive(Debug)]
-pub(crate) struct RenderLane {
     pub(crate) pattern: PerformanceEvents,
     pub(crate) compiled: CompiledEvents,
     pub(crate) gain_db: f64,
@@ -280,6 +275,10 @@ fn prepare(
         .iter()
         .map(extension_warning)
         .collect::<Vec<_>>();
+    diagnostics.extend(score.warnings.iter().map(|warning| {
+        Diagnostic::warning(DiagnosticCode::ValueOutOfRange, warning.message.clone())
+            .with_path(warning.path.clone())
+    }));
     diagnostics.extend(instrument_diagnostics);
     let mut lanes = score.lanes.clone();
     let timeline = score.timeline.clone();
@@ -308,8 +307,6 @@ fn prepare(
     for lane in lanes {
         let instrument = Arc::clone(&cache[&paths[&lane.id]]);
         let spec = &score.instruments[&lane.id];
-        let mut lane = lane;
-        insert_part_window_resets(&mut lane, &score.part_windows, &instrument);
         let definition = Part {
             id: lane.id.clone(),
             instrument: paths[&lane.id].clone(),
@@ -341,30 +338,13 @@ fn prepare(
         let compiled_pattern =
             events::compile_on_timeline(&lane.pattern, &instrument, &compiled_timeline)
                 .map_err(|diagnostics| lane_failure(&lane, diagnostics))?;
-        if let Some(part) = parts
-            .iter_mut()
-            .find(|p: &&mut PartLane| p.definition.id == lane.id)
-        {
-            part.pattern
-                .events
-                .extend(lane.pattern.events.iter().cloned());
-            part.render_lanes.push(RenderLane {
-                pattern: lane.pattern,
-                compiled: compiled_pattern,
-                gain_db: lane.gain_db,
-            });
-        } else {
-            parts.push(PartLane {
-                definition,
-                instrument,
-                pattern: lane.pattern.clone(),
-                render_lanes: vec![RenderLane {
-                    pattern: lane.pattern,
-                    compiled: compiled_pattern,
-                    gain_db: lane.gain_db,
-                }],
-            });
-        }
+        parts.push(PartLane {
+            definition,
+            instrument,
+            pattern: lane.pattern.clone(),
+            compiled: compiled_pattern,
+            gain_db: lane.gain_db,
+        });
     }
     let mix = prepare_mix(&score)?;
     let definition = PerformanceDefinition {
@@ -420,442 +400,18 @@ pub(crate) fn select_range(
     for part in &mut plan.parts {
         events::slice_range(&mut part.pattern, start_tick, end_tick, &part.instrument)
             .map_err(|message| failure(format!("parts.{}", part.definition.id), message))?;
-        for lane in &mut part.render_lanes {
-            events::slice_range(&mut lane.pattern, start_tick, end_tick, &part.instrument)
-                .map_err(|message| failure(format!("parts.{}", part.definition.id), message))?;
-            lane.compiled =
-                events::compile(&lane.pattern, &part.instrument, f64::from(plan.sample_rate))
-                    .map_err(|diagnostics| CliFailure {
-                        code: 1,
-                        diagnostics,
-                    })?;
-        }
+        part.compiled =
+            events::compile(&part.pattern, &part.instrument, f64::from(plan.sample_rate)).map_err(
+                |diagnostics| CliFailure {
+                    code: 1,
+                    diagnostics,
+                },
+            )?;
     }
     plan.render_start_tick = start_tick;
     plan.output_start_tick = output_start_tick;
     plan.output_end_tick = end_tick;
     Ok(())
-}
-
-fn insert_part_window_resets(
-    lane: &mut ScoreLane,
-    windows: &[PartWindow],
-    instrument: &sonalloy_core::CompiledInstrument,
-) {
-    let mut ranges: BTreeMap<(u64, u64), (u64, u64)> = BTreeMap::new();
-    for window in windows.iter().filter(|window| window.instrument == lane.id) {
-        ranges
-            .entry((window.section_start_tick, window.section_end_tick))
-            .and_modify(|(start, end)| {
-                *start = (*start).max(window.start_tick);
-                *end = (*end).min(window.end_tick);
-            })
-            .or_insert((window.start_tick, window.end_tick));
-    }
-    if ranges.is_empty() {
-        return;
-    }
-
-    let mut reset_sustain = false;
-    let mut reset_pitch_bend = false;
-    let mut reset_mod_wheel = false;
-    let mut reset_aftertouch = false;
-    let mut parameters = BTreeSet::new();
-    for event in &lane.pattern.events {
-        match event {
-            MusicalEvent::SustainPedal { .. } => reset_sustain = true,
-            MusicalEvent::PitchBend { .. } => reset_pitch_bend = true,
-            MusicalEvent::ModWheel { .. } => reset_mod_wheel = true,
-            MusicalEvent::Aftertouch { .. } => reset_aftertouch = true,
-            MusicalEvent::ParameterChange { parameter, .. }
-            | MusicalEvent::ParameterRamp { parameter, .. } => {
-                parameters.insert(parameter.clone());
-            }
-            MusicalEvent::Note { .. } => {}
-        }
-    }
-    let parameter_defaults = parameters
-        .into_iter()
-        .filter_map(|parameter| {
-            instrument
-                .parameters()
-                .iter()
-                .find(|descriptor| descriptor.id == parameter)
-                .map(|descriptor| (parameter, descriptor.default))
-        })
-        .collect::<Vec<_>>();
-
-    let mut reset_ticks = BTreeSet::new();
-    for ((section_start, section_end), (window_start, window_end)) in &ranges {
-        if window_start >= window_end {
-            reset_ticks.insert(*section_start);
-            reset_ticks.insert(*section_end);
-        } else {
-            reset_ticks.insert(*window_start);
-            reset_ticks.insert(*window_end);
-        }
-    }
-    let mut events = Vec::new();
-    let mut reset_sources = Vec::new();
-    for tick in reset_ticks {
-        let mut push_reset = |event| {
-            events.push(event);
-            reset_sources.push(part_window_source(tick));
-        };
-        if reset_sustain {
-            push_reset(MusicalEvent::SustainPedal { tick, down: false });
-        }
-        for (parameter, native_value) in &parameter_defaults {
-            push_reset(MusicalEvent::ParameterChange {
-                tick,
-                parameter: parameter.clone(),
-                native_value: *native_value,
-            });
-        }
-        if reset_pitch_bend {
-            push_reset(MusicalEvent::PitchBend { tick, value: 0.0 });
-        }
-        if reset_mod_wheel {
-            push_reset(MusicalEvent::ModWheel { tick, value: 0.0 });
-        }
-        if reset_aftertouch {
-            push_reset(MusicalEvent::Aftertouch { tick, value: 0.0 });
-        }
-    }
-    events.append(&mut lane.pattern.events);
-    reset_sources.append(&mut lane.sources);
-    lane.pattern.events = events;
-    lane.sources = reset_sources;
-}
-
-fn part_window_source(tick: u64) -> EventSource {
-    EventSource {
-        path: "part_window".to_owned(),
-        spelling: None,
-        token_offset: None,
-        source_bar: None,
-        tick,
-        at_quarters: String::new(),
-        duration_quarters: "0".to_owned(),
-        line: 0,
-        column: 0,
-        section: String::new(),
-        bar: 0,
-        step: String::new(),
-        occurrence: 0,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn score_extensions_are_reported_once_and_unsourced_instruments_are_not_played() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let instrument = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../testdata/instruments/basic-poly-synth.json")
-            .canonicalize()
-            .expect("instrument fixture");
-        let score = serde_json::json!({
-            "meta": {"title":"Extensions", "bpm":120, "meter":"4/4", "tuning":"12edo", "gate":1},
-            "form": [{"section":"phrase", "bars":1, "tonic":"C", "scale":"ionian"}],
-            "sections": {"phrase": {
-                "notes": "Build from the lead.",
-                "lines": {"main": {"instrument":"lead", "melody":"theme", "lyrics":"verse"}}
-            }},
-            "melodies": {"theme": ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]},
-            "instruments": {
-                "lead": {"definition": instrument, "sound": "Bright lead", "effects": [{"use":"delay"}]},
-                "take": {"audio": true},
-                "pad": {"source": {"vst3": {"plugin":"Surge XT"}}}
-            },
-            "lyrics": {"verse": "la la la la"},
-            "mix": {"tracks": {"lead": {"output":"rhythm"}}}
-        });
-        let score_path = directory.path().join("extensions.score.yaml");
-        std::fs::write(
-            &score_path,
-            crate::score::to_yaml(&score).expect("Score YAML"),
-        )
-        .expect("score file");
-
-        let plan =
-            load(&score_path, &InstrumentBindings::default(), 48_000, 257).expect("Score loads");
-
-        assert_eq!(
-            plan.definition
-                .parts
-                .iter()
-                .map(|part| part.id.as_str())
-                .collect::<Vec<_>>(),
-            ["lead"],
-            "only instruments with a built-in source are played"
-        );
-        assert_eq!(
-            plan.score.excluded_instruments,
-            BTreeSet::from(["pad".to_owned(), "take".to_owned()])
-        );
-        let warnings = plan
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.code == DiagnosticCode::ScoreExtensionIgnored)
-            .count();
-        assert_eq!(warnings, 6, "one warning per ignored extension kind");
-        assert!(
-            plan.diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.severity != DiagnosticSeverity::Error)
-        );
-        assert_eq!(
-            plan.parts[0]
-                .pattern
-                .events
-                .iter()
-                .filter(|event| event.is_note())
-                .count(),
-            4
-        );
-    }
-
-    #[test]
-    fn part_window_clips_controls_and_resets_state_at_both_boundaries() {
-        let definition_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../testdata/instruments/basic-poly-synth.json")
-            .canonicalize()
-            .expect("instrument fixture");
-        let (instrument, _) = crate::command::load_and_compile(&definition_path, 48_000, 64)
-            .expect("instrument compiles");
-        let parameter = "voice.processor.tone.cutoff";
-        let score = part_window_score();
-        let mut plan = crate::score::compile(&score.to_string()).expect("Score window compiles");
-        let windows = plan.part_windows.clone();
-        assert_eq!(windows.len(), 1);
-        assert_eq!(
-            (
-                windows[0].section_start_tick,
-                windows[0].section_end_tick,
-                windows[0].start_tick,
-                windows[0].end_tick,
-            ),
-            (1_920, 9_600, 3_840, 7_680)
-        );
-        let mut lane = plan.lanes.pop().expect("control lane");
-
-        assert!(!lane.pattern.events.iter().any(|event| matches!(
-            event,
-            MusicalEvent::SustainPedal {
-                tick: 2_160,
-                down: true
-            } | MusicalEvent::ModWheel { value: 1.0, .. }
-                | MusicalEvent::ParameterChange {
-                    native_value: 1_500.0,
-                    ..
-                }
-        )));
-        assert!(lane.pattern.events.iter().any(|event| matches!(
-            event,
-            MusicalEvent::SustainPedal {
-                tick: 240,
-                down: true
-            }
-        )));
-        assert!(lane.pattern.events.iter().any(|event| matches!(
-            event,
-            MusicalEvent::ParameterRamp {
-                tick: 3_840,
-                duration_ticks: 3_840,
-                from_value,
-                to_value,
-                ..
-            } if (*from_value - 3_000.0).abs() < 0.001 && (*to_value - 7_000.0).abs() < 0.001
-        )));
-        let pitch_bends = lane
-            .pattern
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                MusicalEvent::PitchBend { tick, value } => Some((*tick, *value)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(pitch_bends, [(4_320, 0.75)]);
-        insert_part_window_resets(&mut lane, &windows, &instrument);
-        for tick in [3_840, 7_680] {
-            assert!(
-                lane.pattern.events.iter().any(|event| matches!(
-                    event,
-                    MusicalEvent::SustainPedal { tick: event_tick, down: false }
-                        if *event_tick == tick
-                )),
-                "events: {:?}",
-                lane.pattern.events
-            );
-            assert!(lane.pattern.events.iter().any(|event| matches!(
-                event,
-                MusicalEvent::ModWheel { tick: event_tick, value: 0.0 }
-                    if *event_tick == tick
-            )));
-            assert!(lane.pattern.events.iter().any(|event| matches!(
-                event,
-                MusicalEvent::ParameterChange {
-                    tick: event_tick,
-                    parameter: event_parameter,
-                    native_value,
-                } if *event_tick == tick
-                    && event_parameter == parameter
-                    && (*native_value - instrument.parameters().iter().find(|d| d.id == parameter).unwrap().default).abs() < 0.001
-            )));
-        }
-        assert_eq!(lane.pattern.events.len(), lane.sources.len());
-
-        assert_boundary_crossing_note_survives_part_window();
-    }
-
-    fn assert_boundary_crossing_note_survives_part_window() {
-        let mut boundary_score = part_window_score();
-        boundary_score["sections"]["phrase"]["events"][0]["bars"] = serde_json::json!([1, 1]);
-        boundary_score["sections"]["intro"]["placements"] = serde_json::json!([{
-            "instrument": "part",
-            "degree": "1",
-            "at": {"bar": 1, "offset_quarters": "3"},
-            "duration_quarters": "2"
-        }]);
-        let boundary_plan = crate::score::compile(&boundary_score.to_string())
-            .expect("boundary-crossing note compiles");
-        assert!(
-            boundary_plan.lanes[0]
-                .pattern
-                .events
-                .iter()
-                .any(|event| matches!(
-                    event,
-                    MusicalEvent::Note {
-                        tick: 1_440,
-                        duration_ticks: 960,
-                        ..
-                    }
-                ))
-        );
-    }
-
-    #[test]
-    fn section_part_gain_uses_linear_amplitude_and_a_five_millisecond_transition() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let instrument = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../testdata/instruments/basic-poly-synth.json")
-            .canonicalize()
-            .expect("instrument fixture");
-        let score = serde_json::json!({
-            "meta": {"title":"Gain", "bpm":120, "meter":"4/4", "tuning":"12edo", "gate":1},
-            "form": [
-                {"section":"quiet", "bars":1, "tonic":"C", "scale":"ionian"},
-                {"section":"loud", "bars":1, "tonic":"C", "scale":"ionian"}
-            ],
-            "sections": {
-                "quiet":{"part_gains":{"part":-6}},
-                "loud":{"part_gains":{"part":6}}
-            },
-            "instruments":{"part":{"definition":instrument}}
-        });
-        let score_path = directory.path().join("gain.score.yaml");
-        std::fs::write(
-            &score_path,
-            crate::score::to_yaml(&score).expect("Score YAML"),
-        )
-        .expect("score file");
-        let plan = crate::performance::load(
-            &score_path,
-            &crate::performance::InstrumentBindings::default(),
-            48_000,
-            257,
-        )
-        .expect("Score loads");
-        let mut audio = sonalloy_core::RenderedAudio {
-            sample_rate: 48_000,
-            channels: vec![vec![1.0; 192_000], vec![1.0; 192_000]],
-        };
-
-        apply_section_part_gain(&mut audio, &plan, "part").expect("gain applies");
-
-        let quiet = 10.0_f32.powf(-6.0 / 20.0);
-        let loud = 10.0_f32.powf(6.0 / 20.0);
-        for channel in &audio.channels {
-            assert!((channel[0] - quiet).abs() < 1.0e-6);
-            assert!((channel[95_999] - quiet).abs() < 1.0e-6);
-            assert!((channel[96_000] - quiet).abs() < 1.0e-6);
-            assert!((channel[96_120] - f32::midpoint(quiet, loud)).abs() < 1.0e-6);
-            assert!((channel[96_240] - loud).abs() < 1.0e-6);
-        }
-    }
-
-    #[test]
-    fn fade_uses_the_full_score_timeline_for_partial_mix_ranges() {
-        let render = |start_frame, frames| {
-            let mut mix = StereoMix::new(10);
-            mix.left = vec![1.0; frames];
-            mix.right = vec![1.0; frames];
-            mix.apply_fade(0.4, start_frame, 12)
-                .expect("timeline fade applies");
-            mix.into_audio()
-        };
-        let full = render(0, 12);
-        let early = render(0, 6);
-        let overlapping = render(6, 6);
-
-        assert!(
-            early
-                .channels
-                .iter()
-                .flatten()
-                .all(|sample| (*sample - 1.0).abs() < f32::EPSILON)
-        );
-        for channel in 0..2 {
-            assert_eq!(overlapping.channels[channel], full.channels[channel][6..]);
-        }
-        assert_eq!(full.channels[0][8], 1.0);
-        assert_eq!(full.channels[0][11], 0.0);
-    }
-
-    #[test]
-    fn pan_attenuates_one_channel_and_keeps_center_untouched() {
-        let mixed = |pan: f64| {
-            let mut mix = StereoMix::new(48_000);
-            mix.left = vec![0.5];
-            mix.right = vec![0.25];
-            mix.apply_pan(pan);
-            (mix.left[0], mix.right[0])
-        };
-        assert_eq!(mixed(-1.0), (0.5, 0.0));
-        assert_eq!(mixed(1.0), (0.0, 0.25));
-        assert_eq!(mixed(0.0), (0.5, 0.25));
-        assert_eq!(mixed(0.5), (0.25, 0.25));
-    }
-
-    fn part_window_score() -> serde_json::Value {
-        serde_json::json!({
-            "meta": {"title":"Window", "bpm":120, "meter":"4/4", "tuning":"12edo", "gate":1},
-            "form": [
-                {"section":"intro", "bars":1, "tonic":"C", "scale":"ionian"},
-                {"section":"phrase", "bars":4, "tonic":"C", "scale":"ionian"}
-            ],
-            "sections": {
-                "intro":{"events":[
-                    {"kind":"sustain_pedal", "instrument":"part", "down":true, "at":{"bar":1,"step":3}},
-                    {"kind":"mod_wheel", "instrument":"part", "value":0.4, "at":{"bar":1,"step":1}}
-                ]},
-                "phrase":{"events":[
-                    {"kind":"part_window", "instrument":"part", "bars":[2,3]},
-                    {"kind":"sustain_pedal", "instrument":"part", "down":true, "at":{"bar":1,"step":3}},
-                    {"kind":"pitch_bend", "instrument":"part", "value":0.75, "at":{"bar":2,"step":5}},
-                    {"kind":"mod_wheel", "instrument":"part", "value":1, "at":{"bar":4,"step":1}},
-                    {"kind":"automation", "instrument":"part", "parameter":"voice.processor.tone.cutoff", "from_value":1000, "to_value":9000, "at":{"bar":1,"step":1}, "duration_quarters":16},
-                    {"kind":"parameter_change", "instrument":"part", "parameter":"voice.processor.tone.cutoff", "native_value":1500, "at":{"bar":4,"step":1}}
-                ]}},
-            "instruments": {"part":{"external":true}}
-        })
-    }
 }
 
 fn extension_warning(notice: &crate::score::ExtensionNotice) -> Diagnostic {
@@ -1049,95 +605,6 @@ fn is_windows_reserved_device_name(id: &str) -> bool {
             basename.as_bytes(),
             [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
         )
-}
-
-pub(crate) fn apply_section_part_gain(
-    audio: &mut sonalloy_core::RenderedAudio,
-    plan: &PerformancePlan,
-    part_id: &str,
-) -> Result<(), String> {
-    let Some(first_channel) = audio.channels.first() else {
-        return Ok(());
-    };
-    if plan.score.sections.is_empty()
-        || plan
-            .score
-            .sections
-            .iter()
-            .all(|section| section.part_gains.get(part_id).copied().unwrap_or(0.0) == 0.0)
-    {
-        return Ok(());
-    }
-
-    let tempo_changes = events::tempo_points(&plan.score.timeline);
-    let render_start_frame = crate::musical_time::tick_to_frame(
-        plan.render_start_tick,
-        plan.score.ticks_per_beat,
-        &tempo_changes,
-        f64::from(audio.sample_rate),
-    )
-    .map_err(|error| error.to_string())?;
-    let transition_frames = sonalloy_core::seconds_to_frames(0.005, f64::from(audio.sample_rate))
-        .map_err(|error| error.to_string())?
-        .max(1);
-    let mut previous_gain = 1.0;
-    let sections = plan
-        .score
-        .sections
-        .iter()
-        .map(|section| {
-            let start = crate::musical_time::tick_to_frame(
-                section.start_tick,
-                plan.score.ticks_per_beat,
-                &tempo_changes,
-                f64::from(audio.sample_rate),
-            )
-            .map_err(|error| error.to_string())?;
-            let end = crate::musical_time::tick_to_frame(
-                section.end_tick,
-                plan.score.ticks_per_beat,
-                &tempo_changes,
-                f64::from(audio.sample_rate),
-            )
-            .map_err(|error| error.to_string())?;
-            let gain_db = section.part_gains.get(part_id).copied().unwrap_or(0.0);
-            let target_gain =
-                gain_linear(gain_db).ok_or_else(|| "part gain is not finite".to_owned())?;
-            let transition_delta = target_gain - previous_gain;
-            let gain = (start, end, target_gain, previous_gain, transition_delta);
-            previous_gain = target_gain;
-            Ok::<_, String>(gain)
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-
-    let mut section_index = 0;
-    for frame in 0..first_channel.len() {
-        let absolute_frame = render_start_frame
-            .checked_add(u64::try_from(frame).map_err(|_| "frame overflow".to_owned())?)
-            .ok_or_else(|| "frame overflow".to_owned())?;
-        while section_index + 1 < sections.len() && absolute_frame >= sections[section_index].1 {
-            section_index += 1;
-        }
-        let (start, _, target_gain, previous_gain, transition_delta) = sections[section_index];
-        let gain = if section_index == 0 || absolute_frame < start {
-            target_gain
-        } else {
-            let elapsed = absolute_frame - start;
-            if elapsed >= transition_frames {
-                target_gain
-            } else {
-                #[allow(clippy::cast_precision_loss)]
-                let progress = elapsed as f64 / transition_frames as f64;
-                previous_gain + transition_delta * progress
-            }
-        };
-        #[allow(clippy::cast_possible_truncation)]
-        let gain = gain as f32;
-        for channel in &mut audio.channels {
-            channel[frame] *= gain;
-        }
-    }
-    Ok(())
 }
 
 #[derive(Debug)]
@@ -1458,4 +925,122 @@ fn load_instruments(
         ranges,
         diagnostics,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    #[test]
+    fn score_extensions_are_reported_once_and_unsourced_instruments_are_not_played() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let instrument = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/instruments/basic-poly-synth.json")
+            .canonicalize()
+            .expect("instrument fixture");
+        let score = serde_json::json!({
+            "meta": {"title":"Extensions", "bpm":120, "meter":"4/4", "tuning":"12edo", "gate":1},
+            "form": [{"section":"phrase", "bars":1, "tonic":"C", "scale":"ionian"}],
+            "sections": {"phrase": {
+                "notes": "Build from the lead.",
+                "parts": {"main": {"instrument":"lead", "phrase":"theme", "lyrics":"verse"}}
+            }},
+            "phrases": {"theme": ["1 - - - | 3 - - - | 5 - - - | 1' - - -"]},
+            "instruments": {
+                "lead": {"definition": instrument, "sound": "Bright lead", "effects": [{"use":"delay"}]},
+                "take": {"audio": true},
+                "pad": {"source": {"vst3": {"plugin":"Surge XT"}}}
+            },
+            "lyrics": {"verse": "la la la la"},
+            "mix": {"tracks": {"lead": {"output":"rhythm"}}}
+        });
+        let score_path = directory.path().join("extensions.score.yaml");
+        std::fs::write(
+            &score_path,
+            crate::score::to_yaml(&score).expect("Score YAML"),
+        )
+        .expect("score file");
+
+        let plan =
+            load(&score_path, &InstrumentBindings::default(), 48_000, 257).expect("Score loads");
+
+        assert_eq!(
+            plan.definition
+                .parts
+                .iter()
+                .map(|part| part.id.as_str())
+                .collect::<Vec<_>>(),
+            ["lead"],
+            "only instruments with a built-in source are played"
+        );
+        assert_eq!(
+            plan.score.excluded_instruments,
+            BTreeSet::from(["pad".to_owned(), "take".to_owned()])
+        );
+        let warnings = plan
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == DiagnosticCode::ScoreExtensionIgnored)
+            .count();
+        assert_eq!(warnings, 6, "one warning per ignored extension kind");
+        assert!(
+            plan.diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity != DiagnosticSeverity::Error)
+        );
+        assert_eq!(
+            plan.parts[0]
+                .pattern
+                .events
+                .iter()
+                .filter(|event| event.is_note())
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn fade_uses_the_full_score_timeline_for_partial_mix_ranges() {
+        let render = |start_frame, frames| {
+            let mut mix = StereoMix::new(10);
+            mix.left = vec![1.0; frames];
+            mix.right = vec![1.0; frames];
+            mix.apply_fade(0.4, start_frame, 12)
+                .expect("timeline fade applies");
+            mix.into_audio()
+        };
+        let full = render(0, 12);
+        let early = render(0, 6);
+        let overlapping = render(6, 6);
+
+        assert!(
+            early
+                .channels
+                .iter()
+                .flatten()
+                .all(|sample| (*sample - 1.0).abs() < f32::EPSILON)
+        );
+        for channel in 0..2 {
+            assert_eq!(overlapping.channels[channel], full.channels[channel][6..]);
+        }
+        assert_eq!(full.channels[0][8], 1.0);
+        assert_eq!(full.channels[0][11], 0.0);
+    }
+
+    #[test]
+    fn pan_attenuates_one_channel_and_keeps_center_untouched() {
+        let mixed = |pan: f64| {
+            let mut mix = StereoMix::new(48_000);
+            mix.left = vec![0.5];
+            mix.right = vec![0.25];
+            mix.apply_pan(pan);
+            (mix.left[0], mix.right[0])
+        };
+        assert_eq!(mixed(-1.0), (0.5, 0.0));
+        assert_eq!(mixed(1.0), (0.0, 0.25));
+        assert_eq!(mixed(0.0), (0.5, 0.25));
+        assert_eq!(mixed(0.5), (0.25, 0.25));
+    }
 }

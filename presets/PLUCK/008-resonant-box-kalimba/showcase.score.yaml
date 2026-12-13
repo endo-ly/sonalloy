@@ -1,195 +1,199 @@
 meta:
-  title: "Resonant Box Kalimba - Arpeggios, Dyads and Ringing Notes"
+  title: Resonant Box Kalimba - Arpeggios, Dyads and Ringing Notes
   bpm: 100
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 4
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 4
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "23/48"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1/2"
-        degree: "3"
-        duration_quarters: "23/48"
-        velocity: 80
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1"
-        degree: "5"
-        duration_quarters: "23/48"
-        velocity: 88
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3/2"
-        degree: "1'"
-        duration_quarters: "23/48"
-        velocity: 84
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "6"
-        duration_quarters: "23/48"
-        velocity: 92
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "5/2"
-        degree: "5"
-        duration_quarters: "23/48"
-        velocity: 76
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "3"
-        duration_quarters: "23/48"
-        velocity: 84
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "7/2"
-        degree: "5"
-        duration_quarters: "23/48"
-        velocity: 72
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "0"
-        degree: "2"
-        duration_quarters: "23/48"
-        velocity: 96
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "1/2"
-        degree: "5"
-        duration_quarters: "23/48"
-        velocity: 78
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "1"
-        degree: "6"
-        duration_quarters: "23/48"
-        velocity: 86
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3/2"
-        degree: "2'"
-        duration_quarters: "23/48"
-        velocity: 82
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "2"
-        degree: "1'"
-        duration_quarters: "23/48"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "5/2"
-        degree: "6"
-        duration_quarters: "23/48"
-        velocity: 74
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "3"
-        degree: "5"
-        duration_quarters: "23/48"
-        velocity: 82
-      -
-        instrument: "preview"
-        at:
-          bar: 2
-          offset_quarters: "7/2"
-        degree: "3"
-        duration_quarters: "23/48"
-        velocity: 70
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "2"
-        velocity: 104
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "0"
-        degree: "5"
-        duration_quarters: "2"
-        velocity: 92
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "1"
-        degree: "3"
-        duration_quarters: "1"
-        velocity: 84
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "3/2"
-        degree: "5'"
-        duration_quarters: "47/48"
-        velocity: 80
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "2"
-        degree: "1'"
-        duration_quarters: "3"
-        velocity: 88
-      -
-        instrument: "preview"
-        at:
-          bar: 3
-          offset_quarters: "2"
-        degree: "3'"
-        duration_quarters: "3"
-        velocity: 98
+    events:
+    - kind: phrase
+      instrument: preview
+      phrase: p1
+      at:
+        bar: 1
+        offset_quarters: '0'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: 1/2
+      velocity: 80
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: '1'
+      velocity: 88
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 1
+        offset_quarters: 3/2
+      velocity: 84
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 1
+        offset_quarters: '2'
+      velocity: 92
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: 5/2
+      velocity: 76
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 1
+        offset_quarters: '3'
+      velocity: 84
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 1
+        offset_quarters: 7/2
+      velocity: 72
+    - kind: phrase
+      instrument: preview
+      phrase: p11
+      at:
+        bar: 2
+        offset_quarters: '0'
+      velocity: 96
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 2
+        offset_quarters: 1/2
+      velocity: 78
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 2
+        offset_quarters: '1'
+      velocity: 86
+    - kind: phrase
+      instrument: preview
+      phrase: p13
+      at:
+        bar: 2
+        offset_quarters: 3/2
+      velocity: 82
+    - kind: phrase
+      instrument: preview
+      phrase: p7
+      at:
+        bar: 2
+        offset_quarters: '2'
+      velocity: 100
+    - kind: phrase
+      instrument: preview
+      phrase: p9
+      at:
+        bar: 2
+        offset_quarters: 5/2
+      velocity: 74
+    - kind: phrase
+      instrument: preview
+      phrase: p5
+      at:
+        bar: 2
+        offset_quarters: '3'
+      velocity: 82
+    - kind: phrase
+      instrument: preview
+      phrase: p3
+      at:
+        bar: 2
+        offset_quarters: 7/2
+      velocity: 70
+    - kind: phrase
+      instrument: preview
+      phrase: p15
+      at:
+        bar: 3
+        offset_quarters: '0'
+      velocity: 104
+    - kind: phrase
+      instrument: preview
+      phrase: p17
+      at:
+        bar: 3
+        offset_quarters: '0'
+      velocity: 92
+    - kind: phrase
+      instrument: preview
+      phrase: p19
+      at:
+        bar: 3
+        offset_quarters: '1'
+      velocity: 84
+    - kind: phrase
+      instrument: preview
+      phrase: p21
+      at:
+        bar: 3
+        offset_quarters: 3/2
+      velocity: 80
+    - kind: phrase
+      instrument: preview
+      phrase: p23
+      at:
+        bar: 3
+        offset_quarters: '2'
+      velocity: 88
+    - kind: phrase
+      instrument: preview
+      phrase: p25
+      at:
+        bar: 3
+        offset_quarters: '2'
+      velocity: 98
+phrases:
+  p1:
+  - 1:23/12
+  p3:
+  - 3:23/12
+  p5:
+  - 5:23/12
+  p7:
+  - 1':23/12
+  p9:
+  - 6:23/12
+  p11:
+  - 2:23/12
+  p13:
+  - 2':23/12
+  p15:
+  - '1:8'
+  p17:
+  - '5:8'
+  p19:
+  - '3:4'
+  p21:
+  - 5':47/12
+  p23:
+  - 1':12
+  p25:
+  - 3':12
 instruments:
   preview:
-    preset: "PLUCK/008-resonant-box-kalimba"
+    preset: PLUCK/008-resonant-box-kalimba

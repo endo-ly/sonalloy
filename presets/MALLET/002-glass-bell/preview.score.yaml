@@ -1,51 +1,22 @@
 meta:
-  title: "Glass Bell preview"
+  title: Glass Bell preview
   bpm: 120
-  meter: "4/4"
-  tuning: "12edo"
+  meter: 4/4
+  tuning: 12edo
   reference_octave: 4
   gate: 1
 form:
-  -
-    section: "phrase"
-    bars: 1
-    tonic: "C"
-    scale: "ionian"
+- section: phrase
+  bars: 1
+  tonic: C
+  scale: ionian
 sections:
   phrase:
-    placements:
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "0"
-        degree: "1"
-        duration_quarters: "3/4"
-        velocity: 110
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "1"
-        degree: "5"
-        duration_quarters: "3/4"
-        velocity: 100
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "2"
-        degree: "1'"
-        duration_quarters: "3/4"
-        velocity: 115
-      -
-        instrument: "preview"
-        at:
-          bar: 1
-          offset_quarters: "3"
-        degree: "5'"
-        duration_quarters: "3/4"
-        velocity: 105
+    parts:
+      preview:
+        instrument: preview
+        phrase:
+        - 1@110:3 .:1 5@100:3 .:1 1'@115:3 .:1 5'@105:3 .:1
 instruments:
   preview:
-    preset: "MALLET/002-glass-bell"
+    preset: MALLET/002-glass-bell
