@@ -105,11 +105,10 @@ fn configure_native(config: &mut cmake::Config) {
         config.define("SONALLOY_MSVC_ITERATOR_DEBUG_LEVEL", iterator_debug_level);
     }
 
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        if let Some(deployment_target) = env::var_os("MACOSX_DEPLOYMENT_TARGET")
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && let Some(deployment_target) = env::var_os("MACOSX_DEPLOYMENT_TARGET")
             .or_else(|| env::var_os("CMAKE_OSX_DEPLOYMENT_TARGET"))
-        {
-            config.define("CMAKE_OSX_DEPLOYMENT_TARGET", deployment_target);
-        }
+    {
+        config.define("CMAKE_OSX_DEPLOYMENT_TARGET", deployment_target);
     }
 }

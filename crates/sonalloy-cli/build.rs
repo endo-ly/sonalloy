@@ -44,10 +44,10 @@ fn main() {
 }
 
 fn write_if_changed(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    if let Ok(existing) = fs::read(path) {
-        if existing == contents {
-            return Ok(());
-        }
+    if let Ok(existing) = fs::read(path)
+        && existing == contents
+    {
+        return Ok(());
     }
     fs::write(path, contents)
 }
@@ -377,13 +377,14 @@ fn validate_optional_text(
     field: &str,
     definition_path: &Path,
 ) -> Result<(), String> {
-    if let Some(value) = metadata.get(field) {
-        if !value.is_null() && !value.is_string() {
-            return Err(format!(
-                "{} metadata.{field} must be a string or null",
-                definition_path.display()
-            ));
-        }
+    if let Some(value) = metadata.get(field)
+        && !value.is_null()
+        && !value.is_string()
+    {
+        return Err(format!(
+            "{} metadata.{field} must be a string or null",
+            definition_path.display()
+        ));
     }
     Ok(())
 }

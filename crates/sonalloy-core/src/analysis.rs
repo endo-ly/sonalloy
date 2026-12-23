@@ -266,10 +266,10 @@ pub fn analyze_rendered_audio(
     if audio.channels.iter().any(|channel| channel.len() != frames) {
         return Err(AudioAnalysisError::UnequalChannelLengths);
     }
-    if let Some(reference) = options.reference_frequency_hz {
-        if !reference.is_finite() || reference <= 0.0 {
-            return Err(AudioAnalysisError::InvalidReferenceFrequency);
-        }
+    if let Some(reference) = options.reference_frequency_hz
+        && (!reference.is_finite() || reference <= 0.0)
+    {
+        return Err(AudioAnalysisError::InvalidReferenceFrequency);
     }
     let fft_cap = options.max_fft_size.unwrap_or(DEFAULT_MAX_FFT_SIZE);
     if !(MIN_CONFIGURED_FFT_SIZE..=MAX_CONFIGURED_FFT_SIZE).contains(&fft_cap)
@@ -898,16 +898,16 @@ fn spectrum(
             hann.power[bin] >= hann.power[bin - 1] && hann.power[bin] >= hann.power[bin + 1]
         })
         .collect::<Vec<_>>();
-    if candidates.is_empty() && total_energy > 0.0 {
-        if let Some((bin, _)) = hann
+    if candidates.is_empty()
+        && total_energy > 0.0
+        && let Some((bin, _)) = hann
             .power
             .iter()
             .enumerate()
             .skip(1)
             .max_by(|left, right| left.1.total_cmp(right.1))
-        {
-            candidates.push(bin);
-        }
+    {
+        candidates.push(bin);
     }
     candidates.sort_by(|left, right| hann.power[*right].total_cmp(&hann.power[*left]));
     candidates.truncate(MAX_REPORTED_PEAKS);

@@ -78,37 +78,35 @@ pub(super) fn read(path: &Path) -> Result<Index, CliFailure> {
                 ),
             ));
         }
-        if let Some(audio) = &record.audio {
-            if audio.sample_rate == 0
+        if let Some(audio) = &record.audio
+            && (audio.sample_rate == 0
                 || audio.channels == 0
                 || audio
                     .duration_seconds
-                    .is_some_and(|v| !v.is_finite() || v < 0.0)
-            {
-                return Err(failure(
-                    path,
-                    format!("invalid audio metadata: {}", record.relative_path),
-                ));
-            }
+                    .is_some_and(|v| !v.is_finite() || v < 0.0))
+        {
+            return Err(failure(
+                path,
+                format!("invalid audio metadata: {}", record.relative_path),
+            ));
         }
-        if let Some(analysis) = &record.analysis {
-            if !analysis.finite
+        if let Some(analysis) = &record.analysis
+            && (!analysis.finite
                 || record.audio.as_ref().is_none_or(|audio| {
                     audio.sample_rate != analysis.sample_rate
                         || audio.channels != analysis.channels
                         || audio.frames.is_some_and(|frames| {
                             u64::try_from(analysis.frames).ok() != Some(frames)
                         })
-                })
-            {
-                return Err(failure(
-                    path,
-                    format!(
-                        "analysis does not match audio metadata: {}",
-                        record.relative_path
-                    ),
-                ));
-            }
+                }))
+        {
+            return Err(failure(
+                path,
+                format!(
+                    "analysis does not match audio metadata: {}",
+                    record.relative_path
+                ),
+            ));
         }
     }
     Ok(index)

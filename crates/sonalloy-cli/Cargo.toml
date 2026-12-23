@@ -13,7 +13,7 @@ name = "sonalloy"
 path = "src/main.rs"
 
 [dependencies]
-cpal = { version = "=0.18.1", features = ["realtime"] }
+cpal = { version = "=0.18.2", features = ["realtime"] }
 clap = { version = "4.6.4", features = ["derive"] }
 crossbeam-queue = "0.3.13"
 ebur128 = "0.1.10"
@@ -24,7 +24,7 @@ midir = "0.11.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 sonalloy-core = { path = "../sonalloy-core" }
-ureq = { version = "2", features = ["json"] }
+ureq = { version = "3", features = ["json"] }
 flate2 = "1.1.10"
 tar = "0.4.46"
 sha2 = "0.11.0"

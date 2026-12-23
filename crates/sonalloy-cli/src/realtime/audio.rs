@@ -780,7 +780,7 @@ where
     device.build_input_stream(
         config,
         move |data: &[T], _| {
-            if data.len() % channels != 0 {
+            if !data.len().is_multiple_of(channels) {
                 status.set_fatal(FatalStatus::Input);
                 return;
             }
@@ -1500,11 +1500,15 @@ mod tests {
         assert_eq!(engine.process_events.capacity(), process_capacity);
         assert_eq!(engine.status.fatal(), FatalStatus::None);
         assert!(
-            data.chunks_exact(4)
+            data.as_chunks::<4>()
+                .0
+                .iter()
                 .any(|frame| frame[0] != 0.0 || frame[1] != 0.0)
         );
         assert!(
-            data.chunks_exact(4)
+            data.as_chunks::<4>()
+                .0
+                .iter()
                 .all(|frame| frame[2] == 0.0 && frame[3] == 0.0)
         );
     }
