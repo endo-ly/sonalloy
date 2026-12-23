@@ -727,11 +727,11 @@ impl SampleRuntime {
 
     #[allow(clippy::cast_precision_loss)]
     fn read_bounds(&self, position: f64) -> (usize, usize, bool) {
-        if let Some(loop_region) = self.loop_region {
-            if position >= loop_region.start_frame as f64 && position < loop_region.end_frame as f64
-            {
-                return (loop_region.start_frame, loop_region.end_frame, true);
-            }
+        if let Some(loop_region) = self.loop_region
+            && position >= loop_region.start_frame as f64
+            && position < loop_region.end_frame as f64
+        {
+            return (loop_region.start_frame, loop_region.end_frame, true);
         }
         (self.start_frame, self.end_frame, false)
     }

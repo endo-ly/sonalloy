@@ -1563,7 +1563,7 @@ fn phrase_bar<'a>(value: &'a Value, bar: usize, bars: usize, path: &str) -> Resu
     let Some(list) = value.as_array() else {
         return string(value, path);
     };
-    if list.is_empty() || bars % list.len() != 0 {
+    if list.is_empty() || !bars.is_multiple_of(list.len()) {
         return Err(Error::new(
             path,
             "section bars must be a multiple of the phrase length",
@@ -1590,7 +1590,7 @@ fn condition(v: &Value, bar: usize, length: usize, path: &str) -> Result<bool> {
         if even != &Value::Bool(true) {
             return Err(Error::new(path, "even must be true"));
         }
-        return Ok(bar % 2 == 0);
+        return Ok(bar.is_multiple_of(2));
     }
     if let Some(every) = v.get("every") {
         let n = integer(every, path)?;
@@ -1599,7 +1599,7 @@ fn condition(v: &Value, bar: usize, length: usize, path: &str) -> Result<bool> {
         }
         let every =
             usize::try_from(n).map_err(|_| Error::new(path, "bar condition is too large"))?;
-        return Ok(bar % every == 0);
+        return Ok(bar.is_multiple_of(every));
     }
     let bars = array(required(v, "bars", path)?, path)?;
     if bars.is_empty() {

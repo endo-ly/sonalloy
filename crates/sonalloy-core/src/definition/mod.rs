@@ -407,16 +407,16 @@ impl InstrumentDefinition {
                 );
             }
             validate_trigger(&mut diagnostics, &path, layer.trigger);
-            if let Some(group) = &layer.choke_group {
-                if group.trim().is_empty() || layer.trigger.event != LayerTriggerEvent::NoteOn {
-                    diagnostics.push(
-                        Diagnostic::error(
-                            DiagnosticCode::ValueOutOfRange,
-                            "choke_group must be nonempty and requires a note_on trigger",
-                        )
-                        .with_path(format!("{path}.choke_group")),
-                    );
-                }
+            if let Some(group) = &layer.choke_group
+                && (group.trim().is_empty() || layer.trigger.event != LayerTriggerEvent::NoteOn)
+            {
+                diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::ValueOutOfRange,
+                        "choke_group must be nonempty and requires a note_on trigger",
+                    )
+                    .with_path(format!("{path}.choke_group")),
+                );
             }
             validate_range(
                 &mut diagnostics,

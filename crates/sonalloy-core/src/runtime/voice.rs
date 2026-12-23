@@ -1844,10 +1844,10 @@ impl VoiceRuntime {
             if !layer.active {
                 continue;
             }
-            if let Some(frames) = layer.envelope.frames_until_segment_end() {
-                if frames > 0 {
-                    boundary = boundary.min(frames);
-                }
+            if let Some(frames) = layer.envelope.frames_until_segment_end()
+                && frames > 0
+            {
+                boundary = boundary.min(frames);
             }
         }
         if let Some(frames) = self.pitch_glide.frames_until_target() {

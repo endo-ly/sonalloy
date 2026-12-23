@@ -66,16 +66,16 @@ pub(crate) fn validate_metadata(diagnostics: &mut Vec<Diagnostic>, metadata: &In
         }
     }
 
-    if let Some(range) = metadata.recommended_range {
-        if range.min_midi > 127 || range.max_midi > 127 || range.min_midi > range.max_midi {
-            diagnostics.push(
+    if let Some(range) = metadata.recommended_range
+        && (range.min_midi > 127 || range.max_midi > 127 || range.min_midi > range.max_midi)
+    {
+        diagnostics.push(
                 Diagnostic::error(
                     DiagnosticCode::ValueOutOfRange,
                     "recommended_range must contain MIDI notes from 0 to 127 with min_midi at most max_midi",
                 )
                 .with_path("metadata.recommended_range"),
             );
-        }
     }
 }
 

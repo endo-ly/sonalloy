@@ -22,7 +22,7 @@ fn fixture_directory() -> TempDir {
 
 /// Slow square wave keeps fixture audio free of DC while preserving its level.
 fn square(index: usize, amplitude: f32) -> (f32, f32) {
-    let value = if (index / 16) % 2 == 0 {
+    let value = if (index / 16).is_multiple_of(2) {
         amplitude
     } else {
         -amplitude

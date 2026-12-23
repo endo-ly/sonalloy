@@ -728,13 +728,13 @@ fn load_wav_with_channels(
     for byte in digest {
         let _ = write!(actual_hash, "{byte:02x}");
     }
-    if let Some(expected) = &reference.sha256 {
-        if !expected.eq_ignore_ascii_case(&actual_hash) {
-            return Err(AssetError::HashMismatch {
-                expected: expected.clone(),
-                actual: actual_hash,
-            });
-        }
+    if let Some(expected) = &reference.sha256
+        && !expected.eq_ignore_ascii_case(&actual_hash)
+    {
+        return Err(AssetError::HashMismatch {
+            expected: expected.clone(),
+            actual: actual_hash,
+        });
     }
 
     let decoded = decode_wav(&resolved_path)?;
@@ -1006,12 +1006,12 @@ fn open_wav(path: &Path) -> Result<WavSource, AssetError> {
         CODEC_ID_PCM_F64LE | CODEC_ID_PCM_F64BE => Some(64),
         _ => None,
     });
-    if let Some(bits) = bits_per_sample {
-        if !matches!(bits, 16 | 24 | 32 | 64) {
-            return Err(AssetError::Decode(format!(
-                "unsupported WAV bit depth {bits}"
-            )));
-        }
+    if let Some(bits) = bits_per_sample
+        && !matches!(bits, 16 | 24 | 32 | 64)
+    {
+        return Err(AssetError::Decode(format!(
+            "unsupported WAV bit depth {bits}"
+        )));
     }
 
     Ok(WavSource {
@@ -1091,7 +1091,7 @@ fn downmix(
     channels: usize,
     mode: MonoChannelMode,
 ) -> Option<(Vec<f32>, Option<DownmixPhaseWarning>)> {
-    if channels == 0 || samples.is_empty() || samples.len() % channels != 0 {
+    if channels == 0 || samples.is_empty() || !samples.len().is_multiple_of(channels) {
         return None;
     }
     if channels == 1 {
@@ -1103,21 +1103,27 @@ fn downmix(
     match mode {
         MonoChannelMode::Left => Some((
             samples
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|frame| frame[0])
                 .collect::<Vec<_>>(),
             None,
         )),
         MonoChannelMode::Right => Some((
             samples
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|frame| frame[1])
                 .collect::<Vec<_>>(),
             None,
         )),
         MonoChannelMode::Mid => {
             let mono = samples
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|frame| f32::midpoint(frame[0], frame[1]))
                 .collect::<Vec<_>>();
             let correlation = zero_mean_correlation(samples.len() / 2, |index| {

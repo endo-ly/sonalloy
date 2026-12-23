@@ -10,7 +10,7 @@ members = [
 [workspace.package]
 version = "2026.12.12"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 description = "JSON-defined hybrid instrument engine for realtime performance and offline rendering"
 repository = "https://github.com/endo-ly/sonalloy"

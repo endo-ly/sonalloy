@@ -167,21 +167,20 @@ fn ensure_updatable_install() -> Result<(), UpdateError> {
 }
 
 fn new_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECONDS))
-        .build()
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(REQUEST_TIMEOUT_SECONDS)))
+        .build();
+    ureq::Agent::new_with_config(config)
 }
 
-fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::Response, UpdateError> {
+fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, UpdateError> {
     let user_agent = format!("sonalloy/{VERSION}");
-    match agent.get(url).set("User-Agent", &user_agent).call() {
+    match agent.get(url).header("User-Agent", &user_agent).call() {
         Ok(response) => Ok(response),
-        Err(ureq::Error::Status(status, _)) => Err(UpdateError(format!(
+        Err(ureq::Error::StatusCode(status)) => Err(UpdateError(format!(
             "request to {url} failed: HTTP {status}"
         ))),
-        Err(ureq::Error::Transport(transport)) => {
-            Err(UpdateError(format!("request to {url} failed: {transport}")))
-        }
+        Err(error) => Err(UpdateError(format!("request to {url} failed: {error}"))),
     }
 }
 
@@ -191,8 +190,10 @@ fn fetch_latest_release(agent: &ureq::Agent) -> Result<(String, Vec<ReleaseAsset
         "https://api.github.com/repos/{}/releases/latest",
         repository_path()
     );
-    let json: serde_json::Value = get(agent, &url)?
-        .into_json()
+    let mut response = get(agent, &url)?;
+    let json: serde_json::Value = response
+        .body_mut()
+        .read_json()
         .map_err(|error| UpdateError(format!("failed to parse the release response: {error}")))?;
 
     let tag = json["tag_name"]
@@ -248,9 +249,11 @@ fn parse_checksum_line(line: &str) -> Option<(&str, &str)> {
 fn download_archive(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, UpdateError> {
     let response = get(agent, url)?;
     let total = response
-        .header("Content-Length")
+        .headers()
+        .get("Content-Length")
+        .and_then(|length| length.to_str().ok())
         .and_then(|length| length.parse().ok());
-    let mut reader = response.into_reader();
+    let mut reader = response.into_body().into_reader();
 
     let mut bytes = Vec::new();
     let mut buffer = vec![0u8; 64 * 1024];
@@ -292,8 +295,10 @@ fn verify_archive_checksum(
 ) -> Result<(), UpdateError> {
     eprint!("  Verifying checksum... ");
     flush_stderr();
-    let manifest = get(agent, checksum_url)?
-        .into_string()
+    let mut response = get(agent, checksum_url)?;
+    let manifest = response
+        .body_mut()
+        .read_to_string()
         .map_err(|error| UpdateError(format!("failed to read SHA256SUMS.txt: {error}")))?;
 
     let archive_name = archive_url

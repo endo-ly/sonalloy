@@ -208,7 +208,9 @@ mod tests {
         let mut right = left.clone();
         render(&mut runtime, &mut left, &mut right, 1.0, 0.0, 0.5);
         let minimum = left[4_800..]
-            .chunks_exact(64)
+            .as_chunks::<64>()
+            .0
+            .iter()
             .map(|window| {
                 #[allow(clippy::cast_precision_loss)]
                 {

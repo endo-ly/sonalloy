@@ -194,11 +194,10 @@ impl Error {
             .context
             .as_deref()
             .and_then(|context| context.token_location.as_ref())
+            && let Some((line, column)) = source.token_location(&self.path, *offset, token)
         {
-            if let Some((line, column)) = source.token_location(&self.path, *offset, token) {
-                self.line = line;
-                self.column = column;
-            }
+            self.line = line;
+            self.column = column;
         }
         if self.line == 0 {
             let mut path = self.path.as_str();

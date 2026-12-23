@@ -89,16 +89,15 @@ impl SpectralRuntime {
             {
                 return Err(ProcessError::invalid_state());
             }
-            if let Some(source_b) = &compiled.source_b {
-                if !source_b.check_layout()
+            if let Some(source_b) = &compiled.source_b
+                && (!source_b.check_layout()
                     || source_b.sample_rate.total_cmp(&spec.sample_rate)
                         != std::cmp::Ordering::Equal
                     || source_b.fft_size != fft_size
                     || source_b.hop_size != hop_size
-                    || source_b.channels != source.channels
-                {
-                    return Err(ProcessError::invalid_state());
-                }
+                    || source_b.channels != source.channels)
+            {
+                return Err(ProcessError::invalid_state());
             }
             source.channels
         } else {

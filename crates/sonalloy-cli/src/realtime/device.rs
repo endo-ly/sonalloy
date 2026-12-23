@@ -323,13 +323,12 @@ fn choose_config(
     requested_sample_rate: Option<u32>,
     requested_buffer_size: u32,
 ) -> Result<SupportedStreamConfig, DeviceError> {
-    if let Ok(default) = device.default_output_config() {
-        if is_supported_config(&default)
-            && requested_sample_rate.is_none_or(|rate| rate == default.sample_rate())
-            && buffer_is_supported(default.buffer_size(), requested_buffer_size)
-        {
-            return Ok(default);
-        }
+    if let Ok(default) = device.default_output_config()
+        && is_supported_config(&default)
+        && requested_sample_rate.is_none_or(|rate| rate == default.sample_rate())
+        && buffer_is_supported(default.buffer_size(), requested_buffer_size)
+    {
+        return Ok(default);
     }
 
     let ranges = device.supported_output_configs().map_err(|error| {
@@ -374,14 +373,13 @@ fn choose_input_config(
     requested_buffer_size: u32,
     required_channels: usize,
 ) -> Result<SupportedStreamConfig, DeviceError> {
-    if let Ok(default) = device.default_input_config() {
-        if is_supported_input_config(&default)
-            && usize::from(default.channels()) >= required_channels
-            && default.sample_rate() == requested_sample_rate
-            && buffer_is_supported(default.buffer_size(), requested_buffer_size)
-        {
-            return Ok(default);
-        }
+    if let Ok(default) = device.default_input_config()
+        && is_supported_input_config(&default)
+        && usize::from(default.channels()) >= required_channels
+        && default.sample_rate() == requested_sample_rate
+        && buffer_is_supported(default.buffer_size(), requested_buffer_size)
+    {
+        return Ok(default);
     }
 
     let ranges = device.supported_input_configs().map_err(|error| {

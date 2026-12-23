@@ -31,13 +31,11 @@ pub(crate) struct InstrumentBindings {
 
 fn annotate_diagnostics(score: &ScorePlan, diagnostics: &mut [Diagnostic]) {
     for diagnostic in diagnostics {
-        if diagnostic.detail.is_none() {
-            if let Some(path) = diagnostic.path.as_deref() {
-                if path.starts_with("instruments.") || path.starts_with("meta.") {
-                    diagnostic.detail =
-                        Some(score.source_detail(path, &diagnostic.message).to_string());
-                }
-            }
+        if diagnostic.detail.is_none()
+            && let Some(path) = diagnostic.path.as_deref()
+            && (path.starts_with("instruments.") || path.starts_with("meta."))
+        {
+            diagnostic.detail = Some(score.source_detail(path, &diagnostic.message).to_string());
         }
     }
 }
@@ -113,11 +111,10 @@ fn lane_failure(lane: &crate::score::ScoreLane, mut diagnostics: Vec<Diagnostic>
             .and_then(|path| path.strip_prefix("events["))
             .and_then(|path| path.split_once(']'))
             .and_then(|(index, suffix)| index.parse::<usize>().ok().map(|i| (i, suffix.to_owned())))
+            && let Some(source) = lane.sources.get(index)
         {
-            if let Some(source) = lane.sources.get(index) {
-                diagnostic.path = Some(format!("{}{suffix}", source.path));
-                diagnostic.detail=Some(serde_json::json!({"source_type":"score","line":source.line,"column":source.column,"section":source.section,"occurrence":source.occurrence,"bar":source.bar,"step":source.step,"actual":lane.pattern.events[index],"expected":diagnostic.message}).to_string());
-            }
+            diagnostic.path = Some(format!("{}{suffix}", source.path));
+            diagnostic.detail=Some(serde_json::json!({"source_type":"score","line":source.line,"column":source.column,"section":source.section,"occurrence":source.occurrence,"bar":source.bar,"step":source.step,"actual":lane.pattern.events[index],"expected":diagnostic.message}).to_string());
         }
     }
     CliFailure {
@@ -547,27 +544,26 @@ pub(crate) fn prerender_order(demo: &PerformancePlan, required_parts: &[bool]) -
             return;
         }
         required[index] = true;
-        if let Some(source_index) = dependencies[index] {
-            if !rendered[source_index] {
-                mark_required(source_index, dependencies, rendered, required);
-            }
+        if let Some(source_index) = dependencies[index]
+            && !rendered[source_index]
+        {
+            mark_required(source_index, dependencies, rendered, required);
         }
     }
 
     let mut prerender_required = vec![false; demo.parts.len()];
     let mut rendered = vec![false; demo.parts.len()];
     for (index, source_index) in demo.audio_dependencies.iter().enumerate() {
-        if required_parts[index] {
-            if let Some(source_index) = source_index {
-                if !rendered[*source_index] {
-                    mark_required(
-                        *source_index,
-                        &demo.audio_dependencies,
-                        &rendered,
-                        &mut prerender_required,
-                    );
-                }
-            }
+        if required_parts[index]
+            && let Some(source_index) = source_index
+            && !rendered[*source_index]
+        {
+            mark_required(
+                *source_index,
+                &demo.audio_dependencies,
+                &rendered,
+                &mut prerender_required,
+            );
         }
         rendered[index] = true;
     }
@@ -800,22 +796,22 @@ fn validate_lane(
         ));
     }
     for (index, event) in lane.pattern.events.iter().enumerate() {
-        if let MusicalEvent::Note { note, velocity, .. } = event {
-            if !instrument.layers.iter().any(|l| {
+        if let MusicalEvent::Note { note, velocity, .. } = event
+            && !instrument.layers.iter().any(|l| {
                 (l.trigger.key_min..=l.trigger.key_max).contains(note)
                     && (l.trigger.velocity_min..=l.trigger.velocity_max).contains(velocity)
-            }) {
-                return Err(lane_failure(
-                    lane,
-                    vec![
-                        Diagnostic::error(
-                            DiagnosticCode::DefinitionError,
-                            format!("note {note} velocity {velocity} cannot trigger any layer"),
-                        )
-                        .with_path(format!("events[{index}]")),
-                    ],
-                ));
-            }
+            })
+        {
+            return Err(lane_failure(
+                lane,
+                vec![
+                    Diagnostic::error(
+                        DiagnosticCode::DefinitionError,
+                        format!("note {note} velocity {velocity} cannot trigger any layer"),
+                    )
+                    .with_path(format!("events[{index}]")),
+                ],
+            ));
         }
     }
     if let Some(range) = range {
