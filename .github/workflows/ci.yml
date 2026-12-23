@@ -96,8 +96,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cargo-audit
-      - name: Dependency vulnerability scan
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Rust dependency vulnerability scan
         run: cargo audit -D warnings
+      - name: npm dependency vulnerability scan
+        working-directory: tools/music-video
+        run: npm audit --audit-level=low
 
   linux-native-fault-injection:
     runs-on: ubuntu-latest
