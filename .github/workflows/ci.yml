@@ -97,7 +97,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cargo-audit
       - name: Dependency vulnerability scan
-        run: cargo audit
+        run: cargo audit -D warnings
 
   linux-native-fault-injection:
     runs-on: ubuntu-latest

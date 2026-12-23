@@ -22,7 +22,7 @@ realfft = "3.5.0"
 rustfft = "6.4.1"
 
 [dev-dependencies]
-approx = "0.7.0"
+approx = { version = "0.7.0", default-features = false, features = ["array_impl"] }
 tempfile = "3.27.0"
 
 [lints]
