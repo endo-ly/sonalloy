@@ -13,7 +13,7 @@ name = "sonalloy"
 path = "src/main.rs"
 
 [dependencies]
-cpal = { version = "=0.18.1", features = ["realtime"] }
+cpal = { version = "=0.18.2", features = ["realtime"] }
 clap = { version = "4.6.4", features = ["derive"] }
 crossbeam-queue = "0.3.13"
 ebur128 = "0.1.10"
