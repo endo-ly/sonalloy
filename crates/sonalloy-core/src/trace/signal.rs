@@ -69,7 +69,7 @@ pub enum TraceSignalError {
     #[error("the layer has no pitch to trace")]
     UnpitchedLayer,
     /// No route reads such a source, so the runtime has no value for it.
-    #[error("no modulation route uses a source with this id")]
+    #[error("no modulation route uses a source with this id; macros are traced as macro.<id>")]
     UnusedSource,
 }
 

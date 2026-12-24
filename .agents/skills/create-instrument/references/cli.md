@@ -169,7 +169,7 @@ Fileの形式は次のとおりです。
 }
 ```
 
-- `signals[]`の`frames`・`voices`・`values`は同じ長さの列です。`voices`はFile先頭の`voices[]`の番号で、`scope`が`instrument`の信号にはありません。
+- `signals[]`の`frames`・`voices`・`values`は同じ長さの列です。`voices`はFile先頭の`voices[]`の番号で、`scope`が`instrument`の信号にはありません。一度も鳴らなかったLayerの信号は空の列になります。
 - `voices[]`の1要素は、1つのNoteが鳴っている区間です。LegatoではNoteが変わるたびに新しい要素になり、`voice_index`が同じ要素をつなぐと連続した高さになります。
 - `end_frame`は発音の終了を最初に観測したFrameで、終端で鳴っていれば`null`です。助走中に始まったNoteの`start_frame`は0です。
 - `part`は`render score`の楽器IDで、他のコマンドでは`null`です。

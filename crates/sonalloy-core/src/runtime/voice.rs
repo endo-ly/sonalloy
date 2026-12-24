@@ -944,6 +944,9 @@ impl VoiceRuntime {
             tempo_bpm,
             note_id,
         };
+        for (source, state) in compiled.sources.iter().zip(&mut self.source_states) {
+            state.follow_tempo(&source.source, tempo_bpm)?;
+        }
         let mut offset = 0;
         while offset < frames {
             if self.state == VoiceState::Idle {

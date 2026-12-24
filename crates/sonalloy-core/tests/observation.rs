@@ -4,10 +4,10 @@ use std::sync::Arc;
 use approx::assert_relative_eq;
 use serde_json::{Value, json};
 use sonalloy_core::{
-    CompileContext, CompiledInstrument, MusicalTimeMap, OfflineRender, OfflineRenderOutput,
-    ProcessEventKind, ProcessSpec, RenderObservation, RenderRequest, RenderTraceReport,
-    ScheduledEvent, SignalSeries, TraceReport, TraceRequest, TraceSeries, TraceTargets,
-    compile_instrument, render_offline,
+    CompileContext, CompiledInstrument, DEFAULT_TIME_SIGNATURE, MusicalTimeChange, MusicalTimeMap,
+    OfflineRender, OfflineRenderOutput, ProcessEventKind, ProcessSpec, RenderObservation,
+    RenderRequest, RenderTraceReport, ScheduledEvent, SignalSeries, TraceReport, TraceRequest,
+    TraceSeries, TraceTargets, compile_instrument, render_offline,
 };
 
 const SAMPLE_RATE: f64 = 48_000.0;
@@ -440,4 +440,71 @@ fn layer_stems_add_up_to_the_unchanged_mix() {
             }
         }
     }
+}
+
+#[test]
+fn a_tempo_change_inside_a_control_quantum_applies_immediately() {
+    let compiled = compile(
+        &polyphonic(1),
+        &[oscillator_layer("body")],
+        &json!([]),
+        &json!({
+            "sources": [{
+                "type": "lfo", "id": "synced", "waveform": "triangle",
+                "rate": { "value": 1.0, "unit": "per_beat" }, "phase": 0.0, "phase_mode": "reset"
+            }],
+            "routes": [{
+                "source": "synced", "target": "layer.body.tuning",
+                "depth": { "value": 10.0, "unit": "cents" }, "curve": "linear"
+            }]
+        }),
+    );
+    let change_frame = 1_025;
+    let tempo = |absolute_frame, tempo_bpm| MusicalTimeChange {
+        absolute_frame,
+        tempo_bpm,
+        time_signature: DEFAULT_TIME_SIGNATURE,
+    };
+    let output = render_offline(
+        &compiled,
+        &OfflineRender {
+            request: RenderRequest {
+                sample_rate: SAMPLE_RATE,
+                block_size: BLOCK_SIZE,
+                duration_frames: 1_600,
+                tail_frames: 0,
+            },
+            events: &[note_on(0, 1, 60)],
+            musical_time_map: &MusicalTimeMap::new(vec![
+                tempo(0, 60.0),
+                tempo(change_frame, 960.0),
+            ])
+            .expect("tempo map"),
+            external_audio: None,
+        },
+        &RenderObservation {
+            trace: Some(TraceRequest {
+                targets: TraceTargets::Series(vec![
+                    compiled.trace_signal("source.synced").expect("signal"),
+                ]),
+                every_frames: 1_600,
+                start_frame: 0,
+            }),
+            layer_stems: false,
+        },
+    )
+    .expect("render succeeds");
+
+    let Some(TraceReport::Series(series)) = output.trace else {
+        panic!("a series was requested");
+    };
+    // A triangle rises from minus one to one over the first half of its cycle.
+    let values = &series.signals[0].values;
+    let frames_per_beat = 48_000.0;
+    let beats = (1_025.0 + (1_600.0 - 1_025.0) * 16.0) / frames_per_beat;
+    assert_relative_eq!(
+        values[values.len() - 1],
+        4.0 * beats - 1.0,
+        epsilon = 1.0e-3
+    );
 }

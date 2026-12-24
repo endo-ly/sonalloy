@@ -160,7 +160,7 @@ PortamentoはConnected TransitionとHeld Noteへの復帰にだけ適用され�
 | **Base Parameter** | Descriptorで変換したControl値をParameter Smootherへ入れ、各ParameterのSmoothing時間を時定数とする1次IIRでTargetへ近づける。Exponential Smoothingは4 Frameの線形Segmentとして描画するため、Blockの分割方法によらず同じSample値になる |
 | **Route** | 同じTargetについてDefinition順に、Curve後のSourceへDepthを掛けて加算する。`depth_control: "mod_wheel"`があるRouteは、さらに共有Mod Wheelを倍率として使う。Linear TargetはNative Domain、Log2 TargetはOctave Domainで合計し、Targetの定義域に従って適用する |
 | **Parameter Span** | 最大32 Frame単位で全Voiceへ同じ値を渡す。高速なLFO、短いModulation Envelope、Envelope Follower、32 Frame以下のStep、動作中のParameter Smoothing、Analog Driftがあるときは4 Frame単位へ細分化する。Span境界は絶対Frame位置の格子に整列し、細分化の判定も格子の終わりまで保つ。Analog Driftの評価点は4 Frame格子に整列する |
-| **Source Span** | VoiceごとのSourceは、格子またはSource自身の境界（Envelopeの段階やStepの切替など）までを1つの直線で描く。BlockやEventで途中を区切っても同じ直線の一部を使うため、曲線のEnvelopeもBlockの分割方法に依存しない。Note OffとLegatoだけが、その位置から新しい直線を始める |
+| **Source Span** | VoiceごとのSourceは、格子またはSource自身の境界（Envelopeの段階やStepの切替など）までを1つの直線で描く。BlockやEventで途中を区切っても同じ直線の一部を使うため、曲線のEnvelopeもBlockの分割方法に依存しない。Note Off、Legato、Tempo変更だけが、その位置から新しい直線を始める |
 | **Sourceの所属** | `velocity`・`key_tracking`・LFO・Modulation Envelope・Random・MSEG・Step・Sample & Hold・Smooth RandomはVoiceごと。Pitch Bend・Mod Wheel・Aftertouch・Macro・Beat Phase・Bar Phaseは全Voiceで共有するInstrument Source |
 | **Note Off伝播** | Layer ADSR・Operator ADSR・Modulation Envelopeへ伝える。LFOとRandomはVoiceの終了まで保持し、終了時に初期値へ戻す |
 | **Reset** | Base Parameter、Macro、Vector Axis、External Control、Held Note、Portamentoを定義の初期状態へ戻す |

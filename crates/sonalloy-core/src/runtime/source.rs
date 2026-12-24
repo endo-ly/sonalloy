@@ -96,7 +96,7 @@ impl SourceSegment {
 ///
 /// A segment ends at the control grid or at the source's own discontinuity, whichever comes
 /// first. Cutting a segment only consumes part of it, so the source state always advances by
-/// whole segments except when a note event interrupts one.
+/// whole segments except when a note event or a tempo change interrupts one.
 pub(crate) struct SegmentedVoiceSource {
     state: VoiceSourceRuntime,
     segment: Option<SourceSegment>,
@@ -157,6 +157,22 @@ impl SegmentedVoiceSource {
     pub(crate) fn note_off(&mut self, source: &CompiledVoiceSource) -> Result<(), ProcessError> {
         self.interrupt(source)?;
         self.state.note_off();
+        Ok(())
+    }
+
+    /// End a segment that was opened at another tempo.
+    pub(crate) fn follow_tempo(
+        &mut self,
+        source: &CompiledVoiceSource,
+        tempo_bpm: f64,
+    ) -> Result<(), ProcessError> {
+        if self
+            .segment
+            .as_ref()
+            .is_some_and(|segment| segment.timing.tempo_bpm.total_cmp(&tempo_bpm).is_ne())
+        {
+            self.interrupt(source)?;
+        }
         Ok(())
     }
 
