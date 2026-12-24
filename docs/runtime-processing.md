@@ -159,8 +159,7 @@ PortamentoはConnected TransitionとHeld Noteへの復帰にだけ適用され�
 |---|---|
 | **Base Parameter** | Descriptorで変換したControl値をParameter Smootherへ入れ、各ParameterのSmoothing時間を時定数とする1次IIRでTargetへ近づける。Exponential Smoothingは4 Frameの線形Segmentとして描画するため、Blockの分割方法によらず同じSample値になる |
 | **Route** | 同じTargetについてDefinition順に、Curve後のSourceへDepthを掛けて加算する。`depth_control: "mod_wheel"`があるRouteは、さらに共有Mod Wheelを倍率として使う。Linear TargetはNative Domain、Log2 TargetはOctave Domainで合計し、Targetの定義域に従って適用する |
-| **Parameter Span** | 最大32 Frame単位で全Voiceへ同じ値を渡す。高速なLFO、短いModulation Envelope、Envelope Follower、32 Frame以下のStep、動作中のParameter Smoothing、Analog Driftがあるときは4 Frame単位へ細分化する。Span境界は絶対Frame位置の格子に整列し、細分化の判定も格子の終わりまで保つ。Analog Driftの評価点は4 Frame格子に整列する |
-| **Source Span** | VoiceごとのSourceは、格子またはSource自身の境界（Envelopeの段階やStepの切替など）までを1つの直線で描く。BlockやEventで途中を区切っても同じ直線の一部を使うため、曲線のEnvelopeもBlockの分割方法に依存しない。Note Off、Legato、Tempo変更だけが、その位置から新しい直線を始める |
+| **Parameter Span** | 最大32 Frame単位で全Voiceへ同じ値を渡す。高速なLFO、短いModulation Envelope、Envelope Follower、32 Frame以下のStep、動作中のParameter Smoothing、Analog Driftがあるときは4 Frame単位へ細分化する。Span境界とAnalog Driftの評価点は絶対Frame位置の4 Frame格子に整列する |
 | **Sourceの所属** | `velocity`・`key_tracking`・LFO・Modulation Envelope・Random・MSEG・Step・Sample & Hold・Smooth RandomはVoiceごと。Pitch Bend・Mod Wheel・Aftertouch・Macro・Beat Phase・Bar Phaseは全Voiceで共有するInstrument Source |
 | **Note Off伝播** | Layer ADSR・Operator ADSR・Modulation Envelopeへ伝える。LFOとRandomはVoiceの終了まで保持し、終了時に初期値へ戻す |
 | **Reset** | Base Parameter、Macro、Vector Axis、External Control、Held Note、Portamentoを定義の初期状態へ戻す |
@@ -275,17 +274,6 @@ flowchart LR
 - `tempo_bpm`は正の有限値を受け付けます。Tempoと拍子を持つMusical Time Mapを使う場合、変更Frameを跨がないようにBlockを分割し、Beat / Bar位置をProcess Contextへ渡します
 - 最後のBlockは残りFrame数だけ処理するため、余分なSampleはできません
 - Coreは左右のSample列を返し、WAVへの変換はCLIが行います
-
-### 観測
-
-Rendererは、音を作る同じRuntimeから、発音中の値とLayerごとの音を取り出せます。
-
-| 観測 | 取り出し方 |
-|---|---|
-| Trace | 観測するFrameでBlockを区切り、`process`の合間にRuntimeの現在値を読む。値の計算は発音と同じ関数を使う |
-| Layer Stem | Layerの遅延補正とChokeの後、Voice Mixへ加算する位置で記録する。Block分割は増えないため、通常の出力は記録の有無で変わらない |
-
-Layer Stemには、後段の線形な処理であるVoice Stealing時のFade、Voice Headroom、DC Blockerを同じ特性で適用します。先頭から取り除くのはLayer間の遅延補正の分だけで、Voice / Global ProcessorのLatencyは含みません。記録用のBufferはOffline Renderだけが確保します。
 
 ### Musical Time
 
