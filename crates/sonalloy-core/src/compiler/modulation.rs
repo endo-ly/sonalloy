@@ -15,6 +15,10 @@ use crate::runtime::dsp::db_to_linear;
 pub struct SourceHandle(usize);
 
 impl SourceHandle {
+    pub(crate) const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
     /// Return the dense source index.
     #[must_use]
     pub const fn index(self) -> usize {
@@ -27,6 +31,10 @@ impl SourceHandle {
 pub struct InstrumentSourceHandle(usize);
 
 impl InstrumentSourceHandle {
+    pub(crate) const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
     /// Return the dense source index.
     #[must_use]
     pub const fn index(self) -> usize {

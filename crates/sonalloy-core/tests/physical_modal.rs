@@ -8,12 +8,16 @@ use sonalloy_core::{
     InstrumentDefinition, InstrumentProcessor, LayerTriggerEvent, LfoDefinition, LfoWaveform,
     LimiterProcessorDefinition, ModEnvelopeDefinition, ModalDefinition, ModulationCurve,
     ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition,
-    ModulationSourceDefinition, MusicalTimeMap, ParameterUnit, PhysicalExciterDefinition,
-    PhysicalStringDefinition, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind,
-    ProcessSpec, ProcessorDefinition, RenderRequest, ResonatorProcessorDefinition,
-    ReverbProcessorDefinition, ScheduledEvent, TraceRequest, compile_instrument, render_instrument,
-    render_instrument_with_reset, render_instrument_with_trace,
+    ModulationSourceDefinition, MusicalTimeMap, OfflineRender, ParameterUnit,
+    PhysicalExciterDefinition, PhysicalStringDefinition, ProcessBlock, ProcessContext,
+    ProcessEvent, ProcessEventKind, ProcessSpec, ProcessorDefinition, RenderRequest,
+    ResonatorProcessorDefinition, ReverbProcessorDefinition, ScheduledEvent, compile_instrument,
+    render_instrument, render_offline_with_reset,
 };
+
+#[path = "common/trace.rs"]
+mod trace;
+use trace::render_breakdown;
 
 fn reference_definition() -> InstrumentDefinition {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -110,7 +114,7 @@ fn render(
 ) -> sonalloy_core::RenderedAudio {
     let instrument = compile(definition, sample_rate, block_size);
     render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate,
             block_size,
@@ -387,16 +391,19 @@ fn render_is_stable_across_sample_rates_block_sizes_and_reset_repeats() {
     assert_eq!(first, after_reset);
     assert_eq!(first, fresh);
 
-    let (rendered_first, rendered_after_reset) = render_instrument_with_reset(
-        Arc::clone(&instrument),
-        RenderRequest {
-            sample_rate: 48_000.0,
-            block_size: 257,
-            duration_frames: 257,
-            tail_frames: 0,
+    let (rendered_first, rendered_after_reset) = render_offline_with_reset(
+        &instrument,
+        &OfflineRender {
+            request: RenderRequest {
+                sample_rate: 48_000.0,
+                block_size: 257,
+                duration_frames: 257,
+                tail_frames: 0,
+            },
+            events: &[note_on()],
+            musical_time_map: &MusicalTimeMap::constant(120.0).expect("constant tempo"),
+            external_audio: None,
         },
-        &[note_on()],
-        &MusicalTimeMap::constant(120.0).expect("constant tempo"),
     )
     .expect("prepared runtime reset render succeeds");
     assert_eq!(rendered_first.channels, rendered_after_reset.channels);
@@ -446,7 +453,7 @@ fn parameter_changes_are_stable_across_required_block_sizes() {
             },
         ];
         render_instrument(
-            instrument,
+            &instrument,
             RenderRequest {
                 sample_rate: 48_000.0,
                 block_size,
@@ -766,7 +773,7 @@ fn modulation_routes_reach_physical_modal_parameters() {
     let routed_instrument = compile(&definition, 48_000.0, 257);
     let baseline = render(&physical_modal_definition(), 48_000.0, 257, 4_096);
     let routed = render_instrument(
-        routed_instrument,
+        &routed_instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -842,8 +849,8 @@ fn modulation_trace_reports_final_values_for_physical_modal_targets() {
     let decay = instrument
         .parameter_handle("layer.modal.generator.modal_decay")
         .expect("decay handle");
-    let (_, report) = render_instrument_with_trace(
-        instrument,
+    let (_, report) = render_breakdown(
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -857,11 +864,8 @@ fn modulation_trace_reports_final_values_for_physical_modal_targets() {
                 kind: ProcessEventKind::ModWheel { value: 1.0 },
             },
         ],
-        &MusicalTimeMap::constant(120.0).expect("constant tempo"),
-        &TraceRequest {
-            parameters: vec![stiffness, decay],
-            every_frames: 128,
-        },
+        vec![stiffness, decay],
+        128,
     )
     .expect("trace render succeeds");
 
@@ -908,7 +912,7 @@ fn polyphony_stealing_and_note_off_trigger_keep_physical_layers_finite() {
     definition.layers[1].trigger.event = sonalloy_core::LayerTriggerEvent::NoteOff;
     let instrument = compile(&definition, 48_000.0, 257);
     let audio = render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -983,7 +987,7 @@ fn note_off_trigger_starts_a_modal_exciter() {
     });
     let instrument = compile(&definition, 48_000.0, 257);
     let audio = render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,

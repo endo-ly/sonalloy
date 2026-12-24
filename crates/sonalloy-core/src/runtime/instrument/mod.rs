@@ -5,12 +5,10 @@ use crate::compiler::{
     CompiledProcessorKind, CompiledSampleHold, CompiledStep, CompiledVoiceSource,
 };
 use crate::definition::LfoPhaseMode;
-use crate::parameter::{ParameterHandle, ParameterOwner};
 use crate::process::{
     InstrumentProcessor, ProcessBlock, ProcessContext, ProcessError, ProcessSpec, TransportState,
     clear_output,
 };
-use crate::trace::{TraceObservation, TraceVoice, TraceVoiceState};
 
 use super::external_audio::EnvelopeFollowerRuntime;
 use super::external_audio::ExternalAudioBlock;
@@ -23,11 +21,14 @@ use super::smoothing::{
     rounded_frame_count,
 };
 use super::source::{ceil_boundary_frames, lfo_value, rate_per_second};
+use super::stem::LayerStemCapture;
 use super::voice::{PreparedLayerSelection, VoiceRuntime, VoiceState};
 mod event;
 mod lifecycle;
 mod trace;
+pub(crate) use trace::TracedVoice;
 
+pub(super) use lifecycle::GLOBAL_DC_BLOCKER_CUTOFF_HZ;
 pub use lifecycle::{
     GenerationId, InstrumentRuntime, MAX_LIVE_GENERATIONS, PrepareUpdateError,
     PreparedInstrumentUpdate, PublishError, PublishOutcome, ReactivationReason,
@@ -68,6 +69,16 @@ struct HeldNote {
     velocity: u8,
 }
 
+/// Control quantum in effect until the next frame of its own grid.
+///
+/// Conditions that select the quantum can change between grid frames. Keeping the choice until
+/// the grid makes it independent of how the host splits blocks.
+#[derive(Default)]
+struct ControlQuantum {
+    frames: usize,
+    valid: std::ops::Range<u64>,
+}
+
 struct RuntimeScratch {
     layer_mono: Vec<f32>,
     layer_left: Vec<f32>,
@@ -92,6 +103,7 @@ pub(crate) struct RuntimeGeneration {
     aftertouch: ExponentialSmoother,
     free_run_lfo_phases: Vec<f64>,
     quantum_triggers: QuantumTriggers,
+    control_quantum: ControlQuantum,
     free_run_lfo_spans: Vec<Option<ValueSpan>>,
     free_run_lfo_segments: Vec<SpanSegmenter>,
     sustain_down: bool,
@@ -102,6 +114,7 @@ pub(crate) struct RuntimeGeneration {
     spec: Option<ProcessSpec>,
     absolute_frame: u64,
     instrument_source_states: Vec<Option<EnvelopeFollowerRuntime>>,
+    layer_stems: Option<LayerStemCapture>,
 }
 
 impl RuntimeGeneration {
@@ -159,6 +172,7 @@ impl RuntimeGeneration {
             aftertouch: ExponentialSmoother::new(0.0),
             free_run_lfo_phases: Vec::new(),
             quantum_triggers: QuantumTriggers::default(),
+            control_quantum: ControlQuantum::default(),
             free_run_lfo_spans: Vec::new(),
             free_run_lfo_segments: Vec::new(),
             sustain_down: false,
@@ -169,6 +183,7 @@ impl RuntimeGeneration {
             spec: None,
             absolute_frame: 0,
             instrument_source_states: Vec::new(),
+            layer_stems: None,
         }
     }
 
@@ -221,92 +236,6 @@ impl RuntimeGeneration {
         self.voices.get(index).map(VoiceRuntime::state)
     }
 
-    pub(crate) fn trace_snapshots(
-        &self,
-        handles: &[ParameterHandle],
-        frame: u64,
-        sample_rate: f64,
-        context: ProcessContext,
-    ) -> Result<Vec<(ParameterHandle, TraceObservation)>, ProcessError> {
-        let mut observations = Vec::new();
-        for &handle in handles {
-            let descriptor = self.compiled.parameter_descriptor(handle).ok_or(
-                ProcessError::ParameterHandleOutOfRange {
-                    handle: handle.index(),
-                },
-            )?;
-            let layer_owned = matches!(
-                descriptor.owner,
-                ParameterOwner::Layer { .. }
-                    | ParameterOwner::LayerGenerator { .. }
-                    | ParameterOwner::LayerProcessor { .. }
-            );
-            let layer_index = match descriptor.owner {
-                ParameterOwner::Layer { definition_index }
-                | ParameterOwner::LayerGenerator { definition_index }
-                | ParameterOwner::LayerProcessor {
-                    definition_index, ..
-                } => self
-                    .compiled
-                    .layers
-                    .iter()
-                    .position(|layer| layer.definition_index == definition_index),
-                ParameterOwner::VoiceProcessor { .. }
-                | ParameterOwner::GlobalProcessor { .. }
-                | ParameterOwner::Macro { .. }
-                | ParameterOwner::VectorAxis { .. } => None,
-            };
-            if layer_owned && layer_index.is_none() {
-                continue;
-            }
-            if matches!(
-                descriptor.owner,
-                ParameterOwner::GlobalProcessor { .. } | ParameterOwner::Macro { .. }
-            ) {
-                observations.push((
-                    handle,
-                    self.trace_observation(handle, frame, sample_rate, context, None, None)?,
-                ));
-                continue;
-            }
-            for (voice_index, voice) in self.voices.iter().chain(&self.drain_voices).enumerate() {
-                let Some((note_id, note_number, velocity, state)) = voice.trace_identity() else {
-                    continue;
-                };
-                if let Some(layer_index) = layer_index
-                    && !voice.trace_layer_active(layer_index)
-                {
-                    continue;
-                }
-                let trace_state = match state {
-                    VoiceState::Active => TraceVoiceState::Active,
-                    VoiceState::Releasing => TraceVoiceState::Releasing,
-                    VoiceState::FadingOut => TraceVoiceState::FadingOut,
-                    VoiceState::Idle => continue,
-                };
-                let voice_info = TraceVoice {
-                    index: voice_index,
-                    note_id,
-                    note_number,
-                    velocity,
-                    state: trace_state,
-                };
-                observations.push((
-                    handle,
-                    self.trace_observation(
-                        handle,
-                        frame,
-                        sample_rate,
-                        context,
-                        Some(voice_info),
-                        Some(voice),
-                    )?,
-                ));
-            }
-        }
-        Ok(observations)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_range(
         voices: &mut [VoiceRuntime],
@@ -321,10 +250,12 @@ impl RuntimeGeneration {
         start: usize,
         end: usize,
         absolute_frame: u64,
+        quantum_frames: usize,
         sample_rate: f64,
         tempo_bpm: f64,
         free_run_lfo_spans: &[Option<ValueSpan>],
         shared: SharedParameterSpan<'_>,
+        mut layer_stems: Option<&mut LayerStemCapture>,
     ) -> Result<(), ProcessError> {
         if start >= end {
             return Ok(());
@@ -350,6 +281,7 @@ impl RuntimeGeneration {
                 voice.render_span(
                     frames,
                     absolute_frame,
+                    quantum_frames,
                     sample_rate,
                     tempo_bpm,
                     compiled,
@@ -360,6 +292,7 @@ impl RuntimeGeneration {
                     &mut layer_right[..frames],
                     &mut voice_left[..frames],
                     &mut voice_right[..frames],
+                    layer_stems.as_deref_mut(),
                 )?;
                 for index in 0..frames {
                     left[index] += voice_left[index];
@@ -398,7 +331,7 @@ impl RuntimeGeneration {
     }
 
     pub(crate) fn next_span_end(
-        &self,
+        &mut self,
         block: &ProcessBlock<'_>,
         cursor: usize,
         event_index: usize,
@@ -413,12 +346,21 @@ impl RuntimeGeneration {
             .absolute_frame
             .checked_add(cursor as u64)
             .ok_or(ProcessError::FrameOverflow)?;
-        let quantum = self.active_quantum_frames(
-            block.context.tempo_bpm,
-            spec.sample_rate,
-            !block.input.is_empty(),
-        ) as u64;
-        let remaining_in_quantum = usize::try_from(quantum - (absolute % quantum))
+        if !self.control_quantum.valid.contains(&absolute) {
+            let frames = self.active_quantum_frames(
+                block.context.tempo_bpm,
+                spec.sample_rate,
+                !block.input.is_empty(),
+            );
+            let grid_end = absolute
+                .checked_add(frames as u64 - absolute % frames as u64)
+                .ok_or(ProcessError::FrameOverflow)?;
+            self.control_quantum = ControlQuantum {
+                frames,
+                valid: absolute..grid_end,
+            };
+        }
+        let remaining_in_quantum = usize::try_from(self.control_quantum.valid.end - absolute)
             .map_err(|_| ProcessError::FrameOverflow)?;
         end = end.min(cursor + remaining_in_quantum);
         if let Some(remaining) = self
@@ -448,6 +390,7 @@ impl RuntimeGeneration {
         accept_parameter_changes: bool,
     ) -> Result<(), ProcessError> {
         self.absolute_frame = absolute_frame;
+        self.control_quantum = ControlQuantum::default();
         for event in events {
             if let Err(error) = self.apply_event(
                 event.kind,
@@ -462,7 +405,7 @@ impl RuntimeGeneration {
         Ok(())
     }
 
-    pub(crate) fn active_quantum_frames(
+    fn active_quantum_frames(
         &self,
         tempo_bpm: f64,
         sample_rate: f64,
@@ -570,10 +513,12 @@ impl RuntimeGeneration {
                 start,
                 end,
                 context.absolute_frame + start as u64,
+                self.control_quantum.frames,
                 spec.sample_rate,
                 context.tempo_bpm,
                 &self.free_run_lfo_spans,
                 shared,
+                self.layer_stems.as_mut(),
             )?;
             self.absolute_frame = context
                 .absolute_frame
@@ -1099,7 +1044,9 @@ impl RuntimeGeneration {
         self.global_targets.clear();
         self.round_robin_counters.clear();
         self.absolute_frame = 0;
+        self.control_quantum = ControlQuantum::default();
         self.instrument_source_states.clear();
+        self.layer_stems = None;
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1438,6 +1385,7 @@ impl InstrumentProcessor for RuntimeGeneration {
             counters.fill(0);
         }
         self.absolute_frame = 0;
+        self.control_quantum = ControlQuantum::default();
         Ok(())
     }
 
@@ -1627,13 +1575,15 @@ pub(crate) mod tests {
             time_signature: crate::process::DEFAULT_TIME_SIGNATURE,
             transport_state: crate::process::TransportState::Playing,
         };
-        let (_, observation) = runtime
-            .trace_snapshots(&[handle], frame, 48_000.0, context)
-            .expect("trace source")
-            .into_iter()
-            .next()
-            .expect("voice observation");
-        observation.routes.first().expect("source route").raw
+        let mut observations = Vec::new();
+        runtime
+            .trace_parameter(handle, frame, context, &mut observations)
+            .expect("trace source");
+        observations
+            .first()
+            .and_then(|observation| observation.routes.first())
+            .expect("source route")
+            .raw
     }
 
     #[test]

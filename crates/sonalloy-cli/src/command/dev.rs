@@ -84,6 +84,8 @@ fn render_sine_command(args: &RenderSineArgs) -> Result<SuccessReport, CliFailur
         diagnostics: Vec::new(),
         analysis: None,
         trace: None,
+        trace_output: None,
+        layer_stems: Vec::new(),
         reset_comparison: None,
     })
 }

@@ -1,7 +1,7 @@
 use crate::compiler::{
     CompiledAnalogDrift, CompiledGenerator, CompiledInstrument, CompiledLayer, CompiledProcessor,
-    CompiledProcessorKind, CompiledSourceRef, CompiledVoiceSource, GeneratorOutputMode,
-    SourceHandle, cents_to_ratio,
+    CompiledProcessorKind, CompiledSourceRef, GeneratorOutputMode, SourceHandle, cents_to_ratio,
+    midi_note_frequency,
 };
 use crate::definition::FILTER_CUTOFF_HZ_MIN;
 use crate::process::{NoteId, ProcessError, ProcessSpec};
@@ -18,7 +18,8 @@ use super::modulation::{
 use super::processor::{LayerProcessorChain, ProcessorTargetSpan, StereoProcessorChain};
 use super::random::{bipolar_f32, splitmix64_finalizer};
 use super::smoothing::{CONTROL_SEGMENT_FRAMES, Smoother, rounded_frame_count};
-use super::source::VoiceSourceRuntime;
+use super::source::{SegmentedVoiceSource, SourceTiming};
+use super::stem::LayerStemCapture;
 
 const ESTIMATED_LEVEL_TAU_SECONDS: f64 = 0.030;
 /// Initial phase offset that decorrelates the filter drift from the pitch drift.
@@ -109,10 +110,7 @@ impl AnalogDriftRuntime {
             };
         }
         if self.segment_remaining == 0 {
-            let quantum = CONTROL_SEGMENT_FRAMES as u64;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let to_grid = (quantum - (absolute_frame % quantum)) as usize;
-            self.segment_remaining = to_grid;
+            self.segment_remaining = frames_to_grid(absolute_frame, CONTROL_SEGMENT_FRAMES);
             self.pitch_value = drift_value(
                 compiled.seed,
                 self.voice_slot,
@@ -432,10 +430,8 @@ impl LayerRuntime {
         &mut self,
         frames: usize,
         note_number: u8,
-        tuning_start: f32,
-        tuning_end: f32,
-        pitch_glide_start: f32,
-        pitch_glide_end: f32,
+        pitch_offset_start: f32,
+        pitch_offset_end: f32,
         sample_rate: f64,
         tempo_bpm: f64,
         targets: &LayerGeneratorTargetSpan,
@@ -446,10 +442,8 @@ impl LayerRuntime {
         self.generator.render(
             frames,
             note_number,
-            tuning_start,
-            tuning_end,
-            pitch_glide_start,
-            pitch_glide_end,
+            pitch_offset_start,
+            pitch_offset_end,
             sample_rate,
             tempo_bpm,
             targets,
@@ -457,6 +451,15 @@ impl LayerRuntime {
             left,
             right,
         )
+    }
+
+    /// Combine every pitch deviation, in cents, that the generator applies to its note.
+    fn pitch_offset_cents(&self, tuning: f32, drift: f32, glide: f32) -> f32 {
+        if self.generator.follows_glide() {
+            tuning + drift + glide
+        } else {
+            tuning + drift
+        }
     }
 
     fn retrigger(
@@ -526,7 +529,7 @@ pub(crate) struct VoiceRuntime {
     sample_rate: f64,
     layers: Vec<LayerRuntime>,
     processors: StereoProcessorChain,
-    source_states: Vec<VoiceSourceRuntime>,
+    source_states: Vec<SegmentedVoiceSource>,
     source_spans: Vec<ValueSpan>,
     targets: VoiceTargetScratch,
     fade_out_total: usize,
@@ -555,7 +558,7 @@ impl VoiceRuntime {
         let source_states = compiled
             .sources
             .iter()
-            .map(|source| VoiceSourceRuntime::new(&source.source))
+            .map(|source| SegmentedVoiceSource::new(&source.source))
             .collect::<Vec<_>>();
         let source_spans = vec![ValueSpan::linear(0.0, 0.0); compiled.sources.len()];
         Ok(Self {
@@ -630,6 +633,26 @@ impl VoiceRuntime {
         self.note_id == Some(note_id)
     }
 
+    /// Return the note frequency including Portamento.
+    pub(crate) fn pitch_hz(&self) -> f32 {
+        midi_note_frequency(self.note_number, cents_to_ratio(self.pitch_glide.current()))
+    }
+
+    /// Return the frequency requested from a layer's generator for the given Layer Tuning.
+    ///
+    /// The result is `None` while the layer is silent or plays a zone with a fixed pitch.
+    pub(crate) fn layer_pitch_hz(&self, index: usize, tuning_cents: f32) -> Option<f32> {
+        let layer = self.layers.get(index)?;
+        (layer.active && layer.generator.follows_glide()).then(|| {
+            let offset = layer.pitch_offset_cents(
+                tuning_cents,
+                self.pitch_drift.end,
+                self.pitch_glide.current(),
+            );
+            midi_note_frequency(self.note_number, cents_to_ratio(offset))
+        })
+    }
+
     pub(crate) fn portamento_offset_cents(&self) -> f32 {
         self.pitch_glide.current()
     }
@@ -665,15 +688,9 @@ impl VoiceRuntime {
         handle: SourceHandle,
     ) -> Option<f32> {
         let definition = &compiled.sources.get(handle.index())?.source;
-        let state = self.source_states.get(handle.index())?;
-        match (definition, state) {
-            (CompiledVoiceSource::Velocity, VoiceSourceRuntime::Velocity(value))
-            | (CompiledVoiceSource::KeyTracking, VoiceSourceRuntime::KeyTracking(value))
-            | (CompiledVoiceSource::Random(_), VoiceSourceRuntime::Random(value)) => {
-                Some(value.current())
-            }
-            _ => state.current_value(definition),
-        }
+        self.source_states
+            .get(handle.index())?
+            .current_value(definition)
     }
 
     /// Fade out the sounding note and cancel it when its key is choked.
@@ -727,7 +744,7 @@ impl VoiceRuntime {
                 request.note_number,
                 request.velocity,
                 self.sample_rate,
-            );
+            )?;
         }
         Ok(())
     }
@@ -781,14 +798,14 @@ impl VoiceRuntime {
         self.sustain_held = false;
         self.state = VoiceState::Active;
         for (source, state) in compiled.sources.iter().zip(&mut self.source_states) {
-            state.retrigger(&source.source, request.note_id);
+            state.retrigger(&source.source, request.note_id)?;
             state.transition_note(
                 &source.source,
                 request.note_id,
                 request.note_number,
                 request.velocity,
                 self.sample_rate,
-            );
+            )?;
         }
         let target_offset = current_pitch - f32::from(request.note_number) * 100.0;
         self.pitch_glide.reset(target_offset);
@@ -862,8 +879,8 @@ impl VoiceRuntime {
                 layer.start_armed(note, compiled_layer)?;
             }
         }
-        for state in &mut self.source_states {
-            state.note_off();
+        for (source, state) in compiled.sources.iter().zip(&mut self.source_states) {
+            state.note_off(&source.source)?;
         }
         self.key_down = false;
         self.sustain_held = false;
@@ -876,6 +893,7 @@ impl VoiceRuntime {
         &mut self,
         frames: usize,
         absolute_frame: u64,
+        quantum_frames: usize,
         sample_rate: f64,
         tempo_bpm: f64,
         compiled: &CompiledInstrument,
@@ -886,6 +904,7 @@ impl VoiceRuntime {
         layer_right: &mut [f32],
         voice_left: &mut [f32],
         voice_right: &mut [f32],
+        mut layer_stems: Option<&mut LayerStemCapture>,
     ) -> Result<(), ProcessError> {
         if frames == 0 {
             return Ok(());
@@ -920,13 +939,21 @@ impl VoiceRuntime {
             return Ok(());
         }
         let note_id = self.note_id.unwrap_or_default();
+        let timing = SourceTiming {
+            sample_rate,
+            tempo_bpm,
+            note_id,
+        };
+        for (source, state) in compiled.sources.iter().zip(&mut self.source_states) {
+            state.follow_tempo(&source.source, tempo_bpm)?;
+        }
         let mut offset = 0;
         while offset < frames {
             if self.state == VoiceState::Idle {
                 break;
             }
             let mut chunk =
-                self.next_voice_boundary(compiled, frames - offset, sample_rate, tempo_bpm);
+                self.next_voice_boundary(compiled, free_run_lfo_spans, frames - offset, timing);
             if !self.has_active_layer() && self.voice_processor_tail_remaining > 0 {
                 chunk = chunk.min(self.voice_processor_tail_remaining);
             }
@@ -952,7 +979,13 @@ impl VoiceRuntime {
                 cents_to_ratio(drift.filter_cents.end),
             );
             let subspan = shared.subspan(offset, chunk);
-            self.advance_source_spans(compiled, chunk, sample_rate, tempo_bpm, free_run_lfo_spans)?;
+            self.advance_source_spans(
+                compiled,
+                chunk,
+                frames_to_grid(absolute_frame + offset as u64, quantum_frames),
+                timing,
+                free_run_lfo_spans,
+            )?;
             let (pitch_start, pitch_end) = self.pitch_glide.span(chunk);
             self.pitch_glide_span = ValueSpan::linear(pitch_start, pitch_end);
             self.evaluate_targets(compiled, subspan)?;
@@ -965,16 +998,17 @@ impl VoiceRuntime {
                 &mut layer_right[offset..offset + chunk],
                 &mut voice_left[offset..offset + chunk],
                 &mut voice_right[offset..offset + chunk],
+                absolute_frame + offset as u64,
+                layer_stems.as_deref_mut(),
             )?;
             if self.state == VoiceState::FadingOut {
-                for index in offset..offset + chunk {
-                    #[allow(clippy::cast_precision_loss)]
-                    let gain =
-                        cosine_fade_gain(self.fade_out_remaining as f64, self.fade_out_total);
-                    voice_left[index] *= gain;
-                    voice_right[index] *= gain;
-                    self.fade_out_remaining = self.fade_out_remaining.saturating_sub(1);
+                let fade_out = Some((self.fade_out_remaining, self.fade_out_total));
+                for frame in 0..chunk {
+                    let gain = fade_out_gain(fade_out, frame);
+                    voice_left[offset + frame] *= gain;
+                    voice_right[offset + frame] *= gain;
                 }
+                self.fade_out_remaining = self.fade_out_remaining.saturating_sub(chunk);
             }
             for index in offset..offset + chunk {
                 let sample_peak = voice_left[index].abs().max(voice_right[index].abs());
@@ -1084,10 +1118,14 @@ impl VoiceRuntime {
         layer_right: &mut [f32],
         voice_left: &mut [f32],
         voice_right: &mut [f32],
+        absolute_frame: u64,
+        mut layer_stems: Option<&mut LayerStemCapture>,
     ) -> Result<(), ProcessError> {
         voice_left[..frames].fill(0.0);
         voice_right[..frames].fill(0.0);
         let has_active_layer = self.has_active_layer();
+        let fade_out = (self.state == VoiceState::FadingOut)
+            .then_some((self.fade_out_remaining, self.fade_out_total));
         let targets = &self.targets;
         for (index, layer) in self.layers.iter_mut().enumerate() {
             if !layer.active && !layer.delay.has_pending() {
@@ -1102,10 +1140,16 @@ impl VoiceRuntime {
                 let finished = layer.render_source(
                     frames,
                     self.note_number,
-                    target.tuning.start + self.pitch_drift.start,
-                    target.tuning.end + self.pitch_drift.end,
-                    self.pitch_glide_span.start,
-                    self.pitch_glide_span.end,
+                    layer.pitch_offset_cents(
+                        target.tuning.start,
+                        self.pitch_drift.start,
+                        self.pitch_glide_span.start,
+                    ),
+                    layer.pitch_offset_cents(
+                        target.tuning.end,
+                        self.pitch_drift.end,
+                        self.pitch_glide_span.end,
+                    ),
                     sample_rate,
                     tempo_bpm,
                     &target.generator,
@@ -1131,6 +1175,14 @@ impl VoiceRuntime {
             let mut gain = linear_gain_span(target.gain, target.gain_weight).stepper(frames);
             let mut mono_pan = MonoPanStepper::new(target.pan, frames);
             let mut stereo_pan = StereoPanStepper::new(target.pan, frames);
+            let mut stem = match layer_stems.as_deref_mut() {
+                Some(stems) => Some(
+                    stems
+                        .span(index, absolute_frame, frames)
+                        .ok_or_else(ProcessError::invalid_state)?,
+                ),
+                None => None,
+            };
             for frame in 0..frames {
                 let (input_left, input_right) = if was_active {
                     let envelope = layer.envelope.next_sample();
@@ -1157,6 +1209,11 @@ impl VoiceRuntime {
                 let choke_gain = layer.choke_gain.next_gain();
                 voice_left[frame] += output_left * choke_gain;
                 voice_right[frame] += output_right * choke_gain;
+                if let Some([stem_left, stem_right]) = &mut stem {
+                    let gain = choke_gain * fade_out_gain(fade_out, frame);
+                    stem_left[frame] += output_left * gain;
+                    stem_right[frame] += output_right * gain;
+                }
                 if layer.choking && layer.choke_gain.frames_until_target().is_none() {
                     layer.active = false;
                     layer.delay.reset();
@@ -1251,11 +1308,10 @@ impl VoiceRuntime {
         &mut self,
         compiled: &CompiledInstrument,
         frames: usize,
-        sample_rate: f64,
-        tempo_bpm: f64,
+        to_grid: usize,
+        timing: SourceTiming,
         free_run_lfo_spans: &[Option<ValueSpan>],
     ) -> Result<(), ProcessError> {
-        let note_id = self.note_id.unwrap_or_default();
         for (index, (((source, state), span), used)) in compiled
             .sources
             .iter()
@@ -1269,11 +1325,10 @@ impl VoiceRuntime {
                 continue;
             }
             if let Some(shared) = free_run_lfo_spans[index] {
-                state.set_lfo_phase(shared.start);
                 *span = shared;
                 continue;
             }
-            *span = state.advance(&source.source, frames, sample_rate, tempo_bpm, note_id)?;
+            *span = state.advance(&source.source, frames, to_grid, timing)?;
         }
         Ok(())
     }
@@ -1832,9 +1887,9 @@ impl VoiceRuntime {
     fn next_voice_boundary(
         &self,
         compiled: &CompiledInstrument,
+        free_run_lfo_spans: &[Option<ValueSpan>],
         remaining: usize,
-        sample_rate: f64,
-        tempo_bpm: f64,
+        timing: SourceTiming,
     ) -> usize {
         let mut boundary = remaining;
         for layer in &self.layers {
@@ -1853,23 +1908,36 @@ impl VoiceRuntime {
         if let Some(frames) = self.pitch_glide.frames_until_target() {
             boundary = boundary.min(frames);
         }
-        for ((source, state), used) in compiled
+        for (((source, state), used), free_run) in compiled
             .sources
             .iter()
             .zip(&self.source_states)
             .zip(&compiled.used_voice_sources)
+            .zip(free_run_lfo_spans)
         {
-            if !*used {
-                continue;
-            }
-            if let Some(frames) =
-                state.frames_until_boundary(&source.source, sample_rate, tempo_bpm, remaining)
-            {
-                boundary = boundary.min(frames);
+            if *used && free_run.is_none() {
+                boundary = boundary.min(state.frames_until_knot(&source.source, timing, remaining));
             }
         }
         boundary.max(1).min(remaining)
     }
+}
+
+/// Return the gain `frame` frames into a span of a stolen voice's fade, given the frames that
+/// remained at the span start and the fade length. A voice that is not fading keeps unity gain.
+fn fade_out_gain(fade_out: Option<(usize, usize)>, frame: usize) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    fade_out.map_or(1.0, |(remaining, total)| {
+        cosine_fade_gain(remaining.saturating_sub(frame) as f64, total)
+    })
+}
+
+/// Frames from an absolute position to the next multiple of the control quantum.
+fn frames_to_grid(absolute_frame: u64, quantum_frames: usize) -> usize {
+    let quantum = quantum_frames as u64;
+    #[allow(clippy::cast_possible_truncation)]
+    let to_grid = (quantum - absolute_frame % quantum) as usize;
+    to_grid
 }
 
 /// Frames still buffered inside the voice processor chain when every layer has finished.

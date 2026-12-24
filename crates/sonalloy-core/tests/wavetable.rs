@@ -177,7 +177,7 @@ fn render(
 ) -> sonalloy_core::RenderedAudio {
     let compiled = compile(definition, base_dir, block_size);
     render_instrument(
-        compiled,
+        &compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size,
@@ -277,7 +277,7 @@ fn wavetable_compiles_band_tables_and_renders_at_the_correct_pitch() {
             .any(|sample| sample.abs() > 0.01)
     );
     let pitch_audio = render_instrument(
-        compiled,
+        &compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -417,7 +417,7 @@ fn wavetable_position_and_unison_change_the_compiled_output_mode_and_signal() {
         0.010
     );
     let audio = render_instrument(
-        compiled,
+        &compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,

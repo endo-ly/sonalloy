@@ -7,12 +7,12 @@ use std::sync::Arc;
 use approx::assert_relative_eq;
 use sonalloy_core::{
     AdsrDefinition, AssetReference, CompileContext, DiagnosticCode, GeneratorDefinition,
-    InstrumentDefinition, InstrumentProcessor, MusicalTimeChange, MusicalTimeMap, ProcessBlock,
-    ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec, RenderRequest,
-    SamplePlaybackDirection, SampleRegionDefinition, ScheduledEvent, WaveSequenceDefinition,
-    WaveSequenceDirection, WaveSequenceDurationDefinition, WaveSequenceStepDefinition,
-    WaveSequenceStepPlayback, compile_instrument, render_instrument,
-    render_instrument_with_musical_time_map,
+    InstrumentDefinition, InstrumentProcessor, MusicalTimeChange, MusicalTimeMap, OfflineRender,
+    ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec, RenderObservation,
+    RenderRequest, SamplePlaybackDirection, SampleRegionDefinition, ScheduledEvent,
+    WaveSequenceDefinition, WaveSequenceDirection, WaveSequenceDurationDefinition,
+    WaveSequenceStepDefinition, WaveSequenceStepPlayback, compile_instrument, render_instrument,
+    render_offline,
 };
 use tempfile::TempDir;
 
@@ -186,7 +186,7 @@ fn render_at_sample_rate(
     sample_rate: f64,
 ) -> sonalloy_core::RenderedAudio {
     render_instrument(
-        compile_at_sample_rate(definition, base_dir, block_size, sample_rate),
+        &compile_at_sample_rate(definition, base_dir, block_size, sample_rate),
         RenderRequest {
             sample_rate,
             block_size,
@@ -616,25 +616,30 @@ fn wave_sequence_beats_follow_tempo_changes_without_restarting_the_step() {
         },
     ])
     .expect("tempo map");
-    let audio = render_instrument_with_musical_time_map(
-        compiled,
-        RenderRequest {
-            sample_rate: 48_000.0,
-            block_size: 257,
-            duration_frames: 40_000,
-            tail_frames: 0,
-        },
-        &[ScheduledEvent {
-            absolute_frame: 0,
-            kind: ProcessEventKind::NoteOn {
-                note_id: 1,
-                note_number: 60,
-                velocity: 100,
+    let audio = render_offline(
+        &compiled,
+        &OfflineRender {
+            request: RenderRequest {
+                sample_rate: 48_000.0,
+                block_size: 257,
+                duration_frames: 40_000,
+                tail_frames: 0,
             },
-        }],
-        &musical_time_map,
+            events: &[ScheduledEvent {
+                absolute_frame: 0,
+                kind: ProcessEventKind::NoteOn {
+                    note_id: 1,
+                    note_number: 60,
+                    velocity: 100,
+                },
+            }],
+            musical_time_map: &musical_time_map,
+            external_audio: None,
+        },
+        &RenderObservation::default(),
     )
-    .expect("tempo-aware sequence render");
+    .expect("tempo-aware sequence render")
+    .audio;
     assert_relative_eq!(
         rms(&audio.channels[0][34_950..35_000]),
         0.13,

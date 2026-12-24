@@ -776,11 +776,11 @@ mod tests {
             .expect("target");
         for wheel in [0.0, 0.5, 1.0] {
             runtime.mod_wheel.reset(wheel);
-            let observations = runtime
-                .trace_snapshots(
-                    &[parameter],
+            let mut observations = Vec::new();
+            runtime
+                .trace_parameter(
+                    parameter,
                     64,
-                    48_000.0,
                     crate::process::ProcessContext {
                         absolute_frame: 64,
                         tempo_bpm: 120.0,
@@ -789,9 +789,10 @@ mod tests {
                         time_signature: crate::process::DEFAULT_TIME_SIGNATURE,
                         transport_state: crate::process::TransportState::Playing,
                     },
+                    &mut observations,
                 )
                 .expect("trace");
-            let route = &observations[0].1.routes[0];
+            let route = &observations[0].routes[0];
             assert_relative_eq!(
                 route.contribution.value,
                 route.shaped * route.depth.value * wheel,

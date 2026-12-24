@@ -71,7 +71,7 @@ fn render(
     );
     let instrument = result.instrument.expect("complex oscillator compiles");
     render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size,

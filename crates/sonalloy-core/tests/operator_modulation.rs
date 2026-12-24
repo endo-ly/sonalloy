@@ -134,7 +134,7 @@ fn render(
     events: &[ScheduledEvent],
 ) -> sonalloy_core::RenderedAudio {
     render_instrument(
-        compile(definition, block_size),
+        &compile(definition, block_size),
         RenderRequest {
             sample_rate: 48_000.0,
             block_size,

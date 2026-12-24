@@ -5,13 +5,16 @@ use approx::assert_relative_eq;
 use sonalloy_core::{
     AdsrCurve, AdsrDefinition, AnalogDriftDefinition, CompileContext, FilterProcessorDefinition,
     GeneratorDefinition, HardSyncDefinition, InstrumentDefinition, LfoDefinition, LfoPhaseMode,
-    LfoWaveform, ModulationCurve, ModulationDefinition, ModulationDepthDefinition,
-    ModulationRateDefinition, ModulationRateUnit, ModulationRouteDefinition,
-    ModulationSourceDefinition, ModulationUnit, MusicalTimeMap, OscillatorWaveform,
+    LfoWaveform, ModEnvelopeDefinition, ModulationCurve, ModulationDefinition,
+    ModulationDepthDefinition, ModulationRateDefinition, ModulationRateUnit,
+    ModulationRouteDefinition, ModulationSourceDefinition, ModulationUnit, OscillatorWaveform,
     PerformanceDefinition, PhaseMode, PolyphonyHeadroomMode, ProcessorDefinition, RenderRequest,
-    ScheduledEvent, TraceRequest, VoiceStealingDefinition, compile_instrument, render_instrument,
-    render_instrument_with_trace,
+    ScheduledEvent, VoiceStealingDefinition, compile_instrument, render_instrument,
 };
+
+#[path = "common/trace.rs"]
+mod trace;
+use trace::render_breakdown;
 
 fn base_definition() -> InstrumentDefinition {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -83,7 +86,7 @@ fn render(
     events: &[ScheduledEvent],
 ) -> sonalloy_core::RenderedAudio {
     render_instrument(
-        compile(definition, block_size),
+        &compile(definition, block_size),
         RenderRequest {
             sample_rate: 48_000.0,
             block_size,
@@ -232,8 +235,8 @@ fn legato_transition_smooths_velocity_modulated_gain() {
     let gain = compiled
         .parameter_handle("layer.body.gain")
         .expect("gain handle");
-    let (_, report) = render_instrument_with_trace(
-        Arc::clone(&compiled),
+    let (_, report) = render_breakdown(
+        &compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 64,
@@ -241,11 +244,8 @@ fn legato_transition_smooths_velocity_modulated_gain() {
             tail_frames: 0,
         },
         &[note_on(0, 1, 60, 127), note_on(4_800, 2, 67, 1)],
-        &MusicalTimeMap::constant(120.0).expect("tempo map"),
-        &TraceRequest {
-            parameters: vec![gain],
-            every_frames: 1,
-        },
+        vec![gain],
+        1,
     )
     .expect("legato render succeeds");
     let observations = &report.parameters[0].observations;
@@ -310,8 +310,8 @@ fn lfo_free_run_is_continuous_across_notes_and_block_sizes() {
     let gain = compiled
         .parameter_handle("layer.body.gain")
         .expect("gain handle");
-    let (_, report) = render_instrument_with_trace(
-        compiled,
+    let (_, report) = render_breakdown(
+        &compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 64,
@@ -319,11 +319,8 @@ fn lfo_free_run_is_continuous_across_notes_and_block_sizes() {
             tail_frames: 0,
         },
         &events,
-        &MusicalTimeMap::constant(120.0).expect("tempo map"),
-        &TraceRequest {
-            parameters: vec![gain],
-            every_frames: 1,
-        },
+        vec![gain],
+        1,
     )
     .expect("free-run render succeeds");
     let mut raw = Vec::new();
@@ -334,6 +331,61 @@ fn lfo_free_run_is_continuous_across_notes_and_block_sizes() {
     }
     assert_eq!(raw.len(), 2, "both voices must be observed");
     assert_relative_eq!(raw[0], raw[1], epsilon = 1.0e-6);
+    let phase = 2.0 * 3_000.0 / 48_000.0;
+    assert_relative_eq!(
+        raw[0],
+        (std::f32::consts::TAU * phase).sin(),
+        epsilon = 1.0e-4
+    );
+}
+
+#[test]
+fn curved_envelope_source_is_block_size_independent() {
+    let mut definition = base_definition();
+    definition.layers[0].gain_db = -24.0;
+    definition.modulation = Some(ModulationDefinition {
+        sources: vec![ModulationSourceDefinition::Envelope(
+            ModEnvelopeDefinition {
+                id: "snap".to_owned(),
+                attack_seconds: 0.001,
+                decay_seconds: 0.012,
+                sustain_level: 0.3,
+                release_seconds: 0.012,
+                attack_curve: AdsrCurve::Logarithmic,
+                decay_curve: AdsrCurve::Exponential,
+                release_curve: AdsrCurve::Exponential,
+                decay_depth_db: 60.0,
+                declick: true,
+            },
+        )],
+        routes: vec![ModulationRouteDefinition {
+            source: "snap".to_owned(),
+            target: "layer.body.gain".to_owned(),
+            depth: ModulationDepthDefinition {
+                value: 24.0,
+                unit: ModulationUnit::Decibels,
+            },
+            curve: ModulationCurve::Linear,
+            depth_control: None,
+        }],
+    });
+    // The release starts inside a control quantum, where the source is cut short.
+    let events = [
+        note_on(5, 1, 60, 100),
+        ScheduledEvent {
+            absolute_frame: 1_237,
+            kind: sonalloy_core::ProcessEventKind::NoteOff { note_id: 1 },
+        },
+    ];
+
+    let reference = render(&definition, 256, 2_400, &events);
+
+    for block_size in [1, 7, 33] {
+        let candidate = render(&definition, block_size, 2_400, &events);
+        for (expected, actual) in reference.channels[0].iter().zip(&candidate.channels[0]) {
+            assert_relative_eq!(*expected, *actual, epsilon = 1.0e-5);
+        }
+    }
 }
 
 #[test]

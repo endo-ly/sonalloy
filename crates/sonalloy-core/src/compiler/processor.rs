@@ -2432,7 +2432,7 @@ mod tests {
         );
 
         let audio = render_instrument(
-            compiled,
+            &compiled,
             RenderRequest {
                 sample_rate: 29_761.0,
                 block_size: 257,

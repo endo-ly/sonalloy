@@ -15,7 +15,7 @@
       "code": "PARAMETER_NOT_FOUND",
       "severity": "error",
       "path": "--trace",
-      "message": "trace parameter id is not present in the compiled catalog",
+      "message": "trace id is not present in the compiled instrument",
       "detail": "definitely.missing.parameter"
     }
   ]
@@ -54,7 +54,7 @@
 
 - `validate`: 入力を順に検証し、`files[]`（`path`・`status`・`diagnostics`）と`valid`/`invalid`件数を返します。1件でも無効なら終了コード1。検証範囲はJSON構文・制約・Asset準備までで、レンダリングは行いません。
 - `report`: 各Definitionから同じ条件（Note、Velocity、Gate、Tail、Sample Rate）で1音を生成し、`analysis`（Peak、RMS、7帯域Energy Ratio）を比較します。WAVは保存しません。`--loudness`でIntegrated LUFSとTrue Peakを追加します。
-- `inspect --json`: Compile後の実行構成を返します。`parameters[]`はParameter ID・単位・範囲・既定値、`routes[].effect`はRouteの寄与量、`sources[]`はSource構造を示します。`modulated_range_from_default`は各Sourceが単独で最大Depthへ達する場合の理論範囲であり、演奏値の予測には使わず、実行中の値はTraceで確認します。
+- `inspect --json`: Compile後の実行構成を返します。`parameters[]`はParameter ID・単位・範囲・既定値、`routes[].effect`はRouteの寄与量、`sources[]`はSource構造、`trace_signals[]`はParameter以外に`--trace-output`で観測できる信号のID・単位・Scopeを示します。`modulated_range_from_default`は各Sourceが単独で最大Depthへ達する場合の理論範囲であり、演奏値の予測には使わず、実行中の値はTraceで確認します。
 
 ### sample analyze / index / search
 
@@ -133,10 +133,56 @@ NoteやParameter変更を絶対Frame位置で処理する、`events`配列のJSO
 - Short-term LUFSは3秒窓を3秒間隔で測定し、`time_seconds`は各窓の終端時刻です。3秒未満の音声では配列が空になり、LRAは`null`です。
 - 基音参照は`render note`だけが決めます。指定Noteの標準周波数を使い、EventsとMIDIでは基音を推定しません。
 
-### Trace・Reset Check・Score Render Report
+### Trace
 
-- `--trace`: Parameter CatalogのDynamic Parameter IDを観測します。`trace.parameters[].observations[]`には観測時点のBase値、Routeごとの寄与、Clamp前後の値、最終値を含みます。Trace時刻はLatency補正後のWAVと同じTimelineを沿い、合計観測数は100,000件までです。
-- `render events --reset-check`: 同じPrepared RuntimeをResetしてEvent列を再実行し、2回分の音声差分をReportへ加えます。RuntimeのStateが初期化されると差分は0になります。`--trace`とは併用できません。
+`--trace <ID>`は、発音中の値を`--trace-every-frames`の間隔、各Eventの直後、終端で観測します。時刻はWAVと同じTimelineのFrameで、`render score --preroll-bars`の助走は含みません。`render score`では`<instrument_id>:<ID>`で楽器を絞れます。
+
+用途に応じて2つの出力を使い分けます。
+
+| 出力 | 答える問い | 内容 | 上限 |
+|---|---|---|---|
+| 標準出力のReport | なぜこの値になったか | `trace.parameters[].observations[]`に、Base値、Routeごとの寄与、Clamp前後の値、最終値 | 100,000件 |
+| `--trace-output <PATH>` | 曲全体でどう動いたか | 最終値だけを信号ごとの列にしたJSON File。Reportには`trace`の代わりに書き出し先の`trace_output`が入る | 楽器ごとに10,000,000件 |
+
+`--trace-output`では、Dynamic Parameterに加えて次の信号を観測できます。使えるIDは`instrument inspect --json`の`trace_signals[]`で確認します。
+
+| ID | 値 |
+|---|---|
+| `voice.pitch_hz` | 音符の高さにPortamentoを加えた周波数 |
+| `layer.<layer_id>.pitch_hz` | さらにTuningとその変調、Analog Driftを加え、Generatorへ渡す周波数。Unisonは中心の高さで、Operatorの比率、Granularの`pitch`、Wave SequenceのStepごとの高さは含まない。Noise Layerと全Zoneが`pitch_tracking: false`のSample Layerにはない |
+| `source.<source_id>` | Routeの`source`または`depth_control`が使うSourceの値。`mod_wheel`や`pitch_bend`は平滑化後の値。Macroは`macro.<macro_id>`で観測する |
+
+Fileの形式は次のとおりです。
+
+```json
+{
+  "schema_version": 1,
+  "sample_rate": 48000,
+  "every_frames": 200,
+  "voices": [
+    { "part": null, "voice_index": 0, "note_id": 1, "note_number": 29, "velocity": 110, "start_frame": 0, "end_frame": 48000 }
+  ],
+  "signals": [
+    { "part": null, "id": "voice.pitch_hz", "unit": "hertz", "scope": "voice", "frames": [1, 200], "voices": [0, 0], "values": [43.65, 43.65] },
+    { "part": null, "id": "source.mod_wheel", "unit": "normalized", "scope": "instrument", "frames": [0, 1, 200], "values": [0.0, 0.0, 0.0] }
+  ]
+}
+```
+
+- `signals[]`の`frames`・`voices`・`values`は同じ長さの列です。`voices`はFile先頭の`voices[]`の番号で、`scope`が`instrument`の信号にはありません。
+- `voices[]`の1要素は、1つのNoteが鳴っている区間です。LegatoではNoteが変わるたびに新しい要素になり、`voice_index`が同じ要素をつなぐと連続した高さになります。
+- `end_frame`は発音の終了を最初に観測したFrameで、終端で鳴っていれば`null`です。助走中に始まったNoteの`start_frame`は0です。
+- `part`は`render score`の楽器IDで、他のコマンドでは`null`です。
+
+### Layer Stem
+
+`render note` / `events` / `midi`の`--layer-stems-dir <DIRECTORY>`は、有効なLayerごとの音を`<layer_id>.wav`へ書き、Reportの`layer_stems[]`へ`layer_id`と`output`を返します。通常の出力と同じ演奏から取り出し、長さと時刻も通常の出力にそろえます。
+
+StemはLayerのGain、Pan、ADSR、Processorを通り、Voice Processorを通る前の音です。Voice / Global Processorのない音源では全Stemの合計が通常の出力と一致し、ある音源ではそのProcessorの効果の分だけ異なります。
+
+### Reset Check・Score Render Report
+
+- `render events --reset-check`: 同じPrepared RuntimeをResetしてEvent列を再実行し、2回分の音声差分をReportへ加えます。RuntimeのStateが初期化されると差分は0になります。`--trace`、`--layer-stems-dir`とは併用できません。
 - `render score --json`: `sample_rate`、`frames`、`output`、楽器別の`parts`を返します。`--analyze`ではPart全体とSectionごとのMix解析（Part全体の範囲は出力Stemと同じ、Score全体のFadeとMasterの前）を加えます。Master設定時は、目標LUFS差0.5以内とTrue Peak上限を満たす音声を確定し、LRAとの差とWarningをReportします。
 
 ## MIDI変換の規則
@@ -187,9 +233,9 @@ NoteやParameter変更を絶対Frame位置で処理する、`events`配列のJSO
 | DefinitionとValidation | `SCHEMA_UNSUPPORTED`、`JSON_INVALID`、`REQUIRED_FIELD_MISSING`、`ID_DUPLICATED`、`VALUE_OUT_OF_RANGE`、`LAYER_RANGE_INVALID`、`FILTER_CUTOFF_CLAMPED` |
 | Parameter | `PARAMETER_ID_INVALID`、`PARAMETER_NOT_FOUND` |
 | Modulation Source / Route | `SOURCE_ID_INVALID`、`SOURCE_ID_DUPLICATED`、`SOURCE_NOT_FOUND`、`SOURCE_VALUE_INVALID`、`ROUTE_DEPTH_INVALID`、`ROUTE_DEPTH_UNIT_INVALID`、`ROUTE_TARGET_INVALID` |
-| Event File / Trace | `EVENT_ORDER_INVALID`、`TRACE_LIMIT_EXCEEDED` |
+| Event File / Trace | `EVENT_ORDER_INVALID`、`TRACE_LIMIT_EXCEEDED`、`TRACE_TARGET_INVALID` |
 | Asset | `ASSET_NOT_FOUND`、`ASSET_HASH_MISMATCH`、`ASSET_DECODE_FAILED`、`ASSET_RESAMPLED`、`ASSET_DOWNMIXED`、`ASSET_HASH_MISSING`、`ASSET_ABSOLUTE_PATH` |
 | 外部Audio | `AUDIO_INPUT_REQUIRED` |
-| 実行と書き出し | `PROCESS_ERROR`、`DSP_ERROR`、`RENDER_ERROR`、`WAV_OUTPUT_ERROR`、`MIDI_ERROR` |
+| 実行と書き出し | `PROCESS_ERROR`、`DSP_ERROR`、`RENDER_ERROR`、`WAV_OUTPUT_ERROR`、`TRACE_OUTPUT_ERROR`、`MIDI_ERROR` |
 | Realtime I/O | `AUDIO_DEVICE_ERROR` |
 | Generator固有 | `GENERATOR_UNSUPPORTED`、`GENERATOR_RESOURCE_LIMIT_EXCEEDED`、`WAVETABLE_LAYOUT_INVALID`、`WAVETABLE_PREPARATION_FAILED`、`SPECTRAL_PREPARATION_FAILED`、`UNSUPPORTED_PLAYBACK_COMBINATION`、`INVALID_STRETCH_RATIO`、`INVALID_SOURCE_TEMPO`、`STRETCH_BACKEND_FAILURE`、`INVALID_GRAIN_REGION`、`INVALID_GRAIN_PARAMETER`、`INVALID_SEQUENCE`、`INVALID_STEP_DURATION` |

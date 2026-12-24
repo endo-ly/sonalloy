@@ -349,6 +349,59 @@ fn preroll_bar_render_matches_the_same_interval_of_a_full_render() {
 }
 
 #[test]
+fn score_traces_follow_the_output_timeline_after_preroll() {
+    let directory = tempdir().expect("directory");
+    let score = write_preroll_score(directory.path());
+    let trace_output = directory.path().join("trace.json");
+    let render = |extra: &[&std::ffi::OsStr]| -> serde_json::Value {
+        let rendered = Command::cargo_bin("sonalloy")
+            .expect("binary")
+            .args(["render", "score"])
+            .arg(&score)
+            .args(["--bars", "2-3", "--preroll-bars", "1", "--tail", "0"])
+            .args(["--trace", "part:layer.body.gain"])
+            .args(["--trace-every-frames", "24000", "--json"])
+            .arg("--output")
+            .arg(directory.path().join("partial.wav"))
+            .args(extra)
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        serde_json::from_slice(&rendered.stdout).expect("render report")
+    };
+
+    let report = render(&[]);
+    render(&["--trace-output".as_ref(), trace_output.as_os_str()]);
+
+    let trace: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&trace_output).expect("trace file"))
+            .expect("trace JSON");
+    let signal = &trace["signals"][0];
+    assert_eq!(signal["part"], "part");
+    let observed = report["parts"][0]["traces"][0]["parameters"][0]["observations"]
+        .as_array()
+        .expect("observations")
+        .iter()
+        .map(|observation| observation["frame"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(signal["frames"], serde_json::Value::Array(observed));
+    let starts = trace["voices"]
+        .as_array()
+        .expect("voices")
+        .iter()
+        .map(|voice| voice["start_frame"].as_u64().expect("start frame"))
+        .collect::<Vec<_>>();
+    assert_eq!(starts, [0, 96_000]);
+    let last = signal["frames"]
+        .as_array()
+        .and_then(|frames| frames.last())
+        .and_then(serde_json::Value::as_u64)
+        .expect("last frame");
+    assert!(last <= report["frames"].as_u64().expect("output frames"));
+}
+
+#[test]
 fn score_analysis_reports_loudness_when_ffmpeg_is_available() {
     if !std::process::Command::new("ffmpeg")
         .arg("-version")
