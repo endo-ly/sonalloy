@@ -3552,7 +3552,7 @@ mod tests {
                 .instrument
                 .unwrap_or_else(|| panic!("{algorithm:?} must compile: {:?}", result.diagnostics));
             let audio = render_instrument(
-                instrument,
+                &instrument,
                 RenderRequest {
                     sample_rate: 48_000.0,
                     block_size: 257,

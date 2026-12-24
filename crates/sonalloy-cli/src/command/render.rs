@@ -6,20 +6,24 @@ use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use sonalloy_core::{
     AudioAnalysis, AudioAnalysisOptions, CompiledInstrument, DEFAULT_TEMPO_BPM, Diagnostic,
-    DiagnosticCode, DiagnosticContext, MusicalTimeMap, PreparedAudioChannels, ProcessEventKind,
-    RenderRequest, RenderTraceReport, ScheduledEvent, TraceRequest, analyze_rendered_audio,
-    backend_info, prepare_audio_file, render_instrument_with_input,
-    render_instrument_with_input_and_reset, render_instrument_with_input_and_trace,
-    seconds_to_frames,
+    DiagnosticCode, DiagnosticContext, LayerStem, MusicalTimeMap, OfflineRender, PreparedAudio,
+    PreparedAudioChannels, ProcessEventKind, RenderObservation, RenderRequest, RenderTraceReport,
+    RenderedAudio, ScheduledEvent, TraceReport, TraceRequest, analyze_rendered_audio, backend_info,
+    prepare_audio_file, render_offline, render_offline_with_reset, seconds_to_frames,
 };
+
+mod layer_stems;
+mod trace;
+
+use layer_stems::{layer_stem_paths, write_pending_layer_stems};
+use trace::{TraceArgs, TraceFile};
 
 use super::{DEFAULT_BLOCK_SIZE, DEFAULT_SAMPLE_RATE, load_and_compile};
 use crate::midi::read_midi;
 use crate::output::{
-    CliFailure, ResetComparison, SuccessReport, finish_failure, input_failure, print_success,
-    print_warnings, render_failure, write_wav,
+    CliFailure, OutputKind, PendingOutput, ResetComparison, SuccessReport, finish_failure,
+    input_failure, print_success, print_warnings, render_failure, write_wav,
 };
-use crate::performance::events::CompiledEvents;
 use crate::performance::{
     self, FfmpegError, LoudnessAnalysis, LoudnessMeasurement, MasterReport, StereoMix, encode_mp3,
     master as master_score,
@@ -36,7 +40,7 @@ Supported events and fields:
 - `pitch_bend`: finite `value` in -1..=1.
 - `mod_wheel` and `aftertouch`: finite `value` in 0..=1.
 
-`--duration-frames` is the main render duration. `--tail` adds audio after that duration; events cannot be placed in the tail. `--tempo` supplies one constant BPM for tempo-synced parameters. `--reset-check` renders the sequence again after resetting the instrument and cannot be combined with `--trace`. `--trace-every-frames` requires at least one `--trace` parameter.";
+`--duration-frames` is the main render duration. `--tail` adds audio after that duration; events cannot be placed in the tail. `--tempo` supplies one constant BPM for tempo-synced parameters. `--reset-check` renders the sequence again after resetting the instrument and cannot be combined with `--trace` or `--layer-stems-dir`. `--trace-every-frames` and `--trace-output` require at least one `--trace` ID.";
 
 #[derive(Debug, Subcommand)]
 pub(super) enum RenderCommand {
@@ -80,12 +84,11 @@ struct OfflineRenderCommonArgs {
     /// Analyze the latency-corrected WAV, including band energy and loudness; requires `FFmpeg`.
     #[arg(long)]
     analyze: bool,
-    /// Trace an existing Dynamic Parameter ID; may be repeated. An unknown ID fails.
-    #[arg(long = "trace", value_name = "PARAMETER_ID")]
-    trace: Vec<String>,
-    /// Trace interval in frames (positive; default: 480 when tracing).
-    #[arg(long = "trace-every-frames", value_name = "FRAMES", requires = "trace", value_parser = super::parse_positive_usize)]
-    trace_every_frames: Option<usize>,
+    #[command(flatten)]
+    trace: TraceArgs,
+    /// Write each enabled Layer to `<layer_id>.wav`, taken before the Voice and Global Processors.
+    #[arg(long, value_name = "DIRECTORY")]
+    layer_stems_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -170,12 +173,8 @@ pub(super) struct RenderScoreArgs {
     /// Analyze premaster and final WAV, including loudness; requires `FFmpeg`.
     #[arg(long)]
     analyze: bool,
-    /// Observe [`instrument_id`:]`parameter_id`; repeat for multiple parameters.
-    #[arg(long = "trace", value_name = "PARAMETER_ID")]
-    trace: Vec<String>,
-    /// Positive observation interval in frames.
-    #[arg(long,requires="trace",value_parser=super::parse_positive_usize)]
-    trace_every_frames: Option<usize>,
+    #[command(flatten)]
+    trace: TraceArgs,
     /// Destination final Stereo WAV path.
     #[arg(long, value_name = "PATH")]
     output: PathBuf,
@@ -199,8 +198,9 @@ pub(super) struct RenderEventsArgs {
     /// Constant tempo for tempo-synced parameters, in BPM (finite and greater than zero).
     #[arg(long, value_name = "BPM", default_value_t = DEFAULT_TEMPO_BPM, value_parser = super::parse_positive_f64)]
     tempo: f64,
-    /// Render the sequence again after resetting the instrument; cannot be combined with --trace.
-    #[arg(long, conflicts_with = "trace")]
+    /// Render the sequence again after resetting the instrument; cannot be combined with --trace
+    /// or --layer-stems-dir.
+    #[arg(long, conflicts_with_all = ["trace", "layer_stems_dir"])]
     reset_check: bool,
 }
 
@@ -252,38 +252,30 @@ enum EventSequenceKind {
 
 pub(super) fn run(command: RenderCommand) -> ExitCode {
     match command {
-        RenderCommand::Note(args) => run_render_note(&args),
-        RenderCommand::Events(args) => run_render_events(&args),
-        RenderCommand::Midi(args) => run_render_midi(&args),
+        RenderCommand::Note(args) => finish_render(args.common.json, execute_render_note(&args)),
+        RenderCommand::Events(args) => {
+            finish_render(args.common.json, execute_render_events(&args))
+        }
+        RenderCommand::Midi(args) => finish_render(args.common.json, execute_render_midi(&args)),
         RenderCommand::Score(args) => run_render_score(&args),
     }
 }
 
-fn run_render_note(args: &RenderNoteArgs) -> ExitCode {
-    let common = &args.common;
-    let sample_rate = f64::from(common.sample_rate);
-    let (gate_frames, tail_frames, duration_frames) = match note_render_timing(args, sample_rate) {
-        Ok(timing) => timing,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
-    let (compiled, diagnostics) =
-        match load_and_compile(&common.definition, common.sample_rate, common.block_size) {
-            Ok(result) => result,
-            Err(failure) => return finish_failure(common.json, failure),
-        };
-    let trace_request =
-        match resolve_trace_request(&compiled, &common.trace, common.trace_every_frames) {
-            Ok(request) => request,
-            Err(failure) => return finish_failure(common.json, failure),
-        };
-    let external_audio = match load_render_audio_input(common, &compiled) {
-        Ok(audio) => audio,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
+fn finish_render(json: bool, result: Result<SuccessReport, CliFailure>) -> ExitCode {
+    match result {
+        Ok(report) => print_success(json, report),
+        Err(failure) => finish_failure(json, failure),
+    }
+}
+
+fn execute_render_note(args: &RenderNoteArgs) -> Result<SuccessReport, CliFailure> {
+    let (gate_frames, tail_frames, duration_frames) =
+        note_render_timing(args, f64::from(args.common.sample_rate))?;
+    let input = load_offline_input(&args.common, None)?;
     let events = [
         ScheduledEvent {
             absolute_frame: 0,
-            kind: sonalloy_core::ProcessEventKind::NoteOn {
+            kind: ProcessEventKind::NoteOn {
                 note_id: 1,
                 note_number: args.note,
                 velocity: args.velocity,
@@ -291,40 +283,21 @@ fn run_render_note(args: &RenderNoteArgs) -> ExitCode {
         },
         ScheduledEvent {
             absolute_frame: gate_frames,
-            kind: sonalloy_core::ProcessEventKind::NoteOff { note_id: 1 },
+            kind: ProcessEventKind::NoteOff { note_id: 1 },
         },
     ];
-    let request = RenderRequest {
-        sample_rate,
-        block_size: common.block_size,
+    let performance = Performance {
+        events: &events,
+        musical_time_map: &constant_tempo(args.tempo)?,
         duration_frames,
         tail_frames,
     };
-    let request = match extend_request_for_latency(request, compiled.reported_latency_frames) {
-        Ok(request) => request,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
-    let musical_time_map = match MusicalTimeMap::constant(args.tempo) {
-        Ok(musical_time_map) => musical_time_map,
-        Err(error) => return finish_failure(common.json, render_failure(&error)),
-    };
-    let rendered = match render_offline_audio(
-        &compiled,
-        request,
-        &events,
-        &musical_time_map,
-        trace_request.as_ref(),
-        false,
-        external_audio.as_ref(),
-    ) {
-        Ok(rendered) => rendered,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
+    let rendered = render_performance(&args.common, &input, &performance)?;
     write_offline_render(
-        common,
-        &compiled,
-        diagnostics,
+        &args.common,
+        input,
         rendered,
+        None,
         Some(note_frequency_hz(args.note)),
     )
 }
@@ -347,176 +320,261 @@ fn note_render_timing(
     Ok((gate_frames, tail_frames, duration_frames))
 }
 
-fn run_render_events(args: &RenderEventsArgs) -> ExitCode {
+fn execute_render_events(args: &RenderEventsArgs) -> Result<SuccessReport, CliFailure> {
     let common = &args.common;
-    let sample_rate = f64::from(common.sample_rate);
-    let tail_frames = match seconds_to_frames(args.tail, sample_rate) {
-        Ok(frames) => frames,
-        Err(error) => return finish_failure(common.json, input_failure(&error)),
-    };
-    let (compiled, diagnostics) =
-        match load_and_compile(&common.definition, common.sample_rate, common.block_size) {
-            Ok(result) => result,
-            Err(failure) => return finish_failure(common.json, failure),
-        };
-    let external_audio = match load_render_audio_input(common, &compiled) {
-        Ok(audio) => audio,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
-    let trace_request =
-        match resolve_trace_request(&compiled, &common.trace, common.trace_every_frames) {
-            Ok(request) => request,
-            Err(failure) => return finish_failure(common.json, failure),
-        };
-    let sequence = match load_event_sequence(&args.events) {
-        Ok(sequence) => sequence,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
-    let events = match compile_event_sequence(&sequence, &compiled, args.duration_frames) {
-        Ok(events) => events,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
-    let request = RenderRequest {
-        sample_rate,
-        block_size: common.block_size,
+    let tail_frames = seconds_to_frames(args.tail, f64::from(common.sample_rate))
+        .map_err(|error| input_failure(&error))?;
+    let input = load_offline_input(common, Some(&args.events))?;
+    let events = compile_event_sequence(
+        &load_event_sequence(&args.events)?,
+        &input.compiled,
+        args.duration_frames,
+    )?;
+    let performance = Performance {
+        events: &events,
+        musical_time_map: &constant_tempo(args.tempo)?,
         duration_frames: args.duration_frames,
         tail_frames,
     };
-    let request = match extend_request_for_latency(request, compiled.reported_latency_frames) {
-        Ok(request) => request,
-        Err(failure) => return finish_failure(common.json, failure),
+    let (rendered, reset_comparison) = if args.reset_check {
+        let (rendered, comparison) = render_performance_twice(common, &input, &performance)?;
+        (rendered, Some(comparison))
+    } else {
+        (render_performance(common, &input, &performance)?, None)
     };
-    let musical_time_map = match MusicalTimeMap::constant(args.tempo) {
-        Ok(musical_time_map) => musical_time_map,
-        Err(error) => return finish_failure(common.json, render_failure(&error)),
-    };
-    let rendered = match render_offline_audio(
-        &compiled,
-        request,
-        &events,
-        &musical_time_map,
-        trace_request.as_ref(),
-        args.reset_check,
-        external_audio.as_ref(),
-    ) {
-        Ok(rendered) => rendered,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
-    write_offline_render(common, &compiled, diagnostics, rendered, None)
+    write_offline_render(common, input, rendered, reset_comparison, None)
 }
 
-fn write_offline_render(
-    common: &OfflineRenderCommonArgs,
-    compiled: &CompiledInstrument,
+/// Instrument, options, and external input resolved before a single-instrument render.
+struct OfflineInput {
+    compiled: Arc<CompiledInstrument>,
     diagnostics: Vec<Diagnostic>,
-    rendered: (
-        sonalloy_core::RenderedAudio,
-        Option<RenderTraceReport>,
-        Option<ResetComparison>,
-    ),
-    reference_frequency_hz: Option<f32>,
-) -> ExitCode {
-    let (mut audio, trace, reset_comparison) = rendered;
-    correct_rendered_audio(&mut audio, compiled.reported_latency_frames);
-    write_offline_render_result(
-        common,
+    trace: Option<TraceRequest>,
+    external_audio: Option<PreparedAudio>,
+}
+
+/// Events and timing of a single-instrument render.
+struct Performance<'a> {
+    events: &'a [ScheduledEvent],
+    musical_time_map: &'a MusicalTimeMap,
+    duration_frames: u64,
+    tail_frames: u64,
+}
+
+/// Audio aligned to the performance, with the observations recorded alongside it.
+struct CorrectedRender {
+    audio: RenderedAudio,
+    trace: Option<TraceReport>,
+    layer_stems: Vec<LayerStem>,
+}
+
+fn load_offline_input(
+    common: &OfflineRenderCommonArgs,
+    performance_path: Option<&Path>,
+) -> Result<OfflineInput, CliFailure> {
+    let (compiled, diagnostics) =
+        load_and_compile(&common.definition, common.sample_rate, common.block_size)?;
+    validate_offline_paths(common, &compiled, performance_path)?;
+    Ok(OfflineInput {
+        trace: common.trace.resolve(&compiled)?,
+        external_audio: load_render_audio_input(common, &compiled)?,
         compiled,
         diagnostics,
-        &audio,
-        trace,
-        reset_comparison,
-        reference_frequency_hz,
-    )
+    })
 }
 
-fn write_offline_render_result(
+fn constant_tempo(tempo_bpm: f64) -> Result<MusicalTimeMap, CliFailure> {
+    MusicalTimeMap::constant(tempo_bpm).map_err(|error| render_failure(&error))
+}
+
+/// Reject outputs that would overwrite each other or an input of the render.
+fn validate_offline_paths(
     common: &OfflineRenderCommonArgs,
     compiled: &CompiledInstrument,
-    diagnostics: Vec<Diagnostic>,
-    audio: &sonalloy_core::RenderedAudio,
-    trace: Option<RenderTraceReport>,
-    reset_comparison: Option<ResetComparison>,
-    reference_frequency_hz: Option<f32>,
-) -> ExitCode {
-    let analysis = if common.analyze {
-        match analyze_audio(audio, reference_frequency_hz) {
-            Ok(analysis) => Some(analysis),
-            Err(failure) => return finish_failure(common.json, failure),
-        }
-    } else {
-        None
-    };
-    let pending = match crate::output::pending_wav(&common.output) {
-        Ok(path) => path,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
-    if let Err(error) = write_wav(&pending, audio) {
-        return finish_failure(
-            common.json,
-            CliFailure {
-                code: 4,
-                diagnostics: vec![error],
-            },
-        );
+    performance_path: Option<&Path>,
+) -> Result<(), CliFailure> {
+    let mut outputs = vec![common.output.clone()];
+    outputs.extend(common.trace.trace_output.clone());
+    if let Some(directory) = &common.layer_stems_dir {
+        outputs.extend(layer_stem_paths(directory, compiled)?);
     }
-    let loudness = if common.analyze {
-        match performance::analyze_loudness(&pending) {
-            Ok(loudness) => Some(loudness),
-            Err(error) => return finish_failure(common.json, ffmpeg_failure(error)),
-        }
-    } else {
-        None
-    };
-    if let Err(failure) = crate::output::commit_wav(pending, &common.output) {
-        return finish_failure(common.json, failure);
-    }
-    print_success(
-        common.json,
-        SuccessReport {
-            status: "ok",
-            sample_rate: audio.sample_rate,
-            channels: audio.channels.len(),
-            frames: audio.frames(),
-            reported_latency_frames: compiled.reported_latency_frames,
-            output: common.output.to_string_lossy().into_owned(),
-            backend: backend_info().version,
-            diagnostics,
-            analysis: analysis
-                .zip(loudness)
-                .map(|(audio, loudness)| crate::output::OfflineAnalysis { audio, loudness }),
-            trace,
-            reset_comparison,
+    let mut inputs = vec![common.definition.clone()];
+    inputs.extend(definition_asset_paths(&common.definition)?);
+    inputs.extend(performance_path.map(Path::to_path_buf));
+    inputs.extend(
+        common
+            .audio_input
+            .as_deref()
+            .filter(|input| !is_silent_input(input))
+            .map(PathBuf::from),
+    );
+    let outputs = distinct_output_identities(outputs)?;
+    reject_overwritten_inputs(&outputs, inputs)
+}
+
+fn render_performance(
+    common: &OfflineRenderCommonArgs,
+    input: &OfflineInput,
+    performance: &Performance<'_>,
+) -> Result<CorrectedRender, CliFailure> {
+    render_corrected(
+        &input.compiled,
+        performance,
+        f64::from(common.sample_rate),
+        common.block_size,
+        input.external_audio.as_ref(),
+        &RenderObservation {
+            trace: input.trace.clone(),
+            layer_stems: common.layer_stems_dir.is_some(),
         },
     )
 }
 
-pub(crate) fn render_compiled_pattern(
+/// Render a performance and remove the instrument latency from its output.
+fn render_corrected(
     compiled: &Arc<CompiledInstrument>,
-    pattern: &CompiledEvents,
+    performance: &Performance<'_>,
     sample_rate: f64,
     block_size: usize,
-    tail_frames: u64,
-    trace_request: Option<&TraceRequest>,
-    external_audio: Option<&sonalloy_core::PreparedAudio>,
-) -> Result<(sonalloy_core::RenderedAudio, Option<RenderTraceReport>), CliFailure> {
-    let request = RenderRequest {
+    external_audio: Option<&PreparedAudio>,
+    observation: &RenderObservation,
+) -> Result<CorrectedRender, CliFailure> {
+    let render = latency_extended_render(
+        compiled,
+        performance,
         sample_rate,
         block_size,
-        duration_frames: pattern.one_shot_duration_frames,
-        tail_frames,
-    };
-    let request = extend_request_for_latency(request, compiled.reported_latency_frames)?;
-    let (mut audio, trace, _) = render_offline_audio(
-        compiled,
-        request,
-        &pattern.events,
-        &pattern.musical_time_map,
-        trace_request,
-        false,
         external_audio,
     )?;
-    correct_rendered_audio(&mut audio, compiled.reported_latency_frames);
-    Ok((audio, trace))
+    let mut output =
+        render_offline(compiled, &render, observation).map_err(|error| render_failure(&error))?;
+    correct_rendered_audio(&mut output.audio, compiled.reported_latency_frames);
+    Ok(CorrectedRender {
+        audio: output.audio,
+        trace: output.trace,
+        layer_stems: output.layer_stems,
+    })
+}
+
+/// Render a performance before and after resetting one runtime, keeping the second render.
+fn render_performance_twice(
+    common: &OfflineRenderCommonArgs,
+    input: &OfflineInput,
+    performance: &Performance<'_>,
+) -> Result<(CorrectedRender, ResetComparison), CliFailure> {
+    let render = latency_extended_render(
+        &input.compiled,
+        performance,
+        f64::from(common.sample_rate),
+        common.block_size,
+        input.external_audio.as_ref(),
+    )?;
+    let (first, mut second) = render_offline_with_reset(&input.compiled, &render)
+        .map_err(|error| render_failure(&error))?;
+    let comparison = compare_rendered_audio(&first, &second);
+    correct_rendered_audio(&mut second, input.compiled.reported_latency_frames);
+    Ok((
+        CorrectedRender {
+            audio: second,
+            trace: None,
+            layer_stems: Vec::new(),
+        },
+        comparison,
+    ))
+}
+
+fn latency_extended_render<'a>(
+    compiled: &CompiledInstrument,
+    performance: &Performance<'a>,
+    sample_rate: f64,
+    block_size: usize,
+    external_audio: Option<&'a PreparedAudio>,
+) -> Result<OfflineRender<'a>, CliFailure> {
+    let request = extend_request_for_latency(
+        RenderRequest {
+            sample_rate,
+            block_size,
+            duration_frames: performance.duration_frames,
+            tail_frames: performance.tail_frames,
+        },
+        compiled.reported_latency_frames,
+    )?;
+    Ok(OfflineRender {
+        request,
+        events: performance.events,
+        musical_time_map: performance.musical_time_map,
+        external_audio,
+    })
+}
+
+fn write_offline_render(
+    common: &OfflineRenderCommonArgs,
+    input: OfflineInput,
+    rendered: CorrectedRender,
+    reset_comparison: Option<ResetComparison>,
+    reference_frequency_hz: Option<f32>,
+) -> Result<SuccessReport, CliFailure> {
+    let audio = &rendered.audio;
+    let analysis = common
+        .analyze
+        .then(|| analyze_audio(audio, reference_frequency_hz))
+        .transpose()?;
+    let pending = PendingOutput::create(&common.output, OutputKind::Wav)?;
+    write_wav(pending.path(), audio).map_err(|error| CliFailure {
+        code: 4,
+        diagnostics: vec![error],
+    })?;
+    let loudness = common
+        .analyze
+        .then(|| performance::analyze_loudness(pending.path()).map_err(ffmpeg_failure))
+        .transpose()?;
+    let mut trace_file = common.trace.file(common.sample_rate);
+    let trace = match (rendered.trace, &mut trace_file) {
+        (Some(TraceReport::Breakdown(report)), _) => Some(report),
+        (Some(TraceReport::Series(series)), Some(file)) => {
+            file.add(None, series);
+            None
+        }
+        (Some(TraceReport::Series(_)), None) | (None, _) => None,
+    };
+    let pending_trace = trace_file.map(|file| file.write_pending()).transpose()?;
+    let pending_stems = common
+        .layer_stems_dir
+        .as_ref()
+        .map(|directory| write_pending_layer_stems(directory, &rendered.layer_stems))
+        .transpose()?
+        .unwrap_or_default();
+
+    let mut layer_stems = Vec::with_capacity(pending_stems.len());
+    for (report, pending) in pending_stems {
+        pending.commit()?;
+        layer_stems.push(report);
+    }
+    if let Some(pending) = pending_trace {
+        pending.commit()?;
+    }
+    pending.commit()?;
+    Ok(SuccessReport {
+        status: "ok",
+        sample_rate: audio.sample_rate,
+        channels: audio.channels.len(),
+        frames: audio.frames(),
+        reported_latency_frames: input.compiled.reported_latency_frames,
+        output: common.output.to_string_lossy().into_owned(),
+        backend: backend_info().version,
+        diagnostics: input.diagnostics,
+        analysis: analysis
+            .zip(loudness)
+            .map(|(audio, loudness)| crate::output::OfflineAnalysis { audio, loudness }),
+        trace,
+        trace_output: common
+            .trace
+            .trace_output
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        layer_stems,
+        reset_comparison,
+    })
 }
 
 fn render_score_parts(
@@ -526,11 +584,7 @@ fn render_score_parts(
     block_size: usize,
     tail_frames: u64,
     trace_requests: &[Option<TraceRequest>],
-    mut consume: impl FnMut(
-        usize,
-        &sonalloy_core::RenderedAudio,
-        Vec<RenderTraceReport>,
-    ) -> Result<(), CliFailure>,
+    mut consume: impl FnMut(usize, &RenderedAudio, Option<TraceReport>) -> Result<(), CliFailure>,
 ) -> Result<(), CliFailure> {
     let mut required_parts = demo
         .parts
@@ -587,7 +641,7 @@ fn render_score_parts(
         {
             ensure_prepared_part_audio(demo, source_index, &mut prepared_parts)?;
         }
-        let (audio, traces) = render_score_part_audio(
+        let (audio, trace) = render_score_part_audio(
             demo,
             index,
             sample_rate,
@@ -602,7 +656,7 @@ fn render_score_parts(
             &mut prepared_parts.inputs,
             &mut prepared_parts.remaining_input_uses,
         );
-        consume(index, &audio, traces)?;
+        consume(index, &audio, trace)?;
         if prepared_parts.remaining_input_uses[index] > 0 && prepared_parts.inputs[index].is_none()
         {
             prepared_parts.inputs[index] = Some(
@@ -618,7 +672,7 @@ struct PreparedScoreParts {
     sample_rate: f64,
     block_size: usize,
     tail_frames: u64,
-    inputs: Vec<Option<sonalloy_core::PreparedAudio>>,
+    inputs: Vec<Option<PreparedAudio>>,
     remaining_input_uses: Vec<usize>,
     rendered_as_dependency: Vec<bool>,
 }
@@ -662,9 +716,9 @@ fn render_score_part_audio(
     sample_rate: f64,
     block_size: usize,
     tail_frames: u64,
-    prepared_inputs: &[Option<sonalloy_core::PreparedAudio>],
+    prepared_inputs: &[Option<PreparedAudio>],
     trace_request: Option<&TraceRequest>,
-) -> Result<(sonalloy_core::RenderedAudio, Vec<RenderTraceReport>), CliFailure> {
+) -> Result<(RenderedAudio, Option<TraceReport>), CliFailure> {
     let part = &demo.parts[index];
     let external_audio = demo.audio_dependencies[index]
         .map(|source_index| {
@@ -674,31 +728,33 @@ fn render_score_part_audio(
         })
         .transpose()?;
     let mut mix = StereoMix::new(demo.sample_rate);
-    let mut traces = Vec::new();
-    let (audio, trace) = render_compiled_pattern(
+    let rendered = render_corrected(
         &part.instrument,
-        &part.compiled,
+        &Performance {
+            events: &part.compiled.events,
+            musical_time_map: &part.compiled.musical_time_map,
+            duration_frames: part.compiled.one_shot_duration_frames,
+            tail_frames,
+        },
         sample_rate,
         block_size,
-        tail_frames,
-        trace_request,
         external_audio,
+        &RenderObservation {
+            trace: trace_request.cloned(),
+            layer_stems: false,
+        },
     )
     .map_err(|failure| prefix_part_failure(failure, index, demo, sample_rate))?;
-    if let Some(trace) = trace {
-        traces.push(trace);
-    }
-    mix.add_part(&audio, part.gain_db)
+    mix.add_part(&rendered.audio, part.gain_db)
         .map_err(|detail| score_routing_failure(index, &detail))?;
     mix.apply_pan(part.definition.pan);
-    let audio = mix.into_audio();
-    Ok((audio, traces))
+    Ok((mix.into_audio(), rendered.trace))
 }
 
 fn release_part_audio_input(
     index: usize,
     demo: &performance::PerformancePlan,
-    prepared_inputs: &mut [Option<sonalloy_core::PreparedAudio>],
+    prepared_inputs: &mut [Option<PreparedAudio>],
     remaining_input_uses: &mut [usize],
 ) {
     let Some(source_index) = demo.audio_dependencies[index] else {
@@ -710,9 +766,7 @@ fn release_part_audio_input(
     }
 }
 
-fn prepare_part_audio_input(
-    audio: sonalloy_core::RenderedAudio,
-) -> Result<sonalloy_core::PreparedAudio, String> {
+fn prepare_part_audio_input(audio: RenderedAudio) -> Result<sonalloy_core::PreparedAudio, String> {
     if audio.channels.len() != 2 || audio.channels[0].len() != audio.channels[1].len() {
         return Err("external audio source must be stereo".into());
     }
@@ -752,57 +806,6 @@ fn score_routing_failure(part_index: usize, detail: &str) -> CliFailure {
             .with_detail(detail),
         ],
     }
-}
-
-fn render_offline_audio(
-    compiled: &Arc<CompiledInstrument>,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
-    musical_time_map: &MusicalTimeMap,
-    trace_request: Option<&TraceRequest>,
-    reset_check: bool,
-    external_audio: Option<&sonalloy_core::PreparedAudio>,
-) -> Result<
-    (
-        sonalloy_core::RenderedAudio,
-        Option<RenderTraceReport>,
-        Option<ResetComparison>,
-    ),
-    CliFailure,
-> {
-    if reset_check {
-        let (first, second) = render_instrument_with_input_and_reset(
-            Arc::clone(compiled),
-            request,
-            events,
-            musical_time_map,
-            external_audio,
-        )
-        .map_err(|error| render_failure(&error))?;
-        let comparison = compare_rendered_audio(&first, &second);
-        return Ok((second, None, Some(comparison)));
-    }
-    if let Some(trace_request) = trace_request {
-        let (audio, trace) = render_instrument_with_input_and_trace(
-            Arc::clone(compiled),
-            request,
-            events,
-            musical_time_map,
-            trace_request,
-            external_audio,
-        )
-        .map_err(|error| render_failure(&error))?;
-        return Ok((audio, Some(trace), None));
-    }
-    let audio = render_instrument_with_input(
-        Arc::clone(compiled),
-        request,
-        events,
-        musical_time_map,
-        external_audio,
-    )
-    .map_err(|error| render_failure(&error))?;
-    Ok((audio, None, None))
 }
 
 fn load_event_sequence(path: &Path) -> Result<EventSequence, CliFailure> {
@@ -1024,63 +1027,25 @@ fn compile_event_sequence(
     Ok(events.into_iter().map(|(_, event)| event).collect())
 }
 
-fn run_render_midi(args: &RenderMidiArgs) -> ExitCode {
+fn execute_render_midi(args: &RenderMidiArgs) -> Result<SuccessReport, CliFailure> {
     let common = &args.common;
     let sample_rate = f64::from(common.sample_rate);
-    let tail_frames = match seconds_to_frames(args.tail, sample_rate) {
-        Ok(frames) => frames,
-        Err(error) => return finish_failure(common.json, input_failure(&error)),
-    };
-    let (compiled, mut diagnostics) =
-        match load_and_compile(&common.definition, common.sample_rate, common.block_size) {
-            Ok(result) => result,
-            Err(failure) => return finish_failure(common.json, failure),
-        };
-    let trace_request =
-        match resolve_trace_request(&compiled, &common.trace, common.trace_every_frames) {
-            Ok(request) => request,
-            Err(failure) => return finish_failure(common.json, failure),
-        };
-    let external_audio = match load_render_audio_input(common, &compiled) {
-        Ok(audio) => audio,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
-    let midi = match read_midi(&args.midi, sample_rate) {
-        Ok(midi) => midi,
-        Err(midi_diagnostics) => {
-            return finish_failure(
-                common.json,
-                CliFailure {
-                    code: 2,
-                    diagnostics: midi_diagnostics,
-                },
-            );
-        }
-    };
-    diagnostics.extend(midi.diagnostics);
-    let request = RenderRequest {
-        sample_rate,
-        block_size: common.block_size,
+    let tail_frames =
+        seconds_to_frames(args.tail, sample_rate).map_err(|error| input_failure(&error))?;
+    let mut input = load_offline_input(common, Some(&args.midi))?;
+    let midi = read_midi(&args.midi, sample_rate).map_err(|diagnostics| CliFailure {
+        code: 2,
+        diagnostics,
+    })?;
+    input.diagnostics.extend(midi.diagnostics);
+    let performance = Performance {
+        events: &midi.events,
+        musical_time_map: &midi.musical_time_map,
         duration_frames: midi.duration_frames,
         tail_frames,
     };
-    let request = match extend_request_for_latency(request, compiled.reported_latency_frames) {
-        Ok(request) => request,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
-    let rendered = match render_offline_audio(
-        &compiled,
-        request,
-        &midi.events,
-        &midi.musical_time_map,
-        trace_request.as_ref(),
-        false,
-        external_audio.as_ref(),
-    ) {
-        Ok(rendered) => rendered,
-        Err(failure) => return finish_failure(common.json, failure),
-    };
-    write_offline_render(common, &compiled, diagnostics, rendered, None)
+    let rendered = render_performance(common, &input, &performance)?;
+    write_offline_render(common, input, rendered, None, None)
 }
 
 fn score_part_is_selected(args: &RenderScoreArgs, id: &str) -> bool {
@@ -1123,11 +1088,8 @@ fn score_output_offset_frames(
     })
 }
 
-fn trim_rendered_audio(
-    audio: &sonalloy_core::RenderedAudio,
-    offset: usize,
-) -> sonalloy_core::RenderedAudio {
-    sonalloy_core::RenderedAudio {
+fn trim_rendered_audio(audio: &RenderedAudio, offset: usize) -> RenderedAudio {
+    RenderedAudio {
         sample_rate: audio.sample_rate,
         channels: audio
             .channels
@@ -1137,19 +1099,14 @@ fn trim_rendered_audio(
     }
 }
 
-type ScoreMixRender = (
-    sonalloy_core::RenderedAudio,
-    Vec<PartRenderReport>,
-    Vec<Vec<SectionPartLevel>>,
-);
+struct ScoreMix {
+    audio: RenderedAudio,
+    parts: Vec<PartRenderReport>,
+    section_levels: Vec<Vec<SectionPartLevel>>,
+    trace_file: Option<TraceFile>,
+}
 
-fn render_score_mix(
-    demo: &performance::PerformancePlan,
-    args: &RenderScoreArgs,
-    tail_frames: u64,
-) -> Result<ScoreMixRender, CliFailure> {
-    let sample_rate = f64::from(args.sample_rate);
-    let output_offset = score_output_offset_frames(demo, sample_rate)?;
+fn create_stems_directory(args: &RenderScoreArgs) -> Result<(), CliFailure> {
     if let Some(stems_dir) = &args.stems_dir
         && let Err(error) = std::fs::create_dir_all(stems_dir)
     {
@@ -1165,8 +1122,26 @@ fn render_score_mix(
             ],
         });
     }
+    Ok(())
+}
 
-    let trace_requests = score_trace_requests(demo, args)?;
+fn render_score_mix(
+    demo: &performance::PerformancePlan,
+    args: &RenderScoreArgs,
+    tail_frames: u64,
+) -> Result<ScoreMix, CliFailure> {
+    let sample_rate = f64::from(args.sample_rate);
+    let output_offset = score_output_offset_frames(demo, sample_rate)?;
+    create_stems_directory(args)?;
+    let trace_requests = args.trace.resolve_parts(
+        &demo
+            .parts
+            .iter()
+            .map(|part| (part.definition.id.as_str(), part.instrument.as_ref()))
+            .collect::<Vec<_>>(),
+        output_offset as u64,
+    )?;
+    let mut trace_file = args.trace.file(args.sample_rate);
     let mut mix = StereoMix::new(args.sample_rate);
     let mut part_reports = Vec::with_capacity(demo.parts.len());
     let mut part_section_levels = Vec::new();
@@ -1181,26 +1156,31 @@ fn render_score_mix(
         args.block_size,
         tail_frames,
         &trace_requests,
-        |index, audio, traces| {
+        |index, audio, trace| {
             let part = &demo.parts[index];
             let output_selected = score_part_is_selected(args, &part.definition.id);
-            if !output_selected && traces.is_empty() {
+            if !output_selected && trace.is_none() {
                 return Ok(());
             }
+            let traces = match (trace, &mut trace_file) {
+                (Some(TraceReport::Breakdown(report)), _) => vec![report],
+                (Some(TraceReport::Series(series)), Some(file)) => {
+                    file.add(Some(&part.definition.id), series);
+                    Vec::new()
+                }
+                (Some(TraceReport::Series(_)), None) | (None, _) => Vec::new(),
+            };
             let output_audio = trim_rendered_audio(audio, output_offset);
-            let stem = if output_selected {
-                if let Some(stems_dir) = &args.stems_dir {
+            let stem = match &args.stems_dir {
+                Some(stems_dir) if output_selected => {
                     let stem_path = stems_dir.join(format!("{}.wav", part.definition.id));
                     write_wav(&stem_path, &output_audio).map_err(|error| CliFailure {
                         code: 4,
                         diagnostics: vec![error],
                     })?;
                     Some(stem_path.to_string_lossy().into_owned())
-                } else {
-                    None
                 }
-            } else {
-                None
+                _ => None,
             };
             let frames = output_audio.frames();
             let loudness = if output_selected && args.analyze {
@@ -1239,8 +1219,12 @@ fn render_score_mix(
         },
     )?;
     apply_score_mix_fade(&mut mix, demo, sample_rate, tail_frames)?;
-    let mix_audio = mix.into_audio();
-    Ok((mix_audio, part_reports, part_section_levels))
+    Ok(ScoreMix {
+        audio: mix.into_audio(),
+        parts: part_reports,
+        section_levels: part_section_levels,
+        trace_file,
+    })
 }
 
 fn apply_score_mix_fade(
@@ -1274,74 +1258,69 @@ fn apply_score_mix_fade(
         })
 }
 
-/// Reject a Score render whose final, premaster and MP3 outputs would share a path.
-fn validate_score_output_paths(args: &RenderScoreArgs) -> Result<(), CliFailure> {
-    let mut output_paths = Vec::new();
-    for path in std::iter::once(&args.output)
-        .chain(args.premaster_output.iter())
-        .chain(args.mp3_output.iter())
-    {
-        let identity = crate::output::output_identity(path)?;
-        if output_paths.contains(&identity) {
-            return Err(CliFailure {
-                code: 2,
-                diagnostics: vec![Diagnostic::error(
-                    DiagnosticCode::WavOutputError,
-                    "final, premaster and MP3 output paths must be different",
-                )],
-            });
+/// Return every file that a Score render publishes at a path given by the caller.
+fn score_output_files(args: &RenderScoreArgs) -> Vec<PathBuf> {
+    std::iter::once(&args.output)
+        .chain(&args.premaster_output)
+        .chain(&args.mp3_output)
+        .chain(&args.trace.trace_output)
+        .cloned()
+        .collect()
+}
+
+/// Resolve the identity of every output, rejecting two outputs that share a file.
+fn distinct_output_identities(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, CliFailure> {
+    let mut identities = Vec::with_capacity(paths.len());
+    for path in paths {
+        let identity = crate::output::output_identity(&path)?;
+        if identities.contains(&identity) {
+            return Err(output_path_failure(&path, "output paths must be different"));
         }
-        output_paths.push(identity);
+        identities.push(identity);
+    }
+    Ok(identities)
+}
+
+fn reject_overwritten_inputs(
+    output_identities: &[PathBuf],
+    inputs: Vec<PathBuf>,
+) -> Result<(), CliFailure> {
+    for input in inputs {
+        let identity = crate::output::output_identity(&input)?;
+        if output_identities.contains(&identity) {
+            return Err(output_path_failure(
+                &identity,
+                "output must not overwrite a score, instrument definition, event input, or referenced asset",
+            ));
+        }
     }
     Ok(())
 }
 
-fn validate_score_input_paths(
+fn validate_score_paths(
     plan: &performance::PerformancePlan,
     args: &RenderScoreArgs,
 ) -> Result<(), CliFailure> {
-    let mut inputs = vec![crate::output::output_identity(&args.score)?];
+    let mut outputs = score_output_files(args);
+    if let Some(directory) = &args.stems_dir {
+        outputs.extend(
+            plan.parts
+                .iter()
+                .map(|part| directory.join(format!("{}.wav", part.definition.id))),
+        );
+    }
+    let mut inputs = vec![args.score.clone()];
     for part in &plan.parts {
         let definition = &part.definition.instrument;
-        let identity = crate::output::output_identity(definition)?;
-        if !inputs.contains(&identity) {
-            inputs.push(identity);
-        }
-        for asset in score_asset_paths(definition)? {
-            let identity = crate::output::output_identity(&asset)?;
-            if !inputs.contains(&identity) {
-                inputs.push(identity);
-            }
+        if !inputs.contains(definition) {
+            inputs.push(definition.clone());
+            inputs.extend(definition_asset_paths(definition)?);
         }
     }
-    let mut outputs = std::iter::once(&args.output)
-        .chain(args.premaster_output.iter())
-        .chain(args.mp3_output.iter())
-        .map(|p| crate::output::output_identity(p))
-        .collect::<Result<Vec<_>, _>>()?;
-    if let Some(directory) = &args.stems_dir {
-        for part in &plan.parts {
-            let path = directory.join(format!("{}.wav", part.definition.id));
-            let identity = crate::output::output_identity(&path)?;
-            if outputs.contains(&identity) {
-                return Err(score_output_path_failure(
-                    &path,
-                    "stem and mix output paths must be distinct",
-                ));
-            }
-            outputs.push(identity);
-        }
-    }
-    if let Some(output) = outputs.iter().find(|output| inputs.contains(output)) {
-        return Err(score_output_path_failure(
-            output,
-            "output must not overwrite a score, instrument definition, or referenced asset",
-        ));
-    }
-    Ok(())
+    reject_overwritten_inputs(&distinct_output_identities(outputs)?, inputs)
 }
 
-fn score_asset_paths(definition_path: &Path) -> Result<Vec<PathBuf>, CliFailure> {
+fn definition_asset_paths(definition_path: &Path) -> Result<Vec<PathBuf>, CliFailure> {
     let text = std::fs::read_to_string(definition_path).map_err(|error| CliFailure {
         code: 1,
         diagnostics: vec![
@@ -1378,7 +1357,7 @@ fn score_asset_paths(definition_path: &Path) -> Result<Vec<PathBuf>, CliFailure>
     Ok(assets)
 }
 
-fn score_output_path_failure(path: &Path, detail: &str) -> CliFailure {
+fn output_path_failure(path: &Path, detail: &str) -> CliFailure {
     CliFailure {
         code: 2,
         diagnostics: vec![
@@ -1394,7 +1373,7 @@ fn score_output_path_failure(path: &Path, detail: &str) -> CliFailure {
 fn score_premaster_source(
     args: &RenderScoreArgs,
     master_configured: bool,
-    mix_audio: &sonalloy_core::RenderedAudio,
+    mix_audio: &RenderedAudio,
 ) -> Result<(Option<tempfile::TempDir>, Option<PathBuf>), CliFailure> {
     if args.premaster_output.is_none() && !(args.analyze || master_configured) {
         return Ok((None, None));
@@ -1428,7 +1407,7 @@ fn render_score_master(
     master: Option<&performance::Master>,
     premaster_path: Option<&Path>,
     pending: &Path,
-    mix_audio: &sonalloy_core::RenderedAudio,
+    mix_audio: &RenderedAudio,
 ) -> Result<Option<MasterReport>, CliFailure> {
     if let Some(settings) = master {
         Ok(Some(
@@ -1730,7 +1709,7 @@ fn resolve_score_selection(
 
 #[allow(clippy::too_many_lines)]
 fn execute_render_score(args: &RenderScoreArgs) -> Result<ScoreRenderReport, CliFailure> {
-    validate_score_output_paths(args)?;
+    distinct_output_identities(score_output_files(args))?;
     let sample_rate = f64::from(args.sample_rate);
     let tail_frames = match seconds_to_frames(args.tail, sample_rate) {
         Ok(frames) => frames,
@@ -1751,9 +1730,13 @@ fn execute_render_score(args: &RenderScoreArgs) -> Result<ScoreRenderReport, Cli
             selection.output_start_tick,
         )?;
     }
-    validate_score_input_paths(&demo, args)?;
-    let (mix_audio, part_reports, part_section_levels) =
-        render_score_mix(&demo, args, tail_frames)?;
+    validate_score_paths(&demo, args)?;
+    let ScoreMix {
+        audio: mix_audio,
+        parts: part_reports,
+        section_levels: part_section_levels,
+        trace_file,
+    } = render_score_mix(&demo, args, tail_frames)?;
     // Persist a requested premaster before any mastering or FFmpeg analysis can fail.
     if let Some(path) = &args.premaster_output
         && let Err(error) = write_wav(path, &mix_audio)
@@ -1799,22 +1782,25 @@ fn execute_render_score(args: &RenderScoreArgs) -> Result<ScoreRenderReport, Cli
     };
     // The final WAV stays under a pending name until analysis and MP3 succeed, so a
     // failure never replaces an already published output.
-    let pending = crate::output::pending_wav(&args.output)?;
+    let pending = PendingOutput::create(&args.output, OutputKind::Wav)?;
     let master_report = render_score_master(
         args,
         score_master,
         premaster_path.as_deref(),
-        &pending,
+        pending.path(),
         &mix_audio,
     )?;
 
     let measurements = measure_score_output(
         args,
-        &pending,
+        pending.path(),
         master_report.as_ref(),
         mix_loudness.as_ref(),
     )?;
-    crate::output::commit_wav(pending, &args.output)?;
+    if let Some(file) = trace_file {
+        file.write_pending()?.commit()?;
+    }
+    pending.commit()?;
     let mut diagnostics = demo.diagnostics.clone();
     if let Some(comparison) = master_report
         .as_ref()
@@ -1863,6 +1849,11 @@ fn execute_render_score(args: &RenderScoreArgs) -> Result<ScoreRenderReport, Cli
             .stems_dir
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned()),
+        trace_output: args
+            .trace
+            .trace_output
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
         parts: part_reports,
         sections: section_analysis,
         mix_analysis,
@@ -1896,6 +1887,9 @@ fn run_render_score(args: &RenderScoreArgs) -> ExitCode {
         }
         if let Some(premaster) = &report.premaster_output {
             println!("created premaster {premaster}");
+        }
+        if let Some(trace_output) = &report.trace_output {
+            println!("created trace {trace_output}");
         }
         for (label, loudness) in [
             ("mix loudness", &report.mix_loudness),
@@ -2081,6 +2075,8 @@ struct ScoreRenderReport {
     mp3_output: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stems_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_output: Option<String>,
     parts: Vec<PartRenderReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sections: Option<Vec<SectionAnalysisReport>>,
@@ -2181,10 +2177,7 @@ struct SectionPartAnalysisReport {
     loudness: performance::AudioLoudnessReport,
 }
 
-fn compare_rendered_audio(
-    first: &sonalloy_core::RenderedAudio,
-    second: &sonalloy_core::RenderedAudio,
-) -> ResetComparison {
+fn compare_rendered_audio(first: &RenderedAudio, second: &RenderedAudio) -> ResetComparison {
     let compatible = first.sample_rate == second.sample_rate
         && first.channels.len() == second.channels.len()
         && first
@@ -2229,42 +2222,8 @@ fn compare_rendered_audio(
     }
 }
 
-fn resolve_trace_request(
-    compiled: &CompiledInstrument,
-    ids: &[String],
-    every_frames: Option<usize>,
-) -> Result<Option<TraceRequest>, CliFailure> {
-    if ids.is_empty() {
-        return Ok(None);
-    }
-    let every_frames = every_frames.unwrap_or(480);
-    let mut parameters = Vec::with_capacity(ids.len());
-    for id in ids {
-        let Some(handle) = compiled.parameter_handle(id) else {
-            return Err(CliFailure {
-                code: 2,
-                diagnostics: vec![
-                    Diagnostic::error(
-                        DiagnosticCode::ParameterNotFound,
-                        "trace parameter id is not present in the compiled catalog",
-                    )
-                    .with_path("--trace")
-                    .with_detail(id),
-                ],
-            });
-        };
-        if !parameters.contains(&handle) {
-            parameters.push(handle);
-        }
-    }
-    Ok(Some(TraceRequest {
-        parameters,
-        every_frames,
-    }))
-}
-
 fn analyze_audio(
-    audio: &sonalloy_core::RenderedAudio,
+    audio: &RenderedAudio,
     reference_frequency_hz: Option<f32>,
 ) -> Result<AudioAnalysis, CliFailure> {
     analyze_rendered_audio(
@@ -2284,7 +2243,7 @@ fn analyze_audio(
 }
 
 fn analyze_audio_loudness(
-    audio: &sonalloy_core::RenderedAudio,
+    audio: &RenderedAudio,
     start_frame: usize,
     end_frame: usize,
 ) -> Result<performance::AudioLoudnessReport, CliFailure> {
@@ -2402,7 +2361,7 @@ fn section_analysis_ranges(
 fn collect_section_part_levels(
     demo: &performance::PerformancePlan,
     id: &str,
-    audio: &sonalloy_core::RenderedAudio,
+    audio: &RenderedAudio,
     full_loudness: performance::AudioLoudnessReport,
     section_ranges: &mut Option<Vec<Option<SectionFrameRange>>>,
     part_section_levels: &mut [Vec<SectionPartLevel>],
@@ -2426,7 +2385,7 @@ fn collect_section_part_levels(
 
 fn analyze_section_part(
     id: &str,
-    audio: &sonalloy_core::RenderedAudio,
+    audio: &RenderedAudio,
     range: SectionFrameRange,
     full_loudness: performance::AudioLoudnessReport,
 ) -> Result<SectionPartLevel, CliFailure> {
@@ -2469,7 +2428,7 @@ fn amplitude_dbfs(value: f32) -> Option<f32> {
 
 fn analyze_score_sections(
     demo: &performance::PerformancePlan,
-    mix_audio: &sonalloy_core::RenderedAudio,
+    mix_audio: &RenderedAudio,
     part_section_levels: Vec<Vec<SectionPartLevel>>,
 ) -> Result<Vec<SectionAnalysisReport>, CliFailure> {
     let ranges = section_analysis_ranges(demo, mix_audio.frames())?;
@@ -2520,12 +2479,8 @@ fn analyze_score_sections(
     Ok(reports)
 }
 
-fn slice_rendered_audio(
-    audio: &sonalloy_core::RenderedAudio,
-    start: usize,
-    end: usize,
-) -> sonalloy_core::RenderedAudio {
-    sonalloy_core::RenderedAudio {
+fn slice_rendered_audio(audio: &RenderedAudio, start: usize, end: usize) -> RenderedAudio {
+    RenderedAudio {
         sample_rate: audio.sample_rate,
         channels: audio
             .channels
@@ -2568,7 +2523,7 @@ fn analyze_output_wav(path: &Path, sample_rate: u32) -> Result<AudioAnalysis, Cl
         }
     };
     analyze_audio(
-        &sonalloy_core::RenderedAudio {
+        &RenderedAudio {
             sample_rate,
             channels,
         },
@@ -2607,7 +2562,7 @@ fn extend_request_for_latency(
     })
 }
 
-fn correct_rendered_audio(audio: &mut sonalloy_core::RenderedAudio, latency_frames: usize) {
+fn correct_rendered_audio(audio: &mut RenderedAudio, latency_frames: usize) {
     for channel in &mut audio.channels {
         if latency_frames >= channel.len() {
             channel.clear();
@@ -2617,15 +2572,19 @@ fn correct_rendered_audio(audio: &mut sonalloy_core::RenderedAudio, latency_fram
     }
 }
 
+fn is_silent_input(value: &str) -> bool {
+    value.eq_ignore_ascii_case("silence")
+}
+
 fn prepare_render_audio_input(
     value: Option<&str>,
     required_channels: usize,
     sample_rate: u32,
-) -> Result<Option<sonalloy_core::PreparedAudio>, CliFailure> {
+) -> Result<Option<PreparedAudio>, CliFailure> {
     let Some(value) = value else {
         return Ok(None);
     };
-    if value.eq_ignore_ascii_case("silence") {
+    if is_silent_input(value) {
         let source_metadata = sonalloy_core::SampleMetadata {
             source_sample_rate: sample_rate,
             source_channels: required_channels,
@@ -2676,7 +2635,7 @@ fn prepare_render_audio_input(
 fn load_render_audio_input(
     common: &OfflineRenderCommonArgs,
     compiled: &CompiledInstrument,
-) -> Result<Option<sonalloy_core::PreparedAudio>, CliFailure> {
+) -> Result<Option<PreparedAudio>, CliFailure> {
     let required = compiled.required_input_channels() > 0;
     if required && common.audio_input.is_none() {
         return Err(CliFailure {
@@ -2721,7 +2680,7 @@ pub(crate) fn render_note_report(
         super::load_and_compile(definition, DEFAULT_SAMPLE_RATE, DEFAULT_BLOCK_SIZE)?;
     let required_channels = compiled.required_input_channels();
     let external_audio = match audio_input {
-        Some(value) if required_channels == 0 && value.eq_ignore_ascii_case("silence") => None,
+        Some(value) if required_channels == 0 && is_silent_input(value) => None,
         Some(_) if required_channels == 0 => {
             return Err(CliFailure {
                 code: 2,
@@ -2753,17 +2712,7 @@ pub(crate) fn render_note_report(
             "render duration overflows the frame counter",
         )],
     })?;
-    let request = extend_request_for_latency(
-        RenderRequest {
-            sample_rate: f64::from(DEFAULT_SAMPLE_RATE),
-            block_size: DEFAULT_BLOCK_SIZE,
-            duration_frames,
-            tail_frames,
-        },
-        compiled.reported_latency_frames,
-    )?;
-    let map =
-        MusicalTimeMap::constant(DEFAULT_TEMPO_BPM).map_err(|error| render_failure(&error))?;
+    let map = constant_tempo(DEFAULT_TEMPO_BPM)?;
     let events = [
         ScheduledEvent {
             absolute_frame: 0,
@@ -2778,60 +2727,25 @@ pub(crate) fn render_note_report(
             kind: ProcessEventKind::NoteOff { note_id: 1 },
         },
     ];
-    let (mut audio, _, _) = render_offline_audio(
+    let audio = render_corrected(
         &compiled,
-        request,
-        &events,
-        &map,
-        None,
-        false,
+        &Performance {
+            events: &events,
+            musical_time_map: &map,
+            duration_frames,
+            tail_frames,
+        },
+        f64::from(DEFAULT_SAMPLE_RATE),
+        DEFAULT_BLOCK_SIZE,
         external_audio.as_ref(),
-    )?;
-    correct_rendered_audio(&mut audio, compiled.reported_latency_frames);
+        &RenderObservation::default(),
+    )?
+    .audio;
     let analysis = analyze_audio(&audio, Some(note_frequency_hz(note)))?;
     let loudness = include_loudness
         .then(|| analyze_audio_loudness(&audio, 0, audio.frames()))
         .transpose()?;
     Ok(NoteReport { analysis, loudness })
-}
-
-fn score_trace_requests(
-    plan: &performance::PerformancePlan,
-    args: &RenderScoreArgs,
-) -> Result<Vec<Option<TraceRequest>>, CliFailure> {
-    let mut ids = vec![Vec::new(); plan.parts.len()];
-    for requested in &args.trace {
-        let (part_id, parameter) = requested
-            .split_once(':')
-            .map_or((None, requested.as_str()), |(id, p)| (Some(id), p));
-        let mut matched = false;
-        for (index, part) in plan.parts.iter().enumerate() {
-            if part_id.is_none_or(|id| id == part.definition.id)
-                && part.instrument.parameter_handle(parameter).is_some()
-            {
-                ids[index].push(parameter.to_owned());
-                matched = true;
-            }
-        }
-        if !matched {
-            return Err(CliFailure {
-                code: 2,
-                diagnostics: vec![
-                    Diagnostic::error(
-                        DiagnosticCode::ParameterNotFound,
-                        "trace instrument or parameter does not exist",
-                    )
-                    .with_path("--trace")
-                    .with_detail(requested),
-                ],
-            });
-        }
-    }
-    plan.parts
-        .iter()
-        .zip(ids)
-        .map(|(part, ids)| resolve_trace_request(&part.instrument, &ids, args.trace_every_frames))
-        .collect()
 }
 
 #[cfg(test)]
@@ -2946,7 +2860,11 @@ mod mastering_tests {
         .expect("partial range applies");
         let tail_frames =
             seconds_to_frames(args.tail, f64::from(args.sample_rate)).expect("tail converts");
-        let (mix, _, parts) = render_score_mix(&plan, &args, tail_frames).expect("mix renders");
+        let ScoreMix {
+            audio: mix,
+            section_levels: parts,
+            ..
+        } = render_score_mix(&plan, &args, tail_frames).expect("mix renders");
         let report = analyze_score_sections(&plan, &mix, parts).expect("sections analyze");
 
         assert_eq!(report.len(), 1);
@@ -3040,16 +2958,21 @@ mod mastering_tests {
             )
             .expect("preview loads");
             let part = &plan.parts[0];
-            let (audio, _) = render_compiled_pattern(
+            let audio = render_corrected(
                 &part.instrument,
-                &part.compiled,
-                48000.0,
+                &Performance {
+                    events: &part.compiled.events,
+                    musical_time_map: &part.compiled.musical_time_map,
+                    duration_frames: part.compiled.one_shot_duration_frames,
+                    tail_frames: 4_800,
+                },
+                48_000.0,
                 257,
-                4800,
                 None,
-                None,
+                &RenderObservation::default(),
             )
-            .expect("preview renders");
+            .expect("preview renders")
+            .audio;
             assert_eq!(audio.channels.len(), 2, "{}", path.display());
             assert!(
                 audio.channels.iter().flatten().all(|s| s.is_finite()),
@@ -3208,8 +3131,7 @@ mod mastering_tests {
         .expect("score");
         let args = RenderScoreArgs {
             score: score_path,
-            trace: Vec::new(),
-            trace_every_frames: None,
+            trace: TraceArgs::default(),
             bindings: crate::performance::InstrumentBindings::default(),
             section: None,
             occurrence: None,
@@ -3247,12 +3169,12 @@ mod mastering_tests {
             seconds_to_frames(args.tail, f64::from(args.sample_rate)).expect("tail converts");
         let full = render_score_mix(&plan, &args, tail_frames)
             .expect("full render")
-            .0;
+            .audio;
 
         args.parts = vec!["bass".to_owned()];
         let part_only = render_score_mix(&plan, &args, tail_frames)
             .expect("Part-only render")
-            .0;
+            .audio;
 
         assert_eq!(part_only.channels, full.channels);
         assert!(plan.definition.mix.fade_out_seconds > 0.0);
@@ -3284,7 +3206,7 @@ mod mastering_tests {
             seconds_to_frames(args.tail, f64::from(args.sample_rate)).expect("tail converts");
         let full = render_score_mix(&plan, &args, tail_frames)
             .expect("full render")
-            .0;
+            .audio;
 
         args.bars = Some("2-2".to_owned());
         args.preroll_bars = 1;
@@ -3298,7 +3220,7 @@ mod mastering_tests {
         .expect("range applies");
         let partial = render_score_mix(&plan, &args, tail_frames)
             .expect("partial render")
-            .0;
+            .audio;
 
         let start_frame = 96_000;
         for channel in 0..2 {

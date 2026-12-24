@@ -18,7 +18,9 @@ pub(crate) mod sample;
 pub(crate) mod sine;
 pub(crate) mod smoothing;
 pub(crate) mod source;
+mod stem;
 mod voice;
+pub(crate) use instrument::TracedVoice;
 pub use instrument::{
     GenerationId, InstrumentRuntime, MAX_LIVE_GENERATIONS, PrepareUpdateError,
     PreparedInstrumentUpdate, PublishError, PublishOutcome, ReactivationReason,

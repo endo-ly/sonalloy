@@ -20,9 +20,19 @@ pub(crate) struct SuccessReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) trace: Option<RenderTraceReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) trace_output: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) layer_stems: Vec<LayerStemReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reset_comparison: Option<ResetComparison>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct LayerStemReport {
+    pub(crate) layer_id: String,
+    pub(crate) output: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,19 +85,74 @@ impl From<crate::score::ReadError> for CliFailure {
     }
 }
 
-pub(crate) fn pending_wav(path: &Path) -> Result<tempfile::TempPath, CliFailure> {
-    let parent = path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    tempfile::NamedTempFile::new_in(parent)
-        .map(tempfile::NamedTempFile::into_temp_path)
-        .map_err(|error| wav_commit_failure(path, &error))
+/// Format of a file published by a render.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OutputKind {
+    Wav,
+    Trace,
+}
+
+impl OutputKind {
+    pub(crate) fn failure(self, path: &Path, error: &std::io::Error) -> CliFailure {
+        let (code, message) = match self {
+            Self::Wav => (
+                DiagnosticCode::WavOutputError,
+                "could not commit wav output",
+            ),
+            Self::Trace => (
+                DiagnosticCode::TraceOutputError,
+                "could not write trace output",
+            ),
+        };
+        CliFailure {
+            code: 4,
+            diagnostics: vec![
+                Diagnostic::error(code, message)
+                    .with_path(path.to_string_lossy())
+                    .with_detail(error.to_string()),
+            ],
+        }
+    }
+}
+
+/// File written beside its destination and moved there only by [`Self::commit`].
+#[derive(Debug)]
+pub(crate) struct PendingOutput {
+    temporary: tempfile::TempPath,
+    destination: PathBuf,
+    kind: OutputKind,
+}
+
+impl PendingOutput {
+    pub(crate) fn create(destination: &Path, kind: OutputKind) -> Result<Self, CliFailure> {
+        let parent = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let temporary = tempfile::NamedTempFile::new_in(parent)
+            .map(tempfile::NamedTempFile::into_temp_path)
+            .map_err(|error| kind.failure(destination, &error))?;
+        Ok(Self {
+            temporary,
+            destination: destination.to_path_buf(),
+            kind,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.temporary
+    }
+
+    pub(crate) fn commit(self) -> Result<(), CliFailure> {
+        self.temporary
+            .persist(&self.destination)
+            .map_err(|error| self.kind.failure(&self.destination, &error.error))
+    }
 }
 
 pub(crate) fn output_identity(path: &Path) -> Result<std::path::PathBuf, CliFailure> {
     if path.file_name().is_none() {
-        return Err(wav_commit_failure(
+        return Err(OutputKind::Wav.failure(
             path,
             &std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -96,13 +161,13 @@ pub(crate) fn output_identity(path: &Path) -> Result<std::path::PathBuf, CliFail
         ));
     }
     if path.exists() {
-        return std::fs::canonicalize(path).map_err(|error| wav_commit_failure(path, &error));
+        return std::fs::canonicalize(path).map_err(|error| OutputKind::Wav.failure(path, &error));
     }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir()
-            .map_err(|error| wav_commit_failure(path, &error))?
+            .map_err(|error| OutputKind::Wav.failure(path, &error))?
             .join(path)
     };
     let mut resolved = PathBuf::new();
@@ -119,7 +184,7 @@ pub(crate) fn output_identity(path: &Path) -> Result<std::path::PathBuf, CliFail
                 let candidate = resolved.join(name);
                 if candidate.exists() {
                     resolved = std::fs::canonicalize(candidate)
-                        .map_err(|error| wav_commit_failure(path, &error))?;
+                        .map_err(|error| OutputKind::Wav.failure(path, &error))?;
                 } else {
                     #[cfg(windows)]
                     let name = name.to_ascii_lowercase();
@@ -129,7 +194,7 @@ pub(crate) fn output_identity(path: &Path) -> Result<std::path::PathBuf, CliFail
         }
     }
     if resolved.file_name().is_none() {
-        return Err(wav_commit_failure(
+        return Err(OutputKind::Wav.failure(
             path,
             &std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -138,26 +203,6 @@ pub(crate) fn output_identity(path: &Path) -> Result<std::path::PathBuf, CliFail
         ));
     }
     Ok(resolved)
-}
-
-pub(crate) fn commit_wav(pending: tempfile::TempPath, output: &Path) -> Result<(), CliFailure> {
-    pending
-        .persist(output)
-        .map_err(|error| wav_commit_failure(output, &error.error))
-}
-
-fn wav_commit_failure(path: &Path, error: &std::io::Error) -> CliFailure {
-    CliFailure {
-        code: 4,
-        diagnostics: vec![
-            Diagnostic::error(
-                DiagnosticCode::WavOutputError,
-                "could not commit wav output",
-            )
-            .with_path(path.to_string_lossy())
-            .with_detail(error.to_string()),
-        ],
-    }
 }
 
 pub(crate) fn write_wav(
@@ -311,6 +356,12 @@ pub(crate) fn print_success(json: bool, report: SuccessReport) -> ExitCode {
                     last_frame
                 );
             }
+        }
+        if let Some(trace_output) = &report.trace_output {
+            println!("created trace {trace_output}");
+        }
+        for stem in &report.layer_stems {
+            println!("created layer stem {}", stem.output);
         }
         if let Some(analysis) = &report.analysis {
             println!(

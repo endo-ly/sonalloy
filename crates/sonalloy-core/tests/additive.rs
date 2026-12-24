@@ -94,7 +94,7 @@ fn compile(
 }
 
 fn render(
-    compiled: Arc<sonalloy_core::CompiledInstrument>,
+    compiled: &Arc<sonalloy_core::CompiledInstrument>,
     sample_rate: f64,
     block_size: usize,
     duration_frames: u64,
@@ -453,7 +453,7 @@ fn additive_renders_harmonic_fractional_and_inharmonic_spectra() {
     let fundamental_definition =
         additive_definition(vec![partial("fundamental", 1.0, 1.0, 1.0, 0.0, None)]);
     let fundamental = render(
-        compile(&fundamental_definition, 48_000.0, 257),
+        &compile(&fundamental_definition, 48_000.0, 257),
         48_000.0,
         257,
         24_576,
@@ -479,14 +479,14 @@ fn additive_renders_harmonic_fractional_and_inharmonic_spectra() {
         partial("fifth", 3.0, 0.3, 0.3, 0.0, None),
     ]);
     let harmonic_audio = render(
-        compile(&harmonic, 48_000.0, 257),
+        &compile(&harmonic, 48_000.0, 257),
         48_000.0,
         257,
         8_192,
         &[note_on(1, 60)],
     );
     let fractional_audio = render(
-        compile(&fractional, 48_000.0, 257),
+        &compile(&fractional, 48_000.0, 257),
         48_000.0,
         257,
         8_192,
@@ -508,7 +508,7 @@ fn additive_renders_harmonic_fractional_and_inharmonic_spectra() {
         value
     };
     let inharmonic_audio = render(
-        compile(&inharmonic, 48_000.0, 257),
+        &compile(&inharmonic, 48_000.0, 257),
         48_000.0,
         257,
         8_192,
@@ -529,7 +529,7 @@ fn additive_renders_harmonic_fractional_and_inharmonic_spectra() {
         value
     };
     let fundamental_inharmonic_audio = render(
-        compile(&fundamental_inharmonic, 48_000.0, 257),
+        &compile(&fundamental_inharmonic, 48_000.0, 257),
         48_000.0,
         257,
         8_192,
@@ -571,7 +571,7 @@ fn additive_dynamic_spectrum_parameters_ramp_without_block_dependency() {
             1.0,
         ),
     ];
-    let dynamic = render(Arc::clone(&compiled), 48_000.0, 257, 16_384, &events);
+    let dynamic = render(&compiled, 48_000.0, 257, 16_384, &events);
 
     let mut start_definition = definition.clone();
     let GeneratorDefinition::Additive(additive) = &mut start_definition.layers[0].generator else {
@@ -581,7 +581,7 @@ fn additive_dynamic_spectrum_parameters_ramp_without_block_dependency() {
     additive.spectrum_tilt_db_per_octave = -24.0;
     additive.inharmonicity = 0.0;
     let start = render(
-        compile(&start_definition, 48_000.0, 257),
+        &compile(&start_definition, 48_000.0, 257),
         48_000.0,
         257,
         16_384,
@@ -624,7 +624,7 @@ fn additive_partial_envelopes_note_off_reset_and_voice_stealing_are_deterministi
     )]);
     let compiled = compile(&definition, 48_000.0, 257);
     let rendered = render(
-        Arc::clone(&compiled),
+        &compiled,
         48_000.0,
         257,
         8_192,
@@ -722,7 +722,7 @@ fn additive_render_is_independent_of_block_size_and_sample_rate() {
                 0.75,
             ),
         ];
-        renders.push(render(compiled, 48_000.0, block_size, 8_192, &events));
+        renders.push(render(&compiled, 48_000.0, block_size, 8_192, &events));
     }
     for candidate in &renders[1..] {
         for (reference, candidate) in renders[0]
@@ -737,7 +737,7 @@ fn additive_render_is_independent_of_block_size_and_sample_rate() {
 
     for sample_rate in [44_100.0, 48_000.0, 96_000.0] {
         let compiled = compile(&definition, sample_rate, 257);
-        let audio = render(compiled, sample_rate, 257, 4_096, &[note_on(1, 96)]);
+        let audio = render(&compiled, sample_rate, 257, 4_096, &[note_on(1, 96)]);
         assert_finite_and_audible(&audio);
         assert_eq!(audio.channels[0], audio.channels[1]);
     }

@@ -2833,9 +2833,9 @@ mod tests {
             duration_frames: 9_600,
             tail_frames: 0,
         };
-        let with_disabled = render_instrument(compiled, request, &events).expect("render");
+        let with_disabled = render_instrument(&compiled, request, &events).expect("render");
         let without_disabled =
-            render_instrument(reference, request, &events).expect("reference render");
+            render_instrument(&reference, request, &events).expect("reference render");
         for (disabled_layer, enabled_only) in with_disabled
             .channels
             .iter()

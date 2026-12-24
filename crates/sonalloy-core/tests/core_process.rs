@@ -7,12 +7,16 @@ use sonalloy_core::{
     GeneratorDefinition, InstrumentDefinition, InstrumentProcessor, InstrumentRuntime,
     LfoDefinition, LfoWaveform, MAX_TRACE_OBSERVATIONS, MacroDefinition, ModulationCurve,
     ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition,
-    ModulationSourceDefinition, MusicalTimeMap, NoiseColor, NoiseDefinition, OscillatorDefinition,
+    ModulationSourceDefinition, NoiseColor, NoiseDefinition, OscillatorDefinition,
     OscillatorWaveform, PerformanceDefinition, PortamentoDefinition, ProcessBlock, ProcessContext,
     ProcessEvent, ProcessEventKind, ProcessSpec, ProcessorDefinition, RandomDefinition,
     RenderError, RenderRequest, SampleZoneDefinition, SampleZonePlaybackDefinition, ScheduledEvent,
-    TraceRequest, compile_instrument, render_instrument, render_instrument_with_trace,
+    compile_instrument, render_instrument,
 };
+
+#[path = "common/trace.rs"]
+mod trace;
+use trace::render_breakdown;
 
 fn definition() -> InstrumentDefinition {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -82,7 +86,7 @@ fn render_sustain_blocks(block_size: usize) -> sonalloy_core::RenderedAudio {
         },
     ];
     render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size,
@@ -166,7 +170,7 @@ fn filter_parameter_ramp_audio_is_independent_of_host_blocks() {
             },
         ];
         render_instrument(
-            compiled,
+            &compiled,
             RenderRequest {
                 sample_rate: 48_000.0,
                 block_size,
@@ -244,7 +248,7 @@ fn short_log_scaled_parameter_ramp_is_independent_of_host_blocks() {
             },
         ];
         render_instrument(
-            compiled,
+            &compiled,
             RenderRequest {
                 sample_rate: 48_000.0,
                 block_size,
@@ -303,8 +307,8 @@ fn four_octave_pitch_sweeps_reach_audio_without_intermediate_clamping() {
             .instrument
             .expect("wide pitch compiles");
             let tuning = compiled.layers[0].parameters.tuning;
-            let (audio, trace) = render_instrument_with_trace(
-                Arc::clone(&compiled),
+            let (audio, trace) = render_breakdown(
+                &compiled,
                 RenderRequest {
                     sample_rate: f64::from(sample_rate),
                     block_size: 257,
@@ -319,11 +323,8 @@ fn four_octave_pitch_sweeps_reach_audio_without_intermediate_clamping() {
                         velocity: 127,
                     },
                 }],
-                &MusicalTimeMap::constant(120.0).expect("tempo"),
-                &TraceRequest {
-                    parameters: vec![tuning],
-                    every_frames: sample_rate as usize / 4,
-                },
+                vec![tuning],
+                sample_rate as usize / 4,
             )
             .expect("pitch sweep renders");
 
@@ -428,7 +429,7 @@ fn render_basic_generator(
     .instrument
     .expect("basic generator compiles");
     render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size,
@@ -498,21 +499,17 @@ fn trace_enabled_render_matches_audio_and_reports_selected_routes() {
         duration_frames: 256,
         tail_frames: 0,
     };
-    let plain =
-        render_instrument(Arc::clone(&compiled), request, &events).expect("ordinary render");
-    let (traced, report) = render_instrument_with_trace(
-        Arc::clone(&compiled),
+    let plain = render_instrument(&compiled, request, &events).expect("ordinary render");
+    let (traced, report) = render_breakdown(
+        &compiled,
         request,
         &events,
-        &MusicalTimeMap::constant(120.0).expect("tempo map"),
-        &TraceRequest {
-            parameters: vec![
-                compiled
-                    .parameter_handle("layer.body.gain")
-                    .expect("gain handle"),
-            ],
-            every_frames: 64,
-        },
+        vec![
+            compiled
+                .parameter_handle("layer.body.gain")
+                .expect("gain handle"),
+        ],
+        64,
     )
     .expect("trace render");
 
@@ -582,8 +579,8 @@ fn macro_trace_is_instrument_scoped() {
         },
     ];
 
-    let (_, report) = render_instrument_with_trace(
-        compiled,
+    let (_, report) = render_breakdown(
+        &compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -591,11 +588,8 @@ fn macro_trace_is_instrument_scoped() {
             tail_frames: 0,
         },
         &events,
-        &MusicalTimeMap::constant(120.0).expect("tempo map"),
-        &TraceRequest {
-            parameters: vec![macro_handle],
-            every_frames: 64,
-        },
+        vec![macro_handle],
+        64,
     )
     .expect("macro trace render");
 
@@ -625,8 +619,8 @@ fn trace_limit_is_checked_before_building_periodic_boundaries() {
     let handle = instrument
         .parameter_handle("layer.body.gain")
         .expect("gain handle");
-    let error = render_instrument_with_trace(
-        instrument,
+    let error = render_breakdown(
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -641,11 +635,8 @@ fn trace_limit_is_checked_before_building_periodic_boundaries() {
                 velocity: 100,
             },
         }],
-        &MusicalTimeMap::constant(120.0).expect("tempo map"),
-        &TraceRequest {
-            parameters: vec![handle],
-            every_frames: 1,
-        },
+        vec![handle],
+        1,
     )
     .expect_err("trace should be rejected by the observation limit");
     match error {
@@ -697,8 +688,8 @@ fn trace_final_matches_the_filter_effective_cutoff_limit() {
     let cutoff = compiled
         .parameter_handle("layer.body.processor.tone.cutoff")
         .expect("cutoff handle");
-    let (_, report) = render_instrument_with_trace(
-        compiled,
+    let (_, report) = render_breakdown(
+        &compiled,
         RenderRequest {
             sample_rate: 20_000.0,
             block_size: 64,
@@ -713,11 +704,8 @@ fn trace_final_matches_the_filter_effective_cutoff_limit() {
                 velocity: 100,
             },
         }],
-        &MusicalTimeMap::constant(120.0).expect("tempo map"),
-        &TraceRequest {
-            parameters: vec![cutoff],
-            every_frames: 2,
-        },
+        vec![cutoff],
+        2,
     )
     .expect("filter trace render");
     let active = report.parameters[0]
@@ -973,7 +961,7 @@ fn render_harmonic_formant_hybrid(
         .parameter_handle("layer.voice.generator.formant_shift")
         .expect("formant shift handle");
     render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size,
@@ -1135,7 +1123,7 @@ fn expressive_reference_renders_at_supported_sample_rates() {
         .instrument
         .expect("expressive Definition compiles");
         let audio = render_instrument(
-            instrument,
+            &instrument,
             RenderRequest {
                 sample_rate,
                 block_size: 257,
@@ -1230,7 +1218,7 @@ fn render_expressive_blocks(block_size: usize) -> sonalloy_core::RenderedAudio {
         },
     ];
     render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size,
@@ -1306,7 +1294,7 @@ fn parameter_change_updates_the_compiled_target_after_smoothing() {
         },
     ];
     let audio = render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -1371,8 +1359,8 @@ fn deterministic_random_route_repeats_across_runtime_instances() {
         duration_frames: 256,
         tail_frames: 0,
     };
-    let first = render_instrument(Arc::clone(&compiled), request, &events).expect("first render");
-    let second = render_instrument(compiled, request, &events).expect("second render");
+    let first = render_instrument(&compiled, request, &events).expect("first render");
+    let second = render_instrument(&compiled, request, &events).expect("second render");
     assert_eq!(first, second);
 }
 
@@ -1485,7 +1473,7 @@ fn processed_hybrid_compiles_all_processor_scopes_and_keeps_a_global_tail() {
     );
 
     let audio = render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -1557,8 +1545,7 @@ fn hybrid_layers_share_one_voice_and_render_the_sample_layer() {
         duration_frames: 24_000,
         tail_frames: 24_000,
     };
-    let audio =
-        render_instrument(Arc::clone(&instrument), request, &events).expect("hybrid render");
+    let audio = render_instrument(&instrument, request, &events).expect("hybrid render");
     assert_eq!(audio.channels.len(), 2);
     assert!(
         audio
@@ -1591,7 +1578,7 @@ fn hybrid_layers_share_one_voice_and_render_the_sample_layer() {
     .instrument
     .expect("sample-free hybrid compiles");
     let without_sample =
-        render_instrument(reference, request, &events).expect("oscillator-only render");
+        render_instrument(&reference, request, &events).expect("oscillator-only render");
     assert!(
         audio.channels[0]
             .iter()
@@ -1729,7 +1716,7 @@ fn sample_zone_mapping_and_asset_cache_select_by_key_and_share_preparation() {
     ));
 
     let low = render_instrument(
-        Arc::clone(&instrument),
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -1747,7 +1734,7 @@ fn sample_zone_mapping_and_asset_cache_select_by_key_and_share_preparation() {
     )
     .expect("low zone renders");
     let high = render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -1804,7 +1791,7 @@ fn sample_pitch_tracking_note_off_and_zone_gain_follow_the_selected_zone() {
             });
         }
         render_instrument(
-            instrument,
+            &instrument,
             RenderRequest {
                 sample_rate: 48_000.0,
                 block_size: 257,
@@ -1991,7 +1978,7 @@ fn render_monophonic_sample(
         .instrument
         .unwrap_or_else(|| panic!("compile diagnostics: {:?}", result.diagnostics));
     render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -2306,7 +2293,7 @@ fn round_robin_selection_is_definition_ordered_and_block_independent() {
     ];
     let render = |block_size| {
         render_instrument(
-            Arc::clone(&compiled),
+            &compiled,
             RenderRequest {
                 sample_rate: 48_000.0,
                 block_size,
@@ -2386,7 +2373,7 @@ fn round_robin_selection_is_captured_before_voice_stealing() {
     .instrument
     .expect("pending selection fixture compiles");
     let stolen = render_instrument(
-        compiled,
+        &compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 32,
@@ -2445,7 +2432,7 @@ fn round_robin_selection_is_captured_before_voice_stealing() {
     .instrument
     .expect("direct zone fixture compiles");
     let direct = render_instrument(
-        direct,
+        &direct,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 32,

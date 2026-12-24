@@ -351,7 +351,10 @@ fn inspect_lists_external_modulation_sources() {
         .stdout(predicates::str::contains("\"kind\":\"external_control\""))
         .stdout(predicates::str::contains("\"max_abs_depth\""))
         .stdout(predicates::str::contains("\"polarity\":\"bipolar\""))
-        .stdout(predicates::str::contains("\"effect\""));
+        .stdout(predicates::str::contains("\"effect\""))
+        .stdout(predicates::str::contains(
+            r#"{"id":"source.mod_wheel","unit":"normalized","scope":"instrument"}"#,
+        ));
 }
 
 #[test]

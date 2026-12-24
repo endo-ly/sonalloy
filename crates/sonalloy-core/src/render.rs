@@ -9,9 +9,7 @@ use crate::process::{
     ProcessEvent, ProcessSpec, ScheduledEvent, TimeSignature,
 };
 use crate::runtime::{InstrumentRuntime, SineRuntime};
-use crate::trace::{
-    MAX_TRACE_OBSERVATIONS, RenderTraceReport, TraceCollectError, TraceCollector, TraceRequest,
-};
+use crate::trace::{TraceCollector, TraceReport, TraceRequest};
 
 const U64_LIMIT_AS_F64: f64 = 18_446_744_073_709_551_616.0;
 
@@ -380,7 +378,11 @@ pub fn render_sine(
         return Err(RenderError::InvalidFrequency);
     }
     let mut runtime = SineRuntime::new(frequency_hz)?;
-    render_processor(&mut runtime, request)
+    render_processor(
+        &mut runtime,
+        request,
+        &MusicalTimeMap::constant(DEFAULT_TEMPO_BPM)?,
+    )
 }
 
 /// Render a compiled instrument from absolute-frame normalized events.
@@ -389,70 +391,128 @@ pub fn render_sine(
 ///
 /// Returns an error when the request, event timeline, or instrument runtime is invalid.
 pub fn render_instrument(
-    compiled: Arc<CompiledInstrument>,
+    compiled: &Arc<CompiledInstrument>,
     request: RenderRequest,
     events: &[ScheduledEvent],
 ) -> Result<RenderedAudio, RenderError> {
-    render_instrument_with_tempo(compiled, request, events, DEFAULT_TEMPO_BPM)
-}
-
-/// Render a compiled instrument at one constant tempo.
-///
-/// # Errors
-///
-/// Returns an error when the tempo, request, event timeline, or instrument runtime is invalid.
-pub fn render_instrument_with_tempo(
-    compiled: Arc<CompiledInstrument>,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
-    tempo_bpm: f64,
-) -> Result<RenderedAudio, RenderError> {
-    let musical_time_map = MusicalTimeMap::constant(tempo_bpm)?;
-    render_instrument_with_input(compiled, request, events, &musical_time_map, None)
-}
-
-/// Render a compiled instrument with an optional external audio input.
-///
-/// # Errors
-///
-/// Returns an error when the input is missing, unused, or has an incompatible sample rate, or
-/// when rendering rejects the process request.
-#[allow(clippy::needless_pass_by_value)]
-pub fn render_instrument_with_input(
-    compiled: Arc<CompiledInstrument>,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
-    musical_time_map: &MusicalTimeMap,
-    external_audio: Option<&PreparedAudio>,
-) -> Result<RenderedAudio, RenderError> {
-    validate_external_audio(&compiled, request.sample_rate, external_audio)?;
-    let input_channels = compiled.required_input_channels();
-    let mut runtime = InstrumentRuntime::new(Arc::clone(&compiled));
-    render_processor_with_musical_time_map_observed(
-        &mut runtime,
+    let musical_time_map = MusicalTimeMap::constant(DEFAULT_TEMPO_BPM)?;
+    let render = OfflineRender {
         request,
         events,
-        musical_time_map,
-        &[],
-        &mut |_frame, _runtime, _context| Ok(()),
-        input_channels,
-        external_audio,
-    )
+        musical_time_map: &musical_time_map,
+        external_audio: None,
+    };
+    Ok(render_offline(compiled, &render, &RenderObservation::default())?.audio)
 }
 
-/// Render a compiled instrument with an absolute-frame tempo map.
+/// Performance and inputs of one offline instrument render.
+#[derive(Debug, Clone, Copy)]
+pub struct OfflineRender<'a> {
+    /// Output format and length.
+    pub request: RenderRequest,
+    /// Events ordered by absolute frame.
+    pub events: &'a [ScheduledEvent],
+    /// Tempo and meter over the render.
+    pub musical_time_map: &'a MusicalTimeMap,
+    /// Input signal, required exactly when the instrument uses external audio.
+    pub external_audio: Option<&'a PreparedAudio>,
+}
+
+/// What to record besides the mixed audio.
+#[derive(Debug, Clone, Default)]
+pub struct RenderObservation {
+    /// Runtime values to observe.
+    pub trace: Option<TraceRequest>,
+    /// Whether to record every enabled layer separately.
+    pub layer_stems: bool,
+}
+
+/// Audio and recordings of one offline instrument render.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OfflineRenderOutput {
+    /// Mixed output, delayed by [`CompiledInstrument::reported_latency_frames`].
+    pub audio: RenderedAudio,
+    /// Result of [`RenderObservation::trace`].
+    pub trace: Option<TraceReport>,
+    /// Enabled layers in Definition order; empty unless [`RenderObservation::layer_stems`] is set.
+    pub layer_stems: Vec<LayerStem>,
+}
+
+/// Sound of one layer, summed over all voices before the voice and global processors.
+///
+/// Frame zero is the start of the performance and the length equals the mix without its latency.
+/// The instrument's output gain and DC blocker are applied, so the stems of an instrument without
+/// voice and global processors add up to its mix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerStem {
+    /// Layer identifier.
+    pub layer_id: String,
+    /// Stereo signal.
+    pub audio: RenderedAudio,
+}
+
+/// Render a compiled instrument and record the requested observations.
+///
+/// Observations follow the same runtime that produces the audio. Trace frames count performance
+/// time, which is ahead of the output by the instrument latency.
 ///
 /// # Errors
 ///
-/// Returns an error when the request, tempo map, event timeline, or instrument runtime is
-/// invalid.
-pub fn render_instrument_with_musical_time_map(
-    compiled: Arc<CompiledInstrument>,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
-    musical_time_map: &MusicalTimeMap,
-) -> Result<RenderedAudio, RenderError> {
-    render_instrument_with_input(compiled, request, events, musical_time_map, None)
+/// Returns an error when the request, event timeline, external audio, or observation is invalid,
+/// or when the runtime rejects a process block.
+pub fn render_offline(
+    compiled: &Arc<CompiledInstrument>,
+    render: &OfflineRender<'_>,
+    observation: &RenderObservation,
+) -> Result<OfflineRenderOutput, RenderError> {
+    let total_frames = validate_render_inputs(render.request, render.events)?;
+    let performance_frames = total_frames.saturating_sub(compiled.reported_latency_frames);
+    let mut trace = observation
+        .trace
+        .as_ref()
+        .map(|request| {
+            TraceCollector::new(request, compiled, performance_frames as u64, render.events)
+        })
+        .transpose()?;
+    let mut runtime = prepare_instrument(compiled, render)?;
+    if observation.layer_stems {
+        runtime.capture_layer_stems(total_frames)?;
+    }
+    let audio = render_prepared(
+        &mut runtime,
+        compiled.required_input_channels(),
+        render,
+        trace
+            .as_mut()
+            .map(|trace| trace as &mut dyn RenderObserver<InstrumentRuntime>),
+    )?;
+    let alignment_frames = compiled.layer_alignment_latency_frames().min(total_frames);
+    let layer_stems = runtime
+        .take_layer_stems()
+        .unwrap_or_default()
+        .into_iter()
+        .zip(&compiled.layers)
+        .map(|(channels, layer)| LayerStem {
+            layer_id: layer.id.clone(),
+            audio: RenderedAudio {
+                sample_rate: audio.sample_rate,
+                channels: channels
+                    .into_iter()
+                    .map(|mut channel| {
+                        channel.drain(..alignment_frames);
+                        channel.truncate(performance_frames);
+                        channel
+                    })
+                    .collect(),
+            },
+        })
+        .collect();
+    runtime.deactivate()?;
+    Ok(OfflineRenderOutput {
+        audio,
+        trace: trace.map(TraceCollector::finish),
+        layer_stems,
+    })
 }
 
 /// Render an instrument, reset the same prepared runtime, and render the same events again.
@@ -462,322 +522,96 @@ pub fn render_instrument_with_musical_time_map(
 ///
 /// # Errors
 ///
-/// Returns an error when the request, event timeline, preparation, reset, or either render is
-/// invalid.
-pub fn render_instrument_with_reset(
-    compiled: Arc<CompiledInstrument>,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
-    musical_time_map: &MusicalTimeMap,
+/// Returns an error when the request, event timeline, external audio, preparation, reset, or
+/// either render is invalid.
+pub fn render_offline_with_reset(
+    compiled: &Arc<CompiledInstrument>,
+    render: &OfflineRender<'_>,
 ) -> Result<(RenderedAudio, RenderedAudio), RenderError> {
-    render_instrument_with_input_and_reset(compiled, request, events, musical_time_map, None)
-}
-
-/// Render a compiled instrument twice with an optional external input, resetting between runs.
-///
-/// # Errors
-///
-/// Returns an error when input validation, preparation, reset, or either render fails.
-#[allow(clippy::needless_pass_by_value)]
-pub fn render_instrument_with_input_and_reset(
-    compiled: Arc<CompiledInstrument>,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
-    musical_time_map: &MusicalTimeMap,
-    external_audio: Option<&PreparedAudio>,
-) -> Result<(RenderedAudio, RenderedAudio), RenderError> {
-    let total_frames_usize = validate_render_inputs(request, events)?;
-    validate_external_audio(&compiled, request.sample_rate, external_audio)?;
     let input_channels = compiled.required_input_channels();
-    let spec = request.process_spec(input_channels)?;
-    let mut runtime = InstrumentRuntime::new(Arc::clone(&compiled));
-    runtime.prepare(spec)?;
-    runtime.activate()?;
-    let mut observe =
-        |_frame: u64, _runtime: &mut InstrumentRuntime, _context: ProcessContext| Ok(());
-    let first = render_prepared_processor_with_musical_time_map_observed(
-        &mut runtime,
-        request,
-        events,
-        musical_time_map,
-        &[],
-        &mut observe,
-        total_frames_usize,
-        input_channels,
-        external_audio,
-    )?;
+    let mut runtime = prepare_instrument(compiled, render)?;
+    let first = render_prepared(&mut runtime, input_channels, render, None)?;
     runtime.reset()?;
-    let second = render_prepared_processor_with_musical_time_map_observed(
-        &mut runtime,
-        request,
-        events,
-        musical_time_map,
-        &[],
-        &mut observe,
-        total_frames_usize,
-        input_channels,
-        external_audio,
-    )?;
+    let second = render_prepared(&mut runtime, input_channels, render, None)?;
     runtime.deactivate()?;
     Ok((first, second))
 }
 
-/// Render a compiled instrument and collect selected runtime parameter observations.
-///
-/// The observation boundaries are inserted into the offline process loop. The same runtime and
-/// event ordering are used as an ordinary render, so the trace is diagnostic output rather than
-/// an alternate audio path.
-///
-/// # Errors
-///
-/// Returns an error when the request, trace selection, event timeline, or instrument runtime is
-/// invalid.
-#[allow(clippy::needless_pass_by_value)]
-pub fn render_instrument_with_trace(
-    compiled: Arc<CompiledInstrument>,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
-    musical_time_map: &MusicalTimeMap,
-    trace_request: &TraceRequest,
-) -> Result<(RenderedAudio, RenderTraceReport), RenderError> {
-    render_instrument_with_input_and_trace(
-        compiled,
-        request,
-        events,
-        musical_time_map,
-        trace_request,
-        None,
-    )
+fn prepare_instrument(
+    compiled: &Arc<CompiledInstrument>,
+    render: &OfflineRender<'_>,
+) -> Result<InstrumentRuntime, RenderError> {
+    validate_external_audio(compiled, render.request.sample_rate, render.external_audio)?;
+    let spec = render
+        .request
+        .process_spec(compiled.required_input_channels())?;
+    let mut runtime = InstrumentRuntime::new(Arc::clone(compiled));
+    runtime.prepare(spec)?;
+    runtime.activate()?;
+    Ok(runtime)
 }
 
-/// Render a compiled instrument and collect trace observations with optional external audio.
-///
-/// # Errors
-///
-/// Returns an error when input validation, trace selection, or rendering fails.
-#[allow(clippy::needless_pass_by_value)]
-pub fn render_instrument_with_input_and_trace(
-    compiled: Arc<CompiledInstrument>,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
-    musical_time_map: &MusicalTimeMap,
-    trace_request: &TraceRequest,
-    external_audio: Option<&PreparedAudio>,
-) -> Result<(RenderedAudio, RenderTraceReport), RenderError> {
-    validate_external_audio(&compiled, request.sample_rate, external_audio)?;
-    let input_channels = compiled.required_input_channels();
-    if trace_request.every_frames == 0 {
-        return Err(RenderError::TraceIntervalInvalid);
-    }
-    for handle in &trace_request.parameters {
-        if compiled.parameter_descriptor(*handle).is_none() {
-            return Err(RenderError::TraceParameterInvalid {
-                handle: handle.index(),
-            });
-        }
-    }
-    let total_frames = request.total_frames()?;
-    if trace_request.parameters.is_empty() {
-        let mut runtime = InstrumentRuntime::new(Arc::clone(&compiled));
-        let audio = render_processor_with_musical_time_map_observed(
-            &mut runtime,
-            request,
-            events,
-            musical_time_map,
-            &[],
-            &mut |_frame, _runtime, _context| Ok(()),
-            input_channels,
-            external_audio,
-        )?;
-        return Ok((
-            audio,
-            TraceCollector::new(trace_request, &compiled).finish(),
-        ));
-    }
-    let latency_frames = u64::try_from(compiled.reported_latency_frames)
-        .map_err(|_| RenderError::FrameCountOverflow)?;
-    // Audio is rendered through the latency-extended request, while Trace follows the runtime's
-    // performance timeline before the generator output reaches the delayed audio frame.
-    let trace_frames = total_frames.saturating_sub(latency_frames);
-    let boundary_count = trace_boundary_count(trace_frames, trace_request.every_frames, events);
-    let estimate = boundary_count
-        .saturating_mul(trace_request.parameters.len())
-        .saturating_mul(compiled.performance.voice_count.max(1));
-    if estimate > MAX_TRACE_OBSERVATIONS {
-        return Err(RenderError::TraceLimitExceeded {
-            estimated: estimate,
-            limit: MAX_TRACE_OBSERVATIONS,
-        });
-    }
-    let mut boundaries = Vec::with_capacity(boundary_count);
-    if trace_frames > 0 {
-        boundaries.push(0);
-        let every_frames = u64::try_from(trace_request.every_frames)
-            .map_err(|_| RenderError::FrameCountOverflow)?;
-        let mut periodic = every_frames;
-        while periodic < trace_frames {
-            boundaries.push(periodic);
-            periodic = periodic
-                .checked_add(every_frames)
-                .ok_or(RenderError::FrameCountOverflow)?;
-        }
-        for event in events {
-            if event.absolute_frame < trace_frames
-                && let Some(frame) = event.absolute_frame.checked_add(1)
-                && frame <= trace_frames
-            {
-                boundaries.push(frame);
-            }
-        }
-        boundaries.push(trace_frames);
-        boundaries.sort_unstable();
-        boundaries.dedup();
-    }
-    let mut runtime = InstrumentRuntime::new(Arc::clone(&compiled));
-    let mut collector = TraceCollector::new(trace_request, &compiled);
-    let mut observe = |frame: u64, runtime: &mut InstrumentRuntime, context: ProcessContext| {
-        collector
-            .observe(runtime, frame, context)
-            .map_err(|error| match error {
-                TraceCollectError::Process(error) => RenderError::ProcessAt {
-                    error,
-                    block_start_frame: frame,
-                },
-                TraceCollectError::LimitExceeded { observed, limit } => {
-                    RenderError::TraceLimitExceeded {
-                        estimated: observed,
-                        limit,
-                    }
-                }
-            })
-    };
-    let audio = render_processor_with_musical_time_map_observed(
-        &mut runtime,
-        request,
-        events,
-        musical_time_map,
-        &boundaries,
-        &mut observe,
-        input_channels,
-        external_audio,
-    )?;
-    Ok((audio, collector.finish()))
+/// Inspects a processor between process blocks.
+trait RenderObserver<P> {
+    /// Frames at which a block must end so that [`Self::observe`] can run, in ascending order.
+    fn boundaries(&self) -> &[u64];
+
+    fn observe(&mut self, processor: &P, context: ProcessContext) -> Result<(), RenderError>;
 }
 
-fn trace_boundary_count(
-    public_frames: u64,
-    every_frames: usize,
-    events: &[ScheduledEvent],
-) -> usize {
-    let periodic_count = if public_frames == 0 {
-        0
-    } else {
-        let every_frames = u64::try_from(every_frames).unwrap_or(u64::MAX);
-        (public_frames - 1) / every_frames
-    };
-    let event_count = events
-        .iter()
-        .filter(|event| {
-            event.absolute_frame < public_frames
-                && event
-                    .absolute_frame
-                    .checked_add(1)
-                    .is_some_and(|frame| frame <= public_frames)
-        })
-        .count();
-    let fixed_count = if public_frames > 0 { 2 } else { 0 };
-    let count = periodic_count
-        .saturating_add(u64::try_from(event_count).unwrap_or(u64::MAX))
-        .saturating_add(fixed_count);
-    usize::try_from(count).unwrap_or(usize::MAX)
+impl RenderObserver<InstrumentRuntime> for TraceCollector {
+    fn boundaries(&self) -> &[u64] {
+        self.boundaries()
+    }
+
+    fn observe(
+        &mut self,
+        processor: &InstrumentRuntime,
+        context: ProcessContext,
+    ) -> Result<(), RenderError> {
+        self.observe(processor, context)
+    }
 }
 
+/// Prepare a processor without audio input and render it.
 fn render_processor<P: InstrumentProcessor>(
     processor: &mut P,
     request: RenderRequest,
-) -> Result<RenderedAudio, RenderError> {
-    let musical_time_map = MusicalTimeMap::constant(DEFAULT_TEMPO_BPM)?;
-    render_processor_with_musical_time_map(processor, request, &[], &musical_time_map)
-}
-
-fn render_processor_with_musical_time_map<P: InstrumentProcessor>(
-    processor: &mut P,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
     musical_time_map: &MusicalTimeMap,
 ) -> Result<RenderedAudio, RenderError> {
-    let mut observe = |_frame: u64, _processor: &mut P, _context: ProcessContext| Ok(());
-    render_processor_with_musical_time_map_observed(
-        processor,
-        request,
-        events,
-        musical_time_map,
-        &[],
-        &mut observe,
-        0,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_processor_with_musical_time_map_observed<P, F>(
-    processor: &mut P,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
-    musical_time_map: &MusicalTimeMap,
-    observation_boundaries: &[u64],
-    observe: &mut F,
-    input_channels: usize,
-    external_audio: Option<&PreparedAudio>,
-) -> Result<RenderedAudio, RenderError>
-where
-    P: InstrumentProcessor,
-    F: FnMut(u64, &mut P, ProcessContext) -> Result<(), RenderError>,
-{
-    let total_frames_usize = validate_render_inputs(request, events)?;
-    let spec = request.process_spec(input_channels)?;
-    processor.prepare(spec)?;
+    processor.prepare(request.process_spec(0)?)?;
     processor.activate()?;
-    let result = render_prepared_processor_with_musical_time_map_observed(
-        processor,
+    let render = OfflineRender {
+        request,
+        events: &[],
+        musical_time_map,
+        external_audio: None,
+    };
+    let audio = render_prepared(processor, 0, &render, None)?;
+    processor.deactivate()?;
+    Ok(audio)
+}
+
+#[allow(clippy::too_many_lines)]
+fn render_prepared<P: InstrumentProcessor>(
+    processor: &mut P,
+    input_channels: usize,
+    render: &OfflineRender<'_>,
+    mut observer: Option<&mut dyn RenderObserver<P>>,
+) -> Result<RenderedAudio, RenderError> {
+    let OfflineRender {
         request,
         events,
         musical_time_map,
-        observation_boundaries,
-        observe,
-        total_frames_usize,
-        input_channels,
         external_audio,
-    );
-    match result {
-        Ok(audio) => {
-            processor.deactivate()?;
-            Ok(audio)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn render_prepared_processor_with_musical_time_map_observed<P, F>(
-    processor: &mut P,
-    request: RenderRequest,
-    events: &[ScheduledEvent],
-    musical_time_map: &MusicalTimeMap,
-    observation_boundaries: &[u64],
-    observe: &mut F,
-    total_frames_usize: usize,
-    input_channels: usize,
-    external_audio: Option<&PreparedAudio>,
-) -> Result<RenderedAudio, RenderError>
-where
-    P: InstrumentProcessor,
-    F: FnMut(u64, &mut P, ProcessContext) -> Result<(), RenderError>,
-{
+    } = *render;
+    let total_frames_usize = validate_render_inputs(request, events)?;
     let timeline = musical_time_map.prepare(request.sample_rate)?;
     let mut observation_index = 0_usize;
-    if observation_boundaries.first() == Some(&0) {
-        observe(0, processor, timeline.context_at(0))?;
+    if let Some(observer) = observer.as_deref_mut()
+        && observer.boundaries().first() == Some(&0)
+    {
+        observer.observe(processor, timeline.context_at(0))?;
         observation_index = 1;
     }
 
@@ -793,7 +627,9 @@ where
     let mut input_left_scratch = vec![0.0_f32; request.block_size];
     let mut input_right_scratch = vec![0.0_f32; request.block_size];
     while offset < total_frames_usize {
-        let next_observation = observation_boundaries.get(observation_index).copied();
+        let next_observation = observer
+            .as_deref()
+            .and_then(|observer| observer.boundaries().get(observation_index).copied());
         let next_tempo_frame = timeline
             .next_change_after(u64::try_from(offset).map_err(|_| RenderError::FrameCountOverflow)?)
             .and_then(|frame| usize::try_from(frame).ok())
@@ -877,8 +713,10 @@ where
                 })?;
         }
         offset = end;
-        if next_observation == Some(end as u64) {
-            observe(end as u64, processor, timeline.context_at(end as u64))?;
+        if let Some(observer) = observer.as_deref_mut()
+            && next_observation == Some(end_frame)
+        {
+            observer.observe(processor, timeline.context_at(end_frame))?;
             observation_index += 1;
         }
     }
@@ -952,8 +790,7 @@ fn prepared_audio_stereo_sample(audio: &PreparedAudio, frame: usize) -> (f32, f3
 mod tests {
     use super::{
         InstrumentProcessor, MusicalTimeChange, MusicalTimeMap, ProcessBlock, ProcessError,
-        ProcessSpec, RenderError, RenderRequest, render_processor,
-        render_processor_with_musical_time_map, render_sine, seconds_to_frames,
+        ProcessSpec, RenderError, RenderRequest, render_processor, render_sine, seconds_to_frames,
     };
     use crate::diagnostics::{DiagnosticCode, DiagnosticSeverity, from_render_error};
     use crate::process::{DEFAULT_TIME_SIGNATURE, TimeSignature};
@@ -1051,7 +888,8 @@ mod tests {
     #[test]
     fn process_error_during_render_is_returned() {
         let mut processor = FailingProcessor { calls: 0 };
-        let error = render_processor(&mut processor, request(17, 0, 5))
+        let musical_time_map = MusicalTimeMap::constant(120.0).expect("tempo map");
+        let error = render_processor(&mut processor, request(17, 0, 5), &musical_time_map)
             .expect_err("second process call should fail");
         assert_eq!(
             error,
@@ -1085,13 +923,8 @@ mod tests {
         .expect("tempo map");
         let mut processor = TempoRecordingProcessor { blocks: Vec::new() };
 
-        render_processor_with_musical_time_map(
-            &mut processor,
-            request(96, 0, 64),
-            &[],
-            &musical_time_map,
-        )
-        .expect("tempo-aware render");
+        render_processor(&mut processor, request(96, 0, 64), &musical_time_map)
+            .expect("tempo-aware render");
 
         assert_eq!(processor.blocks.len(), 3);
         assert_eq!((processor.blocks[0].0, processor.blocks[0].1), (0, 32));

@@ -112,7 +112,7 @@ fn render(
 ) -> sonalloy_core::RenderedAudio {
     let instrument = compile(definition, base_dir, block_size);
     render_instrument(
-        instrument,
+        &instrument,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size,

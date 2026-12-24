@@ -170,6 +170,12 @@ pub enum DiagnosticCode {
     /// A requested runtime trace exceeds the diagnostic memory limit.
     #[serde(rename = "TRACE_LIMIT_EXCEEDED")]
     TraceLimitExceeded,
+    /// A trace target exists but cannot be observed with the requested options.
+    #[serde(rename = "TRACE_TARGET_INVALID")]
+    TraceTargetInvalid,
+    /// Trace file output failure.
+    #[serde(rename = "TRACE_OUTPUT_ERROR")]
+    TraceOutputError,
 }
 
 /// Position and Score context attached to a diagnostic.

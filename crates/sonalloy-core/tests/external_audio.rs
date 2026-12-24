@@ -4,10 +4,11 @@ use sonalloy_core::{
     CompileContext, CompiledInstrument, CompressorProcessorDefinition, DynamicsDetectorDefinition,
     EnvelopeTransferProcessorDefinition, ExternalAudioChannels, ExternalAudioInputDefinition,
     FlangerProcessorDefinition, GateProcessorDefinition, InstrumentDefinition,
-    LimiterProcessorDefinition, PreparedAudio, PreparedAudioChannels, ProcessEventKind,
-    ProcessSpec, ProcessorDefinition, RenderError, RenderRequest, SampleMetadata, ScheduledEvent,
-    TransientShaperProcessorDefinition, compile_instrument, render_instrument,
-    render_instrument_with_input, render_instrument_with_input_and_reset,
+    LimiterProcessorDefinition, MusicalTimeMap, OfflineRender, PreparedAudio,
+    PreparedAudioChannels, ProcessEventKind, ProcessSpec, ProcessorDefinition, RenderError,
+    RenderObservation, RenderRequest, RenderedAudio, SampleMetadata, ScheduledEvent,
+    TransientShaperProcessorDefinition, compile_instrument, render_instrument, render_offline,
+    render_offline_with_reset,
 };
 
 fn definition() -> InstrumentDefinition {
@@ -15,6 +16,22 @@ fn definition() -> InstrumentDefinition {
         .join("../../testdata/instruments/basic-poly-synth.json");
     serde_json::from_str(&std::fs::read_to_string(path).expect("reference Definition exists"))
         .expect("reference Definition parses")
+}
+
+fn render_with_input(
+    instrument: &Arc<CompiledInstrument>,
+    request: RenderRequest,
+    events: &[ScheduledEvent],
+    musical_time_map: &MusicalTimeMap,
+    external_audio: Option<&PreparedAudio>,
+) -> Result<RenderedAudio, RenderError> {
+    let render = OfflineRender {
+        request,
+        events,
+        musical_time_map,
+        external_audio,
+    };
+    render_offline(instrument, &render, &RenderObservation::default()).map(|output| output.audio)
 }
 
 fn external_definition(processor: ProcessorDefinition) -> InstrumentDefinition {
@@ -187,20 +204,14 @@ fn external_input_contract_is_strict_at_compile_and_render_boundaries() {
     );
     let time_map = sonalloy_core::MusicalTimeMap::constant(120.0).expect("tempo map");
     assert_eq!(
-        render_instrument_with_input(
-            Arc::clone(&instrument),
-            request(256),
-            &events(),
-            &time_map,
-            None,
-        ),
+        render_with_input(&instrument, request(256), &events(), &time_map, None,),
         Err(RenderError::ExternalInputMissing)
     );
     let mut wrong_rate = audio(256, 1.0, 1.0);
     wrong_rate.sample_rate = 44_100.0;
     assert_eq!(
-        render_instrument_with_input(
-            Arc::clone(&instrument),
+        render_with_input(
+            &instrument,
             request(256),
             &events(),
             &time_map,
@@ -208,8 +219,8 @@ fn external_input_contract_is_strict_at_compile_and_render_boundaries() {
         ),
         Err(RenderError::ExternalInputSampleRateMismatch)
     );
-    let rendered = render_instrument_with_input(
-        instrument,
+    let rendered = render_with_input(
+        &instrument,
         request(256),
         &events(),
         &time_map,
@@ -248,12 +259,14 @@ fn external_cross_synthesis_processors_are_finite_and_resettable() {
     for processor in processors {
         let instrument = compiled(&external_definition(processor));
         let external = audio(1_500, 0.5, -0.25);
-        let (first, second) = render_instrument_with_input_and_reset(
-            instrument,
-            request(1_500),
-            &events(),
-            &time_map,
-            Some(&external),
+        let (first, second) = render_offline_with_reset(
+            &instrument,
+            &OfflineRender {
+                request: request(1_500),
+                events: &events(),
+                musical_time_map: &time_map,
+                external_audio: Some(&external),
+            },
         )
         .expect("cross synthesis render succeeds");
         assert!(
@@ -288,13 +301,13 @@ fn spectral_morph_zero_preserves_startup_latency_and_carrier_identity() {
     .expect("carrier definition compiles");
     let time_map = sonalloy_core::MusicalTimeMap::constant(120.0).expect("tempo map");
     let baseline =
-        render_instrument(carrier, request(4_096), &events()).expect("carrier render succeeds");
+        render_instrument(&carrier, request(4_096), &events()).expect("carrier render succeeds");
     let external = audio(4_096, 0.0, 0.0);
 
     for block_size in [32, 64, 128, 257] {
         let instrument = compiled_at(&definition, 48_000.0, block_size);
-        let rendered = render_instrument_with_input(
-            instrument,
+        let rendered = render_with_input(
+            &instrument,
             request_at(48_000.0, block_size, 4_096),
             &events(),
             &time_map,
@@ -386,16 +399,16 @@ fn external_consumer_alignment_follows_preceding_fixed_latency() {
         });
         definition.global_processors = processors;
         let instrument = compiled(&definition);
-        let baseline = render_instrument_with_input(
-            Arc::clone(&instrument),
+        let baseline = render_with_input(
+            &instrument,
             request(2_048),
             &events(),
             &time_map,
             Some(&silent_input),
         )
         .expect("silent external render succeeds");
-        let pulsed = render_instrument_with_input(
-            instrument,
+        let pulsed = render_with_input(
+            &instrument,
             request(2_048),
             &events(),
             &time_map,
@@ -438,8 +451,8 @@ fn supplied_external_audio_is_rejected_when_the_definition_does_not_use_it() {
     .expect("reference definition compiles");
     let time_map = sonalloy_core::MusicalTimeMap::constant(120.0).expect("tempo map");
     assert_eq!(
-        render_instrument_with_input(
-            instrument,
+        render_with_input(
+            &instrument,
             request(1),
             &[],
             &time_map,
@@ -470,8 +483,8 @@ fn external_render_is_finite_across_sample_rates_and_block_sizes() {
         let mut reference: Option<Vec<Vec<f32>>> = None;
         for block_size in [32, 64, 257, 1_024] {
             let instrument = compiled_at(&definition, sample_rate, block_size);
-            let rendered = render_instrument_with_input(
-                instrument,
+            let rendered = render_with_input(
+                &instrument,
                 request_at(sample_rate, block_size, frames as u64),
                 &events,
                 &time_map,
@@ -597,8 +610,8 @@ fn dynamics_chain_with_external_audio_is_block_size_independent() {
     let frames = 4_096_usize;
     let external = audio(frames, 0.4, -0.3);
     let time_map = sonalloy_core::MusicalTimeMap::constant(120.0).expect("tempo map");
-    let reference = render_instrument_with_input(
-        compiled_at(&definition, 48_000.0, 64),
+    let reference = render_with_input(
+        &compiled_at(&definition, 48_000.0, 64),
         request_at(48_000.0, 64, frames as u64),
         &events(),
         &time_map,
@@ -607,8 +620,8 @@ fn dynamics_chain_with_external_audio_is_block_size_independent() {
     .expect("dynamics chain renders");
 
     for block_size in [257, 1_024] {
-        let rendered = render_instrument_with_input(
-            compiled_at(&definition, 48_000.0, block_size),
+        let rendered = render_with_input(
+            &compiled_at(&definition, 48_000.0, block_size),
             request_at(48_000.0, block_size, frames as u64),
             &events(),
             &time_map,
@@ -683,8 +696,8 @@ fn lookahead_gate_keeps_the_carrier_timeline_aligned_with_the_external_pulse() {
             channels: ExternalAudioChannels::Stereo,
         });
         definition.global_processors = vec![flanger(), gate(lookahead_ms, range_db)];
-        render_instrument_with_input(
-            compiled(&definition),
+        render_with_input(
+            &compiled(&definition),
             request(frames as u64),
             &events,
             &time_map,

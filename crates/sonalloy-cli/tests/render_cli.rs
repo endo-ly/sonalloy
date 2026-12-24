@@ -205,6 +205,153 @@ fn render_note_reports_analysis_and_trace_without_changing_audio() {
 }
 
 #[test]
+fn render_events_writes_a_trace_file_and_layer_stems() {
+    let directory = tempdir().expect("temporary directory");
+    let events = directory.path().join("events.json");
+    std::fs::write(
+        &events,
+        r#"{"events":[
+            {"absolute_frame":0,"type":"note_on","note_id":4,"note":48,"velocity":100},
+            {"absolute_frame":2400,"type":"note_off","note_id":4}
+        ]}"#,
+    )
+    .expect("events");
+    let output = directory.path().join("mix.wav");
+    let trace_output = directory.path().join("mix.trace.json");
+    let stems = directory.path().join("stems");
+
+    let rendered = Command::cargo_bin("sonalloy")
+        .expect("binary")
+        .args(["render", "events"])
+        .arg(fixture_path("instruments/basic-generators-reference.json"))
+        .arg(&events)
+        .args(["--duration-frames", "4800", "--tail", "0", "--json"])
+        .args(["--trace", "voice.pitch_hz", "--trace", "layer.square.gain"])
+        .args(["--trace-every-frames", "1000"])
+        .arg("--trace-output")
+        .arg(&trace_output)
+        .arg("--layer-stems-dir")
+        .arg(&stems)
+        .arg("--output")
+        .arg(&output)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+
+    let report: serde_json::Value = serde_json::from_slice(&rendered.stdout).expect("JSON report");
+    assert!(report.get("trace").is_none());
+    assert_eq!(report["trace_output"], trace_output.to_str().expect("path"));
+    let trace: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&trace_output).expect("trace file"))
+            .expect("trace JSON");
+    assert_eq!(trace["schema_version"], 1);
+    assert_eq!(trace["sample_rate"], 48_000);
+    assert_eq!(trace["every_frames"], 1_000);
+    assert_eq!(trace["voices"].as_array().map(Vec::len), Some(1));
+    assert_eq!(trace["voices"][0]["part"], serde_json::Value::Null);
+    assert_eq!(trace["voices"][0]["note_id"], 4);
+    let pitch = &trace["signals"][0];
+    assert_eq!(pitch["id"], "voice.pitch_hz");
+    assert_eq!(pitch["unit"], "hertz");
+    assert_eq!(pitch["scope"], "voice");
+    let frequency = pitch["values"][0].as_f64().expect("pitch");
+    assert!((frequency - 130.812_783).abs() < 1.0e-3, "{frequency}");
+    assert_eq!(trace["signals"][1]["id"], "layer.square.gain");
+
+    let mix_frames = hound::WavReader::open(&output).expect("mix").duration();
+    let layers = report["layer_stems"].as_array().expect("layer stems");
+    assert_eq!(layers.len(), 6);
+    for layer in layers {
+        let path = layer["output"].as_str().expect("stem path");
+        let stem = hound::WavReader::open(path).expect("stem");
+        assert_eq!(stem.duration(), mix_frames, "{path}");
+    }
+}
+
+#[test]
+fn unobservable_trace_targets_and_colliding_outputs_are_rejected() {
+    let directory = tempdir().expect("temporary directory");
+    let output = directory.path().join("note.wav");
+    let trace_output = directory.path().join("note.trace.json");
+    let output_path = output.to_str().expect("output path");
+    let trace_path = trace_output.to_str().expect("trace path");
+    let definition = fixture_path("instruments/basic-generators-reference.json");
+    let definition_path = definition.to_str().expect("definition path");
+    let original_definition = std::fs::read(&definition).expect("definition");
+    let cases: [(&[&str], &str); 6] = [
+        (
+            &[
+                "--trace",
+                "layer.white.pitch_hz",
+                "--trace-output",
+                trace_path,
+            ],
+            "TRACE_TARGET_INVALID",
+        ),
+        (
+            &["--trace", "source.velocity", "--trace-output", trace_path],
+            "TRACE_TARGET_INVALID",
+        ),
+        (&["--trace", "voice.pitch_hz"], "TRACE_TARGET_INVALID"),
+        (
+            &[
+                "--trace",
+                "layer.missing.gain",
+                "--trace-output",
+                trace_path,
+            ],
+            "PARAMETER_NOT_FOUND",
+        ),
+        (
+            &[
+                "--trace",
+                "layer.square.gain",
+                "--trace-output",
+                output_path,
+            ],
+            "WAV_OUTPUT_ERROR",
+        ),
+        (
+            &[
+                "--trace",
+                "layer.square.gain",
+                "--trace-output",
+                definition_path,
+            ],
+            "WAV_OUTPUT_ERROR",
+        ),
+    ];
+
+    for (arguments, code) in cases {
+        let failed = Command::cargo_bin("sonalloy")
+            .expect("binary")
+            .args([
+                "render",
+                "note",
+                definition_path,
+                "--json",
+                "--output",
+                output_path,
+            ])
+            .args(arguments)
+            .assert()
+            .code(2)
+            .get_output()
+            .clone();
+
+        let report: serde_json::Value =
+            serde_json::from_slice(&failed.stdout).expect("JSON report");
+        assert_eq!(report["diagnostics"][0]["code"], code, "{arguments:?}");
+        assert!(!output.exists() && !trace_output.exists(), "{arguments:?}");
+    }
+    assert_eq!(
+        std::fs::read(&definition).expect("definition remains"),
+        original_definition
+    );
+}
+
+#[test]
 fn render_events_supports_parameter_and_external_control_events() {
     let directory = tempdir().expect("temporary directory");
     let events = directory.path().join("events.json");
