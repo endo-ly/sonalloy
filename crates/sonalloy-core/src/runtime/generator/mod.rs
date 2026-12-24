@@ -227,6 +227,14 @@ impl GeneratorRuntime {
         }
     }
 
+    /// Whether the sounding pitch follows the note, and therefore Portamento.
+    pub(crate) fn follows_glide(&self) -> bool {
+        match self {
+            Self::Sample { sample } => sample.pitch_tracking(),
+            _ => true,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render(
@@ -235,8 +243,6 @@ impl GeneratorRuntime {
         note_number: u8,
         tuning_start: f32,
         tuning_end: f32,
-        pitch_glide_start: f32,
-        pitch_glide_end: f32,
         sample_rate: f64,
         tempo_bpm: f64,
         targets: &LayerGeneratorTargetSpan,
@@ -247,13 +253,6 @@ impl GeneratorRuntime {
         if mono.len() < frames || left.len() < frames || right.len() < frames {
             return Err(ProcessError::invalid_state());
         }
-        let (tuning_start, tuning_end) = match self {
-            Self::Sample { sample } if !sample.pitch_tracking() => (tuning_start, tuning_end),
-            _ => (
-                tuning_start + pitch_glide_start,
-                tuning_end + pitch_glide_end,
-            ),
-        };
         match self {
             Self::Oscillator(oscillator) => {
                 oscillator.render(

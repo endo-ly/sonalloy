@@ -109,11 +109,10 @@ pub use process::{
     ProcessorFailureKind, ScheduledEvent, TimeSignature, TransportState,
 };
 pub use render::{
-    DEFAULT_TEMPO_BPM, MusicalTimeChange, MusicalTimeMap, PreparedMusicalTimeMap, RenderError,
-    RenderRequest, RenderedAudio, render_instrument, render_instrument_with_input,
-    render_instrument_with_input_and_reset, render_instrument_with_input_and_trace,
-    render_instrument_with_musical_time_map, render_instrument_with_reset,
-    render_instrument_with_tempo, render_instrument_with_trace, render_sine, seconds_to_frames,
+    DEFAULT_TEMPO_BPM, LayerStem, MusicalTimeChange, MusicalTimeMap, OfflineRender,
+    OfflineRenderOutput, PreparedMusicalTimeMap, RenderError, RenderObservation, RenderRequest,
+    RenderedAudio, render_instrument, render_offline, render_offline_with_reset, render_sine,
+    seconds_to_frames,
 };
 pub use runtime::{
     GenerationId, InstrumentRuntime, MAX_LIVE_GENERATIONS, PrepareUpdateError,
@@ -122,8 +121,10 @@ pub use runtime::{
     VoiceState,
 };
 pub use trace::{
-    MAX_TRACE_OBSERVATIONS, RenderTraceReport, TraceContribution, TraceDepth, TraceObservation,
-    TraceParameterReport, TraceRequest, TraceRoute, TraceVoice, TraceVoiceState,
+    MAX_TRACE_OBSERVATIONS, MAX_TRACE_SERIES_VALUES, RenderTraceReport, SeriesVoice, SignalSeries,
+    TraceContribution, TraceDepth, TraceObservation, TraceParameterReport, TraceReport,
+    TraceRequest, TraceRoute, TraceScope, TraceSeries, TraceSignal, TraceSignalDescriptor,
+    TraceSignalError, TraceTargets, TraceVoice, TraceVoiceState,
 };
 
 /// Backend metadata exposed without backend-specific types.

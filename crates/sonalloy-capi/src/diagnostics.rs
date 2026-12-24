@@ -63,6 +63,8 @@ fn code_id(code: DiagnosticCode) -> u32 {
         DiagnosticCode::AudioInputRequired => 55,
         DiagnosticCode::ScoreExtensionIgnored => 56,
         DiagnosticCode::AssetPhaseCancellation => 57,
+        DiagnosticCode::TraceTargetInvalid => 58,
+        DiagnosticCode::TraceOutputError => 59,
     }
 }
 

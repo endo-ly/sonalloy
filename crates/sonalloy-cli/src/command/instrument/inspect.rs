@@ -5,7 +5,7 @@ use crate::output::print_warnings;
 use sonalloy_core::{
     CompiledInstrument, Diagnostic, ModulationCurve, ModulationUnit, OscillatorWaveform,
     ParameterHandle, ParameterOwner, ParameterScale, ParameterUnit, SampleNormalizationDefinition,
-    SampleNormalizationMeasure, SampleNormalizationScope,
+    SampleNormalizationMeasure, SampleNormalizationScope, TraceSignalDescriptor,
 };
 
 #[derive(Debug, Serialize)]
@@ -34,6 +34,7 @@ struct InspectReport {
     voice_processors: Vec<InspectProcessor>,
     global_processors: Vec<InspectProcessor>,
     parameters: Vec<InspectParameter>,
+    trace_signals: Vec<TraceSignalDescriptor>,
     macros: Vec<InspectMacro>,
     vectors: Vec<InspectVector>,
     sources: Vec<InspectSource>,
@@ -2692,6 +2693,7 @@ fn make_inspect_report(
             .enumerate()
             .map(|(index, processor)| inspect_processor(compiled, processor, "global", index))
             .collect(),
+        trace_signals: compiled.trace_signals(),
         parameters: compiled
             .parameters()
             .iter()

@@ -94,7 +94,7 @@ fn compile(
 }
 
 fn render(
-    compiled: Arc<sonalloy_core::CompiledInstrument>,
+    compiled: &Arc<sonalloy_core::CompiledInstrument>,
     sample_rate: f64,
     block_size: usize,
     duration_frames: u64,
@@ -460,7 +460,7 @@ fn formant_aspiration_adds_breath_noise_between_harmonics() {
         };
         formant.aspiration = aspiration;
         let compiled = compile(&definition, 48_000.0, 257);
-        render(compiled, 48_000.0, 257, 16_384, &[note_on(1, 60)])
+        render(&compiled, 48_000.0, 257, 16_384, &[note_on(1, 60)])
     };
     let dry = render_aspiration(0.0);
     let breathy = render_aspiration(0.5);
@@ -482,13 +482,7 @@ fn formant_aspiration_adds_breath_noise_between_harmonics() {
 fn formant_renders_harmonic_pitch_and_profile_morph() {
     let definition = formant_definition(vec![profile("a", 250.0), profile("i", 400.0)]);
     let compiled = compile(&definition, 48_000.0, 257);
-    let static_audio = render(
-        Arc::clone(&compiled),
-        48_000.0,
-        257,
-        16_384,
-        &[note_on(1, 60)],
-    );
+    let static_audio = render(&compiled, 48_000.0, 257, 16_384, &[note_on(1, 60)]);
     assert_finite_and_audible(&static_audio);
     let analysis = &static_audio.channels[0][4_096..12_288];
     let frequency = fundamental_frequency(analysis, 48_000.0);
@@ -498,7 +492,7 @@ fn formant_renders_harmonic_pitch_and_profile_morph() {
     );
 
     let dynamic = render(
-        Arc::clone(&compiled),
+        &compiled,
         48_000.0,
         257,
         16_384,
@@ -531,9 +525,9 @@ fn formant_renders_harmonic_pitch_and_profile_morph() {
 fn formant_shift_throat_and_tilt_change_the_spectrum_without_changing_note_pitch() {
     let definition = formant_definition(vec![profile("a", 250.0), profile("i", 400.0)]);
     let base = compile(&definition, 48_000.0, 257);
-    let baseline = render(Arc::clone(&base), 48_000.0, 257, 16_384, &[note_on(1, 60)]);
+    let baseline = render(&base, 48_000.0, 257, 16_384, &[note_on(1, 60)]);
     let shifted = render(
-        Arc::clone(&base),
+        &base,
         48_000.0,
         257,
         16_384,
@@ -571,7 +565,7 @@ fn formant_shift_throat_and_tilt_change_the_spectrum_without_changing_note_pitch
             1.0,
         ),
     ];
-    let changed = render(Arc::clone(&base), 48_000.0, 257, 16_384, &events);
+    let changed = render(&base, 48_000.0, 257, 16_384, &events);
     assert_finite_and_audible(&changed);
     assert!(
         maximum_difference(
@@ -634,7 +628,7 @@ fn formant_reset_voice_stealing_and_block_sizes_are_deterministic() {
     for block_size in [32, 64, 257, 1_024] {
         let compiled = compile(&definition, 48_000.0, block_size);
         renders.push(render(
-            compiled,
+            &compiled,
             48_000.0,
             block_size,
             8_192,
@@ -658,7 +652,7 @@ fn formant_remains_finite_at_supported_sample_rates_and_high_notes() {
     let definition = formant_definition(vec![profile("a", 800.0), profile("i", 270.0)]);
     for sample_rate in [44_100.0, 48_000.0, 96_000.0] {
         let audio = render(
-            compile(&definition, sample_rate, 257),
+            &compile(&definition, sample_rate, 257),
             sample_rate,
             257,
             8_192,

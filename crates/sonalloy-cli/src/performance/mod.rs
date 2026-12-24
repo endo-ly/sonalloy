@@ -594,7 +594,7 @@ fn validate_part_id(id: &str, part_path: &str, diagnostics: &mut Vec<Diagnostic>
     }
 }
 
-fn is_windows_reserved_device_name(id: &str) -> bool {
+pub(crate) fn is_windows_reserved_device_name(id: &str) -> bool {
     let basename = id.split('.').next().unwrap_or(id).to_ascii_lowercase();
     matches!(basename.as_str(), "con" | "prn" | "aux" | "nul")
         || matches!(

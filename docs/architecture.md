@@ -82,6 +82,7 @@ C / C++ Application ────────→ Public C ABI ─→ Core
 | `runtime/dsp` | 共通DSP基盤（ハーフバンドOversampler、ADAA、DC Blocker、Cytomic SVF、Smoothstep、One-pole、dB変換、RMS/Attack-Release） |
 | `runtime/external_audio` | 外部AudioのRead-only Block、入力遅延補償、Envelope Followerの状態 |
 | `render` | オフラインレンダリングループ、Event、Tempo Mapの供給 |
+| `trace` | オフラインレンダリング中のRuntimeの値の観測 |
 | `diagnostics` | 表示に依存しないエラーコード、重要度、メッセージ |
 
 GeneratorはネイティブDSPへの依存の有無で2系統に分かれます。

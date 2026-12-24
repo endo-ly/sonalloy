@@ -20,7 +20,8 @@ const LEGATO_SOURCE_SETTLE_SECONDS: f64 = 0.010;
 const LFO_PHASE_SALT: u64 = 0x4C46_4F5F_5048_4153;
 
 /// Mutable state for one compiled voice source.
-pub(crate) enum VoiceSourceRuntime {
+#[derive(Clone)]
+enum VoiceSourceRuntime {
     /// Note velocity.
     Velocity(ExponentialSmoother),
     /// MIDI key tracking.
@@ -50,7 +51,8 @@ pub(crate) enum VoiceSourceRuntime {
 }
 
 /// State of an MSEG source.
-pub(crate) struct MsegRuntime {
+#[derive(Clone)]
+struct MsegRuntime {
     segment: usize,
     position: f64,
     start_value: f32,
@@ -59,16 +61,224 @@ pub(crate) struct MsegRuntime {
 }
 
 /// State of an interpolated random source.
-pub(crate) struct SmoothRandomRuntime {
+#[derive(Clone)]
+struct SmoothRandomRuntime {
     index: u64,
     position: f64,
     current: f32,
     next: f32,
 }
 
+/// Timing shared by every voice source during one render span.
+#[derive(Clone, Copy)]
+pub(crate) struct SourceTiming {
+    pub(crate) sample_rate: f64,
+    pub(crate) tempo_bpm: f64,
+    pub(crate) note_id: NoteId,
+}
+
+/// One linear piece of a source, together with the source state at its end.
+struct SourceSegment {
+    ahead: VoiceSourceRuntime,
+    timing: SourceTiming,
+    values: ValueSpan,
+    length: usize,
+    consumed: usize,
+}
+
+impl SourceSegment {
+    fn current(&self) -> f32 {
+        self.values.value_at(self.consumed, self.length)
+    }
+}
+
+/// A voice source rendered as linear segments whose knots do not depend on how a block is split.
+///
+/// A segment ends at the control grid or at the source's own discontinuity, whichever comes
+/// first. Cutting a segment only consumes part of it, so the source state always advances by
+/// whole segments except when a note event or a tempo change interrupts one.
+pub(crate) struct SegmentedVoiceSource {
+    state: VoiceSourceRuntime,
+    segment: Option<SourceSegment>,
+}
+
+impl SegmentedVoiceSource {
+    pub(crate) fn new(source: &CompiledVoiceSource) -> Self {
+        Self {
+            state: VoiceSourceRuntime::new(source),
+            segment: None,
+        }
+    }
+
+    /// Reset state before a new voice assignment.
+    pub(crate) fn reset(&mut self, source: &CompiledVoiceSource) {
+        *self = Self::new(source);
+    }
+
+    /// Restart note lifecycle sources for a connected note.
+    pub(crate) fn retrigger(
+        &mut self,
+        source: &CompiledVoiceSource,
+        note: NoteId,
+    ) -> Result<(), ProcessError> {
+        self.interrupt(source)?;
+        self.state.retrigger(source, note);
+        Ok(())
+    }
+
+    /// Apply a fresh note transition.
+    pub(crate) fn note_on(
+        &mut self,
+        source: &CompiledVoiceSource,
+        note: NoteId,
+        note_number: u8,
+        velocity: u8,
+    ) {
+        self.segment = None;
+        self.state.note_on(source, note, note_number, velocity);
+    }
+
+    /// Update note-dependent controls without restarting time state.
+    pub(crate) fn transition_note(
+        &mut self,
+        source: &CompiledVoiceSource,
+        note: NoteId,
+        note_number: u8,
+        velocity: u8,
+        sample_rate: f64,
+    ) -> Result<(), ProcessError> {
+        self.interrupt(source)?;
+        self.state
+            .transition_note(source, note, note_number, velocity, sample_rate);
+        Ok(())
+    }
+
+    /// Update note-off lifecycle state.
+    pub(crate) fn note_off(&mut self, source: &CompiledVoiceSource) -> Result<(), ProcessError> {
+        self.interrupt(source)?;
+        self.state.note_off();
+        Ok(())
+    }
+
+    /// End a segment that was opened at another tempo.
+    pub(crate) fn follow_tempo(
+        &mut self,
+        source: &CompiledVoiceSource,
+        tempo_bpm: f64,
+    ) -> Result<(), ProcessError> {
+        if self
+            .segment
+            .as_ref()
+            .is_some_and(|segment| segment.timing.tempo_bpm.total_cmp(&tempo_bpm).is_ne())
+        {
+            self.interrupt(source)?;
+        }
+        Ok(())
+    }
+
+    /// Return the value rendered at the current frame.
+    #[must_use]
+    pub(crate) fn current_value(&self, source: &CompiledVoiceSource) -> Option<f32> {
+        self.segment
+            .as_ref()
+            .map(SourceSegment::current)
+            .or_else(|| self.state.current_value(source))
+    }
+
+    /// Return the duration of the active envelope segment, in frames.
+    pub(crate) fn current_segment_samples(&self, source: &CompiledVoiceSource) -> Option<usize> {
+        self.state.current_segment_samples(source)
+    }
+
+    /// Return the frames left before the next segment knot, bounded by `remaining`.
+    pub(crate) fn frames_until_knot(
+        &self,
+        source: &CompiledVoiceSource,
+        timing: SourceTiming,
+        remaining: usize,
+    ) -> usize {
+        self.segment.as_ref().map_or_else(
+            || {
+                self.state
+                    .frames_until_boundary(source, timing.sample_rate, timing.tempo_bpm, remaining)
+                    .unwrap_or(remaining)
+            },
+            |segment| (segment.length - segment.consumed).min(remaining),
+        )
+    }
+
+    /// Render `frames` of the current segment, opening one that reaches at most `to_grid`.
+    ///
+    /// `frames` must not pass the knot reported by [`Self::frames_until_knot`].
+    pub(crate) fn advance(
+        &mut self,
+        source: &CompiledVoiceSource,
+        frames: usize,
+        to_grid: usize,
+        timing: SourceTiming,
+    ) -> Result<ValueSpan, ProcessError> {
+        let mut segment = match self.segment.take() {
+            Some(segment) => segment,
+            None => self.open_segment(source, to_grid, timing)?,
+        };
+        debug_assert!(frames <= segment.length - segment.consumed);
+        let start = segment.current();
+        segment.consumed += frames;
+        let end = segment.current();
+        if segment.consumed == segment.length {
+            self.state = segment.ahead;
+        } else {
+            self.segment = Some(segment);
+        }
+        Ok(ValueSpan::linear(start, end))
+    }
+
+    fn open_segment(
+        &self,
+        source: &CompiledVoiceSource,
+        to_grid: usize,
+        timing: SourceTiming,
+    ) -> Result<SourceSegment, ProcessError> {
+        let length = self
+            .state
+            .frames_until_boundary(source, timing.sample_rate, timing.tempo_bpm, to_grid)
+            .unwrap_or(to_grid);
+        let mut ahead = self.state.clone();
+        let values = ahead.advance(
+            source,
+            length,
+            timing.sample_rate,
+            timing.tempo_bpm,
+            timing.note_id,
+        )?;
+        Ok(SourceSegment {
+            ahead,
+            timing,
+            values,
+            length,
+            consumed: 0,
+        })
+    }
+
+    /// Bring the source state to the current frame and drop the rest of the segment.
+    fn interrupt(&mut self, source: &CompiledVoiceSource) -> Result<(), ProcessError> {
+        let Some(segment) = self.segment.take() else {
+            return Ok(());
+        };
+        self.state.advance(
+            source,
+            segment.consumed,
+            segment.timing.sample_rate,
+            segment.timing.tempo_bpm,
+            segment.timing.note_id,
+        )?;
+        Ok(())
+    }
+}
+
 impl VoiceSourceRuntime {
     /// Build source state from an immutable compiled source.
-    pub(crate) fn new(source: &CompiledVoiceSource) -> Self {
+    fn new(source: &CompiledVoiceSource) -> Self {
         match source {
             CompiledVoiceSource::Velocity => Self::Velocity(ExponentialSmoother::new(0.0)),
             CompiledVoiceSource::KeyTracking => Self::KeyTracking(ExponentialSmoother::new(-1.0)),
@@ -103,13 +313,8 @@ impl VoiceSourceRuntime {
         }
     }
 
-    /// Reset state before a new voice assignment.
-    pub(crate) fn reset(&mut self, source: &CompiledVoiceSource) {
-        *self = Self::new(source);
-    }
-
     /// Restart note lifecycle sources for a connected note without resetting free-running state.
-    pub(crate) fn retrigger(&mut self, source: &CompiledVoiceSource, note: NoteId) {
+    fn retrigger(&mut self, source: &CompiledVoiceSource, note: NoteId) {
         match (source, self) {
             (CompiledVoiceSource::Envelope(_), Self::Envelope(envelope)) => envelope.retrigger(),
             (CompiledVoiceSource::Lfo(value), Self::Lfo { phase }) => {
@@ -119,15 +324,8 @@ impl VoiceSourceRuntime {
         }
     }
 
-    /// Adopt the instrument-wide phase of a free-running LFO.
-    pub(crate) fn set_lfo_phase(&mut self, phase: f32) {
-        if let Self::Lfo { phase: current } = self {
-            *current = phase;
-        }
-    }
-
     /// Apply a fresh note transition.
-    pub(crate) fn note_on(
+    fn note_on(
         &mut self,
         source: &CompiledVoiceSource,
         note: NoteId,
@@ -190,7 +388,7 @@ impl VoiceSourceRuntime {
     }
 
     /// Update note-dependent controls without restarting time state.
-    pub(crate) fn transition_note(
+    fn transition_note(
         &mut self,
         source: &CompiledVoiceSource,
         note: NoteId,
@@ -219,7 +417,7 @@ impl VoiceSourceRuntime {
     }
 
     /// Update note-off lifecycle state.
-    pub(crate) fn note_off(&mut self) {
+    fn note_off(&mut self) {
         match self {
             Self::Envelope(envelope) => envelope.note_off(),
             Self::Mseg(state) => state.released = true,
@@ -228,8 +426,7 @@ impl VoiceSourceRuntime {
     }
 
     /// Return the current source value.
-    #[must_use]
-    pub(crate) fn current_value(&self, source: &CompiledVoiceSource) -> Option<f32> {
+    fn current_value(&self, source: &CompiledVoiceSource) -> Option<f32> {
         match (source, self) {
             (CompiledVoiceSource::Velocity, Self::Velocity(value))
             | (CompiledVoiceSource::KeyTracking, Self::KeyTracking(value))
@@ -253,7 +450,7 @@ impl VoiceSourceRuntime {
     }
 
     /// Return the duration of the active envelope segment, in frames.
-    pub(crate) fn current_segment_samples(&self, source: &CompiledVoiceSource) -> Option<usize> {
+    fn current_segment_samples(&self, source: &CompiledVoiceSource) -> Option<usize> {
         match (source, self) {
             (CompiledVoiceSource::Envelope(_), Self::Envelope(envelope)) => {
                 envelope.current_segment_samples()
@@ -263,8 +460,7 @@ impl VoiceSourceRuntime {
     }
 
     /// Return the next discontinuity in the source, in frames.
-    #[must_use]
-    pub(crate) fn frames_until_boundary(
+    fn frames_until_boundary(
         &self,
         source: &CompiledVoiceSource,
         sample_rate: f64,
@@ -325,7 +521,7 @@ impl VoiceSourceRuntime {
     }
 
     /// Advance the source and return its endpoint span.
-    pub(crate) fn advance(
+    fn advance(
         &mut self,
         source: &CompiledVoiceSource,
         frames: usize,

@@ -9,12 +9,15 @@ use sonalloy_core::{
     AdsrDefinition, AssetReference, CompileContext, DiagnosticCode, GeneratorDefinition,
     GeneratorOutputMode, InstrumentDefinition, InstrumentProcessor, LfoDefinition, LfoWaveform,
     ModulationCurve, ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition,
-    ModulationSourceDefinition, MusicalTimeMap, ParameterUnit, ProcessBlock, ProcessContext,
-    ProcessEvent, ProcessEventKind, ProcessSpec, RenderRequest, RenderTraceReport, ScheduledEvent,
-    SpectralDefinition, TraceRequest, compile_instrument, render_instrument,
-    render_instrument_with_trace,
+    ModulationSourceDefinition, ParameterUnit, ProcessBlock, ProcessContext, ProcessEvent,
+    ProcessEventKind, ProcessSpec, RenderRequest, RenderTraceReport, ScheduledEvent,
+    SpectralDefinition, compile_instrument, render_instrument,
 };
 use tempfile::TempDir;
+
+#[path = "common/trace.rs"]
+mod trace;
+use trace::render_breakdown;
 
 fn fixture_directory() -> TempDir {
     tempfile::tempdir().expect("fixture directory creates")
@@ -217,7 +220,7 @@ fn render_note_at_sample_rate(
     };
     let latency = fft_size - fft_size / 4;
     render_instrument(
-        compile_at_sample_rate(definition, base_dir, block_size, sample_rate),
+        &compile_at_sample_rate(definition, base_dir, block_size, sample_rate),
         RenderRequest {
             sample_rate,
             block_size,
@@ -747,7 +750,7 @@ fn spectral_one_shot_drains_ola_and_finishes_after_source_end() {
     let latency = 768;
     let duration_frames = samples.len() + 28_000;
     let audio = render_instrument(
-        compile(&definition, directory.path(), 257),
+        &compile(&definition, directory.path(), 257),
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -914,7 +917,7 @@ fn spectral_morph_sweep_changes_the_active_source() {
         .expect("morph parameter");
     let catalog_revision = compiled.parameter_catalog_revision();
     let audio = render_instrument(
-        compiled,
+        &compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -1113,7 +1116,7 @@ fn assert_stereo_finite_and_non_silent(audio: &sonalloy_core::RenderedAudio) {
 }
 
 fn render_hybrid_controls(
-    compiled: Arc<sonalloy_core::compiler::CompiledInstrument>,
+    compiled: &Arc<sonalloy_core::compiler::CompiledInstrument>,
 ) -> sonalloy_core::RenderedAudio {
     let morph = compiled
         .parameter_handle("layer.spectral.generator.spectral_morph")
@@ -1273,7 +1276,7 @@ fn spectral_hybrid_uses_existing_layers_processors_modulation_and_midi_ready_par
     let base_dir = path.parent().expect("instrument directory");
     let compiled = compile(&definition, base_dir, 257);
     assert_hybrid_structure(&compiled, &definition);
-    let audio = render_hybrid_controls(compiled);
+    let audio = render_hybrid_controls(&compiled);
     assert_stereo_finite_and_non_silent(&audio);
 }
 
@@ -1283,7 +1286,7 @@ fn spectral_hybrid_supports_sixteen_voices_voice_stealing_and_reset_determinism(
     let base_dir = path.parent().expect("instrument directory");
     let compiled = compile(&definition, base_dir, 257);
     let audio = render_instrument(
-        compiled.clone(),
+        &compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -1304,7 +1307,7 @@ fn spectral_hybrid_supports_sixteen_voices_voice_stealing_and_reset_determinism(
     };
     let stealing_compiled = compile(&stealing_definition, base_dir, 257);
     let stolen_audio = render_instrument(
-        stealing_compiled,
+        &stealing_compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -1384,8 +1387,8 @@ fn trace_uses_public_frames_for_latency_compensated_spectral_render() {
         .parameter_handle("layer.body.gain")
         .expect("gain handle");
     let public_frames = 1_000_u64;
-    let (audio, report) = render_instrument_with_trace(
-        compiled,
+    let (audio, report) = render_breakdown(
+        &compiled,
         RenderRequest {
             sample_rate: 48_000.0,
             block_size: 257,
@@ -1406,11 +1409,8 @@ fn trace_uses_public_frames_for_latency_compensated_spectral_render() {
                 kind: ProcessEventKind::NoteOff { note_id: 1 },
             },
         ],
-        &MusicalTimeMap::constant(120.0).expect("tempo map"),
-        &TraceRequest {
-            parameters: vec![gain],
-            every_frames: 480,
-        },
+        vec![gain],
+        480,
     )
     .expect("latency trace render");
 
@@ -1509,12 +1509,12 @@ fn trace_events() -> [ScheduledEvent; 2] {
 }
 
 fn render_trace_report(
-    compiled: Arc<sonalloy_core::CompiledInstrument>,
+    compiled: &Arc<sonalloy_core::CompiledInstrument>,
     handle: sonalloy_core::ParameterHandle,
     duration_frames: u64,
     events: &[ScheduledEvent],
 ) -> RenderTraceReport {
-    render_instrument_with_trace(
+    render_breakdown(
         compiled,
         RenderRequest {
             sample_rate: 48_000.0,
@@ -1523,11 +1523,8 @@ fn render_trace_report(
             tail_frames: 0,
         },
         events,
-        &MusicalTimeMap::constant(120.0).expect("tempo map"),
-        &TraceRequest {
-            parameters: vec![handle],
-            every_frames: 480,
-        },
+        vec![handle],
+        480,
     )
     .expect("trace render")
     .1
@@ -1619,17 +1616,9 @@ fn latency_trace_reads_runtime_state_at_the_performance_frame() {
         .parameter_handle("layer.body.gain")
         .expect("latency gain handle");
     let events = trace_events();
-    let zero_latency_report = render_trace_report(
-        Arc::clone(&zero_latency_compiled),
-        zero_latency_gain,
-        1_000,
-        &events,
-    );
-    let latency_report = render_trace_report(
-        Arc::clone(&latency_compiled),
-        latency_gain,
-        1_536 + 1_000,
-        &events,
-    );
+    let zero_latency_report =
+        render_trace_report(&zero_latency_compiled, zero_latency_gain, 1_000, &events);
+    let latency_report =
+        render_trace_report(&latency_compiled, latency_gain, 1_536 + 1_000, &events);
     assert_trace_reports_match(&zero_latency_report, &latency_report);
 }

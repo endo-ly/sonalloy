@@ -1,22 +1,15 @@
 use serde::Serialize;
 
+use crate::compiler::CompiledInstrument;
 use crate::parameter::{ModulationUnit, ParameterHandle, ParameterUnit};
-use crate::process::{ProcessContext, ProcessError};
+use crate::process::ProcessContext;
+use crate::render::RenderError;
 use crate::runtime::InstrumentRuntime;
 
-/// Maximum number of observations retained by one offline trace.
+/// Maximum number of observations retained by one route-level trace.
 pub const MAX_TRACE_OBSERVATIONS: usize = 100_000;
 
-/// Request for selected-parameter observations during an offline render.
-#[derive(Debug, Clone)]
-pub struct TraceRequest {
-    /// Parameters to observe in request order.
-    pub parameters: Vec<ParameterHandle>,
-    /// Period between regular observations in frames.
-    pub every_frames: usize,
-}
-
-/// Machine-readable trace report grouped by selected parameter.
+/// Route-level trace report grouped by selected parameter.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RenderTraceReport {
     /// Regular observation period.
@@ -130,104 +123,87 @@ pub struct TraceContribution {
     pub factor: Option<f32>,
 }
 
-pub(crate) struct TraceCollector {
-    target_handles: Vec<ParameterHandle>,
-    sample_rate: f64,
-    last_public_frame: Option<u64>,
+/// Collects route-level observations of selected parameters.
+pub(super) struct BreakdownCollector {
+    handles: Vec<ParameterHandle>,
     observation_count: usize,
     report: RenderTraceReport,
 }
 
-pub(crate) enum TraceCollectError {
-    Process(ProcessError),
-    LimitExceeded { observed: usize, limit: usize },
-}
-
-impl From<ProcessError> for TraceCollectError {
-    fn from(error: ProcessError) -> Self {
-        Self::Process(error)
-    }
-}
-
-impl TraceCollector {
-    pub(crate) fn new(
-        request: &TraceRequest,
-        compiled: &crate::compiler::CompiledInstrument,
-    ) -> Self {
-        let parameters = request
-            .parameters
+impl BreakdownCollector {
+    pub(super) fn new(
+        handles: Vec<ParameterHandle>,
+        every_frames: usize,
+        compiled: &CompiledInstrument,
+    ) -> Result<Self, RenderError> {
+        let parameters = handles
             .iter()
             .map(|handle| {
-                let descriptor = compiled
-                    .parameter_descriptor(*handle)
-                    .expect("trace parameter handle must be valid");
-                TraceParameterReport {
+                let descriptor = compiled.parameter_descriptor(*handle).ok_or(
+                    RenderError::TraceParameterInvalid {
+                        handle: handle.index(),
+                    },
+                )?;
+                Ok(TraceParameterReport {
                     parameter: descriptor.id.clone(),
                     unit: descriptor.unit,
                     observations: Vec::new(),
-                }
+                })
             })
-            .collect();
-        Self {
-            target_handles: request.parameters.clone(),
-            sample_rate: compiled.process_sample_rate,
-            last_public_frame: None,
+            .collect::<Result<_, RenderError>>()?;
+        Ok(Self {
+            handles,
             observation_count: 0,
             report: RenderTraceReport {
-                every_frames: request.every_frames,
+                every_frames,
                 parameters,
             },
-        }
+        })
     }
 
-    pub(crate) fn observe(
+    /// Reject a trace whose worst case cannot fit, before any audio is rendered.
+    pub(super) fn check_capacity(
+        &self,
+        boundary_count: usize,
+        voice_count: usize,
+    ) -> Result<(), RenderError> {
+        check_limit(
+            boundary_count
+                .saturating_mul(self.handles.len())
+                .saturating_mul(voice_count.max(1)),
+        )
+    }
+
+    pub(super) fn observe(
         &mut self,
         runtime: &InstrumentRuntime,
         frame: u64,
         context: ProcessContext,
-    ) -> Result<(), TraceCollectError> {
-        if self.last_public_frame == Some(frame) {
-            return Ok(());
+    ) -> Result<(), RenderError> {
+        for (handle, parameter) in self.handles.iter().zip(&mut self.report.parameters) {
+            let retained = parameter.observations.len();
+            runtime
+                .trace_parameter(*handle, frame, context, &mut parameter.observations)
+                .map_err(|error| RenderError::ProcessAt {
+                    error,
+                    block_start_frame: context.absolute_frame,
+                })?;
+            self.observation_count += parameter.observations.len() - retained;
         }
-        let observations =
-            runtime.trace_snapshots(&self.target_handles, frame, self.sample_rate, context)?;
-        let Some(observation_count) = self.observation_count.checked_add(observations.len()) else {
-            return Err(TraceCollectError::LimitExceeded {
-                observed: usize::MAX,
-                limit: MAX_TRACE_OBSERVATIONS,
-            });
-        };
-        if observation_count > MAX_TRACE_OBSERVATIONS {
-            return Err(TraceCollectError::LimitExceeded {
-                observed: observation_count,
-                limit: MAX_TRACE_OBSERVATIONS,
-            });
-        }
-        for (handle, observation) in observations {
-            let Some(index) = self
-                .target_handles
-                .iter()
-                .position(|candidate| *candidate == handle)
-            else {
-                return Err(TraceCollectError::Process(ProcessError::ProcessorFailure {
-                    kind: crate::process::ProcessorFailureKind::InvalidState,
-                }));
-            };
-            self.report
-                .parameters
-                .get_mut(index)
-                .ok_or(ProcessError::ProcessorFailure {
-                    kind: crate::process::ProcessorFailureKind::InvalidState,
-                })?
-                .observations
-                .push(observation);
-        }
-        self.observation_count = observation_count;
-        self.last_public_frame = Some(frame);
-        Ok(())
+        check_limit(self.observation_count)
     }
 
-    pub(crate) fn finish(self) -> RenderTraceReport {
+    pub(super) fn finish(self) -> RenderTraceReport {
         self.report
     }
+}
+
+fn check_limit(observations: usize) -> Result<(), RenderError> {
+    if observations > MAX_TRACE_OBSERVATIONS {
+        return Err(RenderError::TraceLimitExceeded {
+            estimated: observations,
+            limit: MAX_TRACE_OBSERVATIONS,
+        });
+    }
+    Ok(())
 }

@@ -5,12 +5,15 @@ use thiserror::Error;
 
 use super::super::dsp::StereoDcBlocker;
 use super::super::external_audio::ExternalAudioBlock;
-use super::{RuntimeGeneration, VoiceState};
+use super::super::stem::LayerStemCapture;
+use super::{RuntimeGeneration, TracedVoice, VoiceState};
 use crate::compiler::CompiledInstrument;
-use crate::parameter::ParameterCatalogRevision;
+use crate::parameter::{ParameterCatalogRevision, ParameterHandle};
 use crate::process::{
-    InstrumentProcessor, ProcessBlock, ProcessError, ProcessEventKind, ProcessSpec, clear_output,
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessError, ProcessEventKind, ProcessSpec,
+    clear_output,
 };
+use crate::trace::{TraceObservation, TraceSignalKind};
 
 /// Maximum number of live voice generations retained by one runtime.
 pub const MAX_LIVE_GENERATIONS: usize = 8;
@@ -18,7 +21,7 @@ pub const MAX_LIVE_GENERATIONS: usize = 8;
 const MAX_RETIRED_GENERATIONS: usize = MAX_LIVE_GENERATIONS - 1;
 const MAX_RECLAIMABLE_RESOURCES: usize = MAX_LIVE_GENERATIONS * 2;
 const GLOBAL_RECONFIG_FADE_SECONDS: f64 = 0.005;
-const GLOBAL_DC_BLOCKER_CUTOFF_HZ: f64 = 7.0;
+pub(in crate::runtime) const GLOBAL_DC_BLOCKER_CUTOFF_HZ: f64 = 7.0;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn global_transition_frames(sample_rate: f64) -> usize {
@@ -653,10 +656,10 @@ impl InstrumentRuntime {
         }
 
         let mut end = block.frames;
-        if let Some(active) = self.active.as_ref() {
+        if let Some(active) = self.active.as_mut() {
             end = end.min(active.next_span_end(block, cursor, *event_index)?);
         }
-        for retired in &self.retired {
+        for retired in &mut self.retired {
             end = end.min(retired.next_span_end(block, cursor, *event_index)?);
         }
         let context = block.context;
@@ -879,24 +882,67 @@ impl InstrumentRuntime {
         Ok(())
     }
 
-    /// Return trace observations for the active generation.
-    pub(crate) fn trace_snapshots(
+    /// Append the observations of one parameter for the active generation.
+    pub(crate) fn trace_parameter(
         &self,
-        handles: &[crate::parameter::ParameterHandle],
+        handle: ParameterHandle,
         frame: u64,
-        sample_rate: f64,
-        context: crate::process::ProcessContext,
-    ) -> Result<
-        Vec<(
-            crate::parameter::ParameterHandle,
-            crate::trace::TraceObservation,
-        )>,
-        ProcessError,
-    > {
-        self.active
-            .as_ref()
-            .ok_or(ProcessError::NotPrepared)?
-            .trace_snapshots(handles, frame, sample_rate, context)
+        context: ProcessContext,
+        observations: &mut Vec<TraceObservation>,
+    ) -> Result<(), ProcessError> {
+        self.traced_generation()?
+            .trace_parameter(handle, frame, context, observations)
+    }
+
+    /// Return the sounding voices of the active generation.
+    pub(crate) fn traced_voices(
+        &self,
+    ) -> Result<impl Iterator<Item = TracedVoice<'_>>, ProcessError> {
+        Ok(self.traced_generation()?.traced_voices())
+    }
+
+    /// Return a voice-scoped signal value, or `None` while the voice does not produce it.
+    pub(crate) fn voice_signal_value(
+        &self,
+        signal: TraceSignalKind,
+        voice: &TracedVoice<'_>,
+        context: ProcessContext,
+    ) -> Result<Option<f32>, ProcessError> {
+        self.traced_generation()?
+            .voice_signal_value(signal, voice, context)
+    }
+
+    /// Return the value of an instrument-scoped signal.
+    pub(crate) fn instrument_signal_value(
+        &self,
+        signal: TraceSignalKind,
+        context: ProcessContext,
+    ) -> Result<f32, ProcessError> {
+        self.traced_generation()?
+            .instrument_signal_value(signal, context)
+    }
+
+    /// Record every layer of the active generation over the next `frames` frames.
+    ///
+    /// This allocates and is meant for offline rendering of a freshly prepared runtime.
+    pub(crate) fn capture_layer_stems(&mut self, frames: usize) -> Result<(), ProcessError> {
+        let generation = self.active.as_mut().ok_or(ProcessError::NotPrepared)?;
+        generation.layer_stems = Some(LayerStemCapture::new(
+            generation.compiled.layers.len(),
+            frames,
+        ));
+        Ok(())
+    }
+
+    /// Take the recorded stereo channels in compiled layer order.
+    pub(crate) fn take_layer_stems(&mut self) -> Option<Vec<[Vec<f32>; 2]>> {
+        let generation = self.active.as_mut()?;
+        let capture = generation.layer_stems.take()?;
+        Some(capture.finish(&generation.compiled))
+    }
+
+    fn traced_generation(&self) -> Result<&RuntimeGeneration, ProcessError> {
+        self.active.as_ref().ok_or(ProcessError::NotPrepared)
     }
 }
 
