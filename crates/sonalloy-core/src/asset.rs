@@ -1203,7 +1203,7 @@ fn resample_planar(
         .map_err(|error| AssetError::Resample(error.to_string()))?
         .take_data();
     let available_frames = interleaved.len() / channels;
-    let trim_start = resampler.output_delay() + ((pre_pad as f64) * ratio).round() as usize;
+    let trim_start = ((pre_pad as f64) * ratio).round() as usize;
     let trim_end = trim_start + expected_len;
     if trim_end > available_frames {
         return Err(AssetError::Resample(format!(
