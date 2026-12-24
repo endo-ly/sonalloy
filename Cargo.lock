@@ -1829,7 +1829,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "sonalloy-capi"
-version = "2026.12.12"
+version = "2026.12.24"
 dependencies = [
  "serde_json",
  "sonalloy-core",
@@ -1837,7 +1837,7 @@ dependencies = [
 
 [[package]]
 name = "sonalloy-cli"
-version = "2026.12.12"
+version = "2026.12.24"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -1866,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "sonalloy-core"
-version = "2026.12.12"
+version = "2026.12.24"
 dependencies = [
  "approx",
  "ebur128",
@@ -1885,7 +1885,7 @@ dependencies = [
 
 [[package]]
 name = "sonalloy-dsp-sys"
-version = "2026.12.12"
+version = "2026.12.24"
 dependencies = [
  "cmake",
  "thiserror 2.0.22",
