@@ -779,7 +779,7 @@ fn spectral_bands(
                 power_dbfs: mean_square
                     .filter(|value| *value > 0.0)
                     .map(|value| 10.0 * value.log10()),
-                energy_ratio: (bins > 0 && total > 0.0).then(|| weighted_sum / total),
+                energy_ratio: (bins > 0 && total > 0.0).then_some(weighted_sum / total),
             }
         })
         .collect()
@@ -810,7 +810,7 @@ fn spectrum_centroid(power: &[f32], fft_size: usize, sample_rate: u32) -> Option
         weighted += energy * bin as f64 * bin_hz;
         total += energy;
     }
-    (total > 0.0).then(|| (weighted / total) as f32)
+    (total > 0.0).then_some((weighted / total) as f32)
 }
 
 fn empty_spectrum(reference_frequency_hz: Option<f32>) -> SpectrumAnalysis {

@@ -164,6 +164,7 @@ fn filter_parameter_ramp_audio_is_independent_of_host_blocks() {
                 kind: ProcessEventKind::ParameterRamp {
                     catalog_revision: compiled.parameter_catalog_revision(),
                     parameter,
+                    from_normalized: descriptor.normalize(1_200.0).expect("from"),
                     to_normalized: descriptor.normalize(8000.0).expect("to"),
                     duration_frames: 96_003,
                 },
@@ -242,6 +243,7 @@ fn short_log_scaled_parameter_ramp_is_independent_of_host_blocks() {
                 kind: ProcessEventKind::ParameterRamp {
                     catalog_revision: compiled.parameter_catalog_revision(),
                     parameter,
+                    from_normalized: descriptor.normalize(8_000.0).expect("from"),
                     to_normalized: descriptor.normalize(6_400.0).expect("to"),
                     duration_frames: RAMP_FRAMES,
                 },

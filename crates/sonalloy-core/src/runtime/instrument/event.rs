@@ -120,24 +120,28 @@ impl RuntimeGeneration {
                 handle: parameter.index(),
             },
         )?;
+        let sample_rate = self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate;
+        let tau_seconds = settling_tau(f64::from(descriptor.smoothing_seconds));
         let state = self
             .parameter_states
             .get_mut(parameter.index())
             .ok_or_else(ProcessError::invalid_state)?;
         match event {
             ProcessEventKind::ParameterChange { normalized, .. } => {
-                let sample_rate = self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate;
-                state.set_target_tau(
-                    normalized,
-                    settling_tau(f64::from(descriptor.smoothing_seconds)),
-                    sample_rate,
-                );
+                state.set_target_tau(normalized, tau_seconds, sample_rate);
             }
             ProcessEventKind::ParameterRamp {
+                from_normalized,
                 to_normalized,
                 duration_frames,
                 ..
-            } => state.start_ramp_from_current(to_normalized, duration_frames),
+            } => state.start_ramp(
+                from_normalized,
+                to_normalized,
+                duration_frames,
+                tau_seconds,
+                sample_rate,
+            ),
             _ => return Err(ProcessError::invalid_state()),
         }
         Ok(())
@@ -520,18 +524,23 @@ impl RuntimeGeneration {
             return Ok(());
         }
         for event in events {
-            let (catalog_revision, parameter, normalized) = match event.kind {
+            let (catalog_revision, parameter, values) = match event.kind {
                 ProcessEventKind::ParameterChange {
                     catalog_revision,
                     parameter,
                     normalized,
-                } => (catalog_revision, parameter, normalized),
+                } => (catalog_revision, parameter, [normalized; 2]),
                 ProcessEventKind::ParameterRamp {
                     catalog_revision,
                     parameter,
+                    from_normalized,
                     to_normalized,
                     ..
-                } => (catalog_revision, parameter, to_normalized),
+                } => (
+                    catalog_revision,
+                    parameter,
+                    [from_normalized, to_normalized],
+                ),
                 _ => continue,
             };
             if catalog_revision != self.compiled.parameter_catalog_revision() {
@@ -542,9 +551,11 @@ impl RuntimeGeneration {
                     handle: parameter.index(),
                 },
             )?;
-            descriptor
-                .denormalize(normalized)
-                .map_err(|_| ProcessError::InvalidEventValue)?;
+            for normalized in values {
+                descriptor
+                    .denormalize(normalized)
+                    .map_err(|_| ProcessError::InvalidEventValue)?;
+            }
         }
         Ok(())
     }
@@ -679,7 +690,8 @@ mod tests {
             kind: ProcessEventKind::ParameterRamp {
                 catalog_revision: revision,
                 parameter,
-                to_normalized: 1.1,
+                from_normalized: 1.1,
+                to_normalized: 1.0,
                 duration_frames: 19,
             },
         }];
@@ -692,6 +704,7 @@ mod tests {
                 ProcessEventKind::ParameterRamp {
                     catalog_revision: revision,
                     parameter,
+                    from_normalized: initial,
                     to_normalized: 1.0,
                     duration_frames: 19,
                 },
@@ -729,8 +742,9 @@ mod tests {
                 ProcessEventKind::ParameterRamp {
                     catalog_revision: revision,
                     parameter,
+                    from_normalized: 0.6,
                     to_normalized: 0.2,
-                    duration_frames: 3,
+                    duration_frames: 4,
                 },
                 19,
                 true,
@@ -738,11 +752,12 @@ mod tests {
             )
             .expect("replacement");
         assert_relative_eq!(runtime.parameter_states[parameter.index()].current(), 1.0);
-        process(&mut runtime, 1, 19, &[]);
-        let after_one = runtime.parameter_states[parameter.index()].current();
-        assert!(after_one < 1.0 && after_one > 0.2);
-        process(&mut runtime, 2, 20, &[]);
-        assert_relative_eq!(runtime.parameter_states[parameter.index()].current(), 0.2);
+        process(&mut runtime, 4, 19, &[]);
+        let after_ramp = runtime.parameter_states[parameter.index()].current();
+        assert!(
+            after_ramp < 0.65 && after_ramp > 0.5,
+            "the distance to from_normalized decays with the parameter smoothing: {after_ramp}"
+        );
     }
 
     #[test]

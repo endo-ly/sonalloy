@@ -91,6 +91,7 @@ fn c_api_lifecycle_process_update_and_reclaim() {
         reserved: 0,
         value: 0.0,
         duration_frames: 0,
+        start_value: 0.0,
     };
     assert_eq!(
         sonalloy_runtime_process(

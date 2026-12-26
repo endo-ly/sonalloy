@@ -100,7 +100,7 @@ NoteやParameter変更を絶対Frame位置で処理する、`events`配列のJSO
 | `note_off` | `note_id` | 対応Noteを解放 |
 | `sustain_pedal` | `down`（Boolean） | Note Off後のReleaseをPedal Upまで保留 |
 | `parameter_change` | `parameter`、`native_value` | CatalogにあるParameterへNative Unitの値を設定 |
-| `parameter_ramp` | `parameter`、`to_value`、`duration_frames` | 現在の実効値から`to_value`へFrame数にわたり補間 |
+| `parameter_ramp` | `parameter`、`from_value`、`to_value`、`duration_frames` | `from_value`から`to_value`へFrame数にわたり補間（値はNative Unit） |
 | `pitch_bend` | `value`（-1..=1） | Pitch Bendを送る |
 | `mod_wheel`、`aftertouch` | `value`（0..=1） | Control値を送る |
 
@@ -183,7 +183,7 @@ StemはLayerのGain、Pan、ADSR、Processorを通り、Voice Processorを通る
 ### Reset Check・Score Render Report
 
 - `render events --reset-check`: 同じPrepared RuntimeをResetしてEvent列を再実行し、2回分の音声差分をReportへ加えます。RuntimeのStateが初期化されると差分は0になります。`--trace`、`--layer-stems-dir`とは併用できません。
-- `render score --json`: `sample_rate`、`frames`、`output`、楽器別の`parts`を返します。`--analyze`ではPart全体とSectionごとのMix解析（Part全体の範囲は出力Stemと同じ、Score全体のFadeとMasterの前）を加えます。Master設定時は、目標LUFS差0.5以内とTrue Peak上限を満たす音声を確定し、LRAとの差とWarningをReportします。
+- `render score --json`: `sample_rate`、`frames`、`output`、楽器別の`parts`を返します。`--analyze`ではPart全体とSectionごとのMix解析（Part全体の範囲は出力Stemと同じ、Score全体のFadeの前）、出力全体の`analysis`と`loudness`を加えます。`meta.master`があるScoreでは、出力の測定値と目標との差を`master`へ載せ、目標を外れた項目をWarningにします。音は変えません。最大振幅が0 dBFSを超えたときは、`meta.master`がなくてもWarningを出します。FFmpegがないなど測定できないときは、`master`を省いてWarningを出します。
 
 ## MIDI変換の規則
 

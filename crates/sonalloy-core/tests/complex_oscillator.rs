@@ -408,6 +408,7 @@ fn nonlinear_amount_changes_are_continuous_across_zero_and_host_blocks() {
                 kind: sonalloy_core::ProcessEventKind::ParameterRamp {
                     catalog_revision: compiled.parameter_catalog_revision(),
                     parameter,
+                    from_normalized: descriptor.normalize(0.0).expect("minimum normalizes"),
                     to_normalized: descriptor.normalize(0.8).expect("maximum normalizes"),
                     duration_frames: 512,
                 },

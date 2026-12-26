@@ -366,7 +366,7 @@ impl RuntimeGeneration {
         if let Some(remaining) = self
             .parameter_states
             .iter()
-            .filter_map(ParameterSmoother::frames_until_target)
+            .filter_map(ParameterSmoother::frames_until_bend)
             .min()
         {
             end = end.min(cursor + remaining);
@@ -2737,6 +2737,7 @@ pub(crate) mod tests {
                 kind: ProcessEventKind::ParameterRamp {
                     catalog_revision: runtime.compiled().parameter_catalog_revision(),
                     parameter,
+                    from_normalized: 0.0,
                     to_normalized: 1.0,
                     duration_frames: 301,
                 },
@@ -2855,11 +2856,13 @@ pub(crate) mod tests {
             .compiled()
             .parameter_handle("layer.body.pan")
             .expect("pan");
+        let from_normalized = runtime.parameter_states[parameter.index()].current();
         runtime
             .apply_event(
                 ProcessEventKind::ParameterRamp {
                     catalog_revision: runtime.compiled().parameter_catalog_revision(),
                     parameter,
+                    from_normalized,
                     to_normalized: 1.0,
                     duration_frames: 500,
                 },

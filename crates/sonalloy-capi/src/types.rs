@@ -193,6 +193,8 @@ pub struct SonalloyEvent {
     pub value: f32,
     /// Positive ramp duration in engine frames for a parameter ramp event.
     pub duration_frames: u32,
+    /// Normalized ramp start value for a parameter ramp event.
+    pub start_value: f32,
 }
 
 impl SonalloyEvent {
@@ -231,6 +233,7 @@ impl SonalloyEvent {
                     usize::try_from(self.parameter_handle)
                         .map_err(|_| SonalloyResult::InvalidArgument)?,
                 ),
+                from_normalized: self.start_value,
                 to_normalized: self.value,
                 duration_frames: usize::try_from(self.duration_frames)
                     .map_err(|_| SonalloyResult::InvalidArgument)?,

@@ -26,17 +26,49 @@ struct Section {
 }
 
 #[derive(Clone)]
+enum EventKind {
+    Ready(MusicalEvent),
+    Ramp(ControlTarget, f32, f32),
+}
+
+#[derive(Clone)]
 struct Event {
     id: String,
     at: Quarter,
     duration: Quarter,
-    kind: MusicalEvent,
+    kind: EventKind,
     source: String,
     trigger: bool,
     spelling: Option<String>,
     token_offset: Option<usize>,
     source_bar: Option<usize>,
     velocity: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlTarget {
+    PitchBend,
+    ModWheel,
+    Aftertouch,
+}
+
+impl ControlTarget {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "pitch_bend" => Some(Self::PitchBend),
+            "mod_wheel" => Some(Self::ModWheel),
+            "aftertouch" => Some(Self::Aftertouch),
+            _ => None,
+        }
+    }
+
+    fn event(self, value: f32) -> MusicalEvent {
+        match self {
+            Self::PitchBend => MusicalEvent::PitchBend { tick: 0, value },
+            Self::ModWheel => MusicalEvent::ModWheel { tick: 0, value },
+            Self::Aftertouch => MusicalEvent::Aftertouch { tick: 0, value },
+        }
+    }
 }
 
 struct PitchSettings {
@@ -54,7 +86,6 @@ struct Builder<'a> {
     octave: i32,
     transforms: Vec<(Quarter, Value, String)>,
     dynamics: Vec<(String, Quarter, Quarter, i64, i64, String)>,
-    control_ramps: Vec<(String, String, Quarter, Quarter, String)>,
     warnings: Vec<super::ScoreWarning>,
     pedal_instruments: BTreeSet<String>,
 }
@@ -91,7 +122,6 @@ pub(super) fn lower(doc: &Value) -> Result<ScorePlan> {
         octave,
         transforms: Vec::new(),
         dynamics: Vec::new(),
-        control_ramps: Vec::new(),
         warnings: Vec::new(),
         pedal_instruments: BTreeSet::new(),
     };
@@ -120,12 +150,11 @@ pub(super) fn lower(doc: &Value) -> Result<ScorePlan> {
         builder.transform(section, &value, &path)?;
     }
     builder.apply_dynamics()?;
-    builder.validate_control_ramps()?;
     builder.offset_timing(&start)?;
     builder.validate_controls()?;
     let timeline = compile_timeline(meta, &builder, &sections, &start, &tempos, &meters)?;
     let warnings = std::mem::take(&mut builder.warnings);
-    let lanes = compile_lanes(builder.events, &timeline, &start, doc)?;
+    let lanes = compile_lanes(&builder.events, &timeline, &start, doc)?;
     let occurrences = inspect_sections(&sections, &builder.harmony, &timeline)?;
     Ok(ScorePlan {
         source: super::Source::default(),
@@ -165,18 +194,6 @@ fn expand_declared_events(doc: &Value, builder: &mut Builder<'_>) -> Result<()> 
         }
     }
     Ok(())
-}
-
-fn event_tick(event: &MusicalEvent) -> u64 {
-    match event {
-        MusicalEvent::Note { tick, .. }
-        | MusicalEvent::SustainPedal { tick, .. }
-        | MusicalEvent::PitchBend { tick, .. }
-        | MusicalEvent::ModWheel { tick, .. }
-        | MusicalEvent::Aftertouch { tick, .. }
-        | MusicalEvent::ParameterChange { tick, .. }
-        | MusicalEvent::ParameterRamp { tick, .. } => *tick,
-    }
 }
 
 impl Builder<'_> {
@@ -262,12 +279,12 @@ impl Builder<'_> {
         Ok(velocity)
     }
 
-    fn push_control(
+    fn push_event(
         &mut self,
         id: &str,
         at: Quarter,
         duration: Quarter,
-        kind: MusicalEvent,
+        kind: EventKind,
         path: &str,
     ) -> Result<()> {
         if self.events.len() >= 1_000_000 {
@@ -289,6 +306,17 @@ impl Builder<'_> {
             velocity: 0,
         });
         Ok(())
+    }
+
+    fn push_control(
+        &mut self,
+        id: &str,
+        at: Quarter,
+        duration: Quarter,
+        kind: MusicalEvent,
+        path: &str,
+    ) -> Result<()> {
+        self.push_event(id, at, duration, EventKind::Ready(kind), path)
     }
 
     fn pitch_settings(
@@ -346,20 +374,27 @@ impl Builder<'_> {
             std::collections::BTreeMap::new();
         for event in &self.events {
             let key = match &event.kind {
-                MusicalEvent::Note { .. } => continue,
-                MusicalEvent::SustainPedal { .. } => "sustain".into(),
-                MusicalEvent::PitchBend { .. } => "bend".into(),
-                MusicalEvent::ModWheel { .. } => "wheel".into(),
-                MusicalEvent::Aftertouch { .. } => "aftertouch".into(),
-                MusicalEvent::ParameterChange { parameter, .. }
-                | MusicalEvent::ParameterRamp { parameter, .. } => format!("parameter.{parameter}"),
+                EventKind::Ready(MusicalEvent::Note { .. }) => continue,
+                EventKind::Ready(MusicalEvent::SustainPedal { .. }) => "sustain".into(),
+                EventKind::Ready(MusicalEvent::PitchBend { .. })
+                | EventKind::Ramp(ControlTarget::PitchBend, ..) => "bend".into(),
+                EventKind::Ready(MusicalEvent::ModWheel { .. })
+                | EventKind::Ramp(ControlTarget::ModWheel, ..) => "wheel".into(),
+                EventKind::Ready(MusicalEvent::Aftertouch { .. })
+                | EventKind::Ramp(ControlTarget::Aftertouch, ..) => "aftertouch".into(),
+                EventKind::Ready(
+                    MusicalEvent::ParameterChange { parameter, .. }
+                    | MusicalEvent::ParameterRamp { parameter, .. },
+                ) => format!("parameter.{parameter}"),
             };
             controls.entry((&event.id, key)).or_default().push(event);
         }
         for events in controls.values_mut() {
             events.sort_by(|a, b| a.at.cmp(&b.at));
             for pair in events.windows(2) {
-                if pair[0].at == pair[1].at || &pair[0].at + &pair[0].duration > pair[1].at {
+                let first_end = &pair[0].at + &pair[0].duration;
+                let second_end = &pair[1].at + &pair[1].duration;
+                if overlaps(&pair[0].at, &first_end, &pair[1].at, &second_end) {
                     return Err(Error::new(
                         &pair[1].source,
                         "conflicting controls target the same instrument and parameter",
@@ -401,12 +436,12 @@ impl Builder<'_> {
             id: id.into(),
             at,
             duration,
-            kind: MusicalEvent::Note {
+            kind: EventKind::Ready(MusicalEvent::Note {
                 tick: 0,
                 duration_ticks: 0,
                 note: u8::try_from(note).expect("range checked"),
                 velocity: 1,
-            },
+            }),
             source: path.into(),
             trigger: false,
             spelling: None,
@@ -1223,8 +1258,9 @@ impl Builder<'_> {
             Ok(n)
         };
         if kind == "automation" && v.get("control").is_some() {
-            let control_name = text_field(v, "control", path)?;
-            let min = if control_name == "pitch_bend" {
+            let control = ControlTarget::parse(text_field(v, "control", path)?)
+                .ok_or_else(|| Error::new(path, "unknown automation control"))?;
+            let min = if control == ControlTarget::PitchBend {
                 -1.0
             } else {
                 0.0
@@ -1243,29 +1279,7 @@ impl Builder<'_> {
             if end > &s.start + &s.length {
                 return Err(Error::new(path, "automation exceeds section"));
             }
-            self.control_ramps.push((
-                id.into(),
-                control_name.into(),
-                at.clone(),
-                end.clone(),
-                path.into(),
-            ));
-            let mut cursor = at.clone();
-            loop {
-                let value = quarter_ramp_value(&at, &end, &cursor, from, to);
-                let ramp_kind = match control_name {
-                    "mod_wheel" => MusicalEvent::ModWheel { tick: 0, value },
-                    "aftertouch" => MusicalEvent::Aftertouch { tick: 0, value },
-                    "pitch_bend" => MusicalEvent::PitchBend { tick: 0, value },
-                    _ => return Err(Error::new(path, "unknown automation control")),
-                };
-                self.push_control(id, cursor.clone(), q(0, 1), ramp_kind, path)?;
-                if cursor == end {
-                    break;
-                }
-                cursor = (cursor + q(1, 64)).min(end.clone());
-            }
-            return Ok(());
+            return self.push_event(id, at, duration, EventKind::Ramp(control, from, to), path);
         }
         let event_kind_value = match kind {
             "sustain" => MusicalEvent::SustainPedal {
@@ -1319,7 +1333,7 @@ impl Builder<'_> {
                 if event.id == *id
                     && event.at >= *start
                     && event.at < *end
-                    && matches!(event.kind, MusicalEvent::Note { .. })
+                    && matches!(event.kind, EventKind::Ready(MusicalEvent::Note { .. }))
                 {
                     let delta = q(*from, 1) + (&event.at - start) / (end - start) * q(to - from, 1);
                     event.velocity += delta.round().to_i64().expect("bounded dynamics");
@@ -1328,7 +1342,7 @@ impl Builder<'_> {
         }
         let mut warnings = Vec::new();
         for event in &mut self.events {
-            if matches!(event.kind, MusicalEvent::Note { .. })
+            if matches!(event.kind, EventKind::Ready(MusicalEvent::Note { .. }))
                 && !(1..=127).contains(&event.velocity)
             {
                 let clamped = event.velocity.clamp(1, 127);
@@ -1356,38 +1370,8 @@ impl Builder<'_> {
                     "timing offset places event outside score",
                 ));
             }
-            if matches!(event.kind, MusicalEvent::Note { .. }) {
+            if matches!(event.kind, EventKind::Ready(MusicalEvent::Note { .. })) {
                 event.duration = event.duration.clone().min(end - &event.at);
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_control_ramps(&self) -> Result<()> {
-        for (id, control, start, end, path) in &self.control_ramps {
-            for event in &self.events {
-                let same = matches!(
-                    (&event.kind, control.as_str()),
-                    (MusicalEvent::ModWheel { .. }, "mod_wheel")
-                        | (MusicalEvent::Aftertouch { .. }, "aftertouch")
-                        | (MusicalEvent::PitchBend { .. }, "pitch_bend")
-                );
-                if same
-                    && event.id == *id
-                    && event.source != *path
-                    && event.at >= *start
-                    && event.at <= *end
-                {
-                    return Err(Error::new(
-                        &event.source,
-                        "control conflicts with automation interval",
-                    ));
-                }
-            }
-            for (other, kind, a, b, other_path) in &self.control_ramps {
-                if id == other && control == kind && path != other_path && start <= b && a <= end {
-                    return Err(Error::new(path, "overlapping control automation intervals"));
-                }
             }
         }
         Ok(())
@@ -1430,7 +1414,7 @@ impl Builder<'_> {
             self.instrument(id)?;
         }
         self.events.retain_mut(|e| {
-            if !matches!(e.kind, MusicalEvent::Note { .. })
+            if !matches!(e.kind, EventKind::Ready(MusicalEvent::Note { .. }))
                 || &e.at + &e.duration <= s.start
                 || e.at >= section_end
             {
@@ -1612,6 +1596,10 @@ fn condition(v: &Value, bar: usize, length: usize, path: &str) -> Result<bool> {
     Ok(selected.contains(&bar))
 }
 
+fn overlaps(a_start: &Quarter, a_end: &Quarter, b_start: &Quarter, b_end: &Quarter) -> bool {
+    a_start == b_start || (a_start < b_end && b_start < a_end)
+}
+
 fn quarter_ramp_value(start: &Quarter, end: &Quarter, at: &Quarter, from: f32, to: f32) -> f32 {
     if at == start {
         return from;
@@ -1635,17 +1623,94 @@ fn signed_int(v: &Value, key: &str, default: i64, path: &str) -> Result<i32> {
     })
 }
 
+/// Counts the points of a ramp without expanding it.
+fn ramp_point_count(duration: &Quarter) -> usize {
+    (duration * q(64, 1))
+        .ceil()
+        .to_usize()
+        .map_or(usize::MAX, |steps| steps.saturating_add(1))
+}
+
+struct Point<'a> {
+    event: &'a Event,
+    at: Quarter,
+    duration: Quarter,
+    kind: MusicalEvent,
+    ramp_end: bool,
+}
+
+fn event_points(event: &Event) -> Vec<Point<'_>> {
+    let (target, from, to) = match &event.kind {
+        EventKind::Ready(kind) => {
+            return vec![Point {
+                event,
+                at: event.at.clone(),
+                duration: event.duration.clone(),
+                kind: kind.clone(),
+                ramp_end: false,
+            }];
+        }
+        EventKind::Ramp(target, from, to) => (target, *from, *to),
+    };
+    let end = &event.at + &event.duration;
+    let mut points = Vec::new();
+    let mut at = event.at.clone();
+    loop {
+        let ramp_end = at == end;
+        points.push(Point {
+            event,
+            at: at.clone(),
+            duration: q(0, 1),
+            kind: target.event(quarter_ramp_value(&event.at, &end, &at, from, to)),
+            ramp_end,
+        });
+        if ramp_end {
+            return points;
+        }
+        at = (at + q(1, 64)).min(end.clone());
+    }
+}
+
+fn declared_lanes(
+    events: &[Event],
+    timeline: &PerformanceEvents,
+    doc: &Value,
+) -> Result<Vec<ScoreLane>> {
+    let mut lanes: Vec<ScoreLane> = Vec::new();
+    for event in events {
+        if lanes.iter().any(|lane| lane.id == event.id) {
+            continue;
+        }
+        let gain_db = match doc["instruments"].get(&event.id) {
+            Some(instrument) => optional_number(
+                instrument,
+                "gain_db",
+                0.0,
+                &format!("instruments.{}", event.id),
+            )?,
+            None => 0.0,
+        };
+        lanes.push(ScoreLane {
+            id: event.id.clone(),
+            gain_db,
+            pattern: timeline.clone(),
+            sources: Vec::new(),
+        });
+    }
+    Ok(lanes)
+}
+
 fn compile_lanes(
-    events: Vec<Event>,
+    events: &[Event],
     timeline: &PerformanceEvents,
     end: &Quarter,
     doc: &Value,
 ) -> Result<Vec<ScoreLane>> {
-    let mut lanes: Vec<ScoreLane> = Vec::new();
-    for mut event in events {
+    let mut lanes = declared_lanes(events, timeline, doc)?;
+    let mut points = Vec::new();
+    for event in events {
         if event.at < q(0, 1)
             || &event.at + &event.duration > *end
-            || event.at > *end
             || (event.at == *end && event.duration > q(0, 1))
         {
             return Err(Error::new(
@@ -1653,7 +1718,28 @@ fn compile_lanes(
                 "event must fit within the score timeline",
             ));
         }
-        if let MusicalEvent::Note { velocity, .. } = &mut event.kind {
+        let count = match &event.kind {
+            EventKind::Ready(_) => 1,
+            EventKind::Ramp(..) => ramp_point_count(&event.duration),
+        };
+        if points.len().saturating_add(count) > 1_000_000 {
+            return Err(Error::new(
+                &event.source,
+                "expanded score exceeds one million events",
+            ));
+        }
+        points.extend(event_points(event));
+    }
+    points.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| b.ramp_end.cmp(&a.ramp_end)));
+    for Point {
+        event,
+        at,
+        duration,
+        mut kind,
+        ..
+    } in points
+    {
+        if let MusicalEvent::Note { velocity, .. } = &mut kind {
             *velocity = u8::try_from(event.velocity)
                 .ok()
                 .filter(|v| *v > 0 && *v <= 127)
@@ -1670,57 +1756,40 @@ fn compile_lanes(
                     }
                 })?;
         }
-        let at = tick(&event.at, timeline.ticks_per_beat)?;
-        let duration = tick(&event.duration, timeline.ticks_per_beat)?;
-        match &mut event.kind {
+        let start_tick = tick(&at, timeline.ticks_per_beat)?;
+        match &mut kind {
             MusicalEvent::Note {
-                tick,
+                tick: event_tick,
                 duration_ticks,
                 ..
             }
             | MusicalEvent::ParameterRamp {
-                tick,
+                tick: event_tick,
                 duration_ticks,
                 ..
             } => {
-                *tick = at;
-                *duration_ticks = duration;
+                *event_tick = start_tick;
+                *duration_ticks = tick(&duration, timeline.ticks_per_beat)?;
             }
             MusicalEvent::SustainPedal { tick, .. }
             | MusicalEvent::PitchBend { tick, .. }
             | MusicalEvent::ModWheel { tick, .. }
             | MusicalEvent::Aftertouch { tick, .. }
-            | MusicalEvent::ParameterChange { tick, .. } => *tick = at,
+            | MusicalEvent::ParameterChange { tick, .. } => *tick = start_tick,
         }
-        let index = if let Some(index) = lanes.iter().position(|lane| lane.id == event.id) {
-            index
-        } else {
-            let gain_db = match doc["instruments"].get(&event.id) {
-                Some(instrument) => optional_number(
-                    instrument,
-                    "gain_db",
-                    0.0,
-                    &format!("instruments.{}", event.id),
-                )?,
-                None => 0.0,
-            };
-            lanes.push(ScoreLane {
-                id: event.id.clone(),
-                gain_db,
-                pattern: timeline.clone(),
-                sources: Vec::new(),
-            });
-            lanes.len() - 1
-        };
-        lanes[index].pattern.events.push(event.kind);
-        lanes[index].sources.push(super::EventSource {
-            path: event.source,
-            spelling: event.spelling,
+        let lane = lanes
+            .iter_mut()
+            .find(|lane| lane.id == event.id)
+            .expect("every event has a declared lane");
+        lane.pattern.events.push(kind);
+        lane.sources.push(super::EventSource {
+            path: event.source.clone(),
+            spelling: event.spelling.clone(),
             token_offset: event.token_offset,
             source_bar: event.source_bar,
-            tick: at,
-            position_quarters: event.at.to_string(),
-            duration_quarters: event.duration.to_string(),
+            tick: start_tick,
+            position_quarters: at.to_string(),
+            duration_quarters: duration.to_string(),
             line: 0,
             column: 0,
             section: String::new(),
@@ -1728,10 +1797,6 @@ fn compile_lanes(
             step: String::new(),
             occurrence: 0,
         });
-    }
-    for lane in &mut lanes {
-        lane.pattern.events.sort_by_key(event_tick);
-        lane.sources.sort_by_key(|s| s.tick);
     }
     Ok(lanes)
 }
@@ -1862,8 +1927,12 @@ fn compile_timeline(
     meters: &[(Quarter, (u8, u8))],
 ) -> Result<PerformanceEvents> {
     let mut denominators = vec![start];
+    let control_step = q(1, 64);
     for event in &builder.events {
         denominators.extend([&event.at, &event.duration]);
+        if matches!(event.kind, EventKind::Ramp(..)) {
+            denominators.push(&control_step);
+        }
     }
     for (t, _) in tempos {
         denominators.push(t);

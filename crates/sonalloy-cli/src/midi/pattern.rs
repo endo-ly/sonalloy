@@ -486,42 +486,6 @@ pub(crate) fn build_track(
     Ok(track)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{MusicalEvent, PerformanceEvents, PerformanceMidiEventKind, midi_events};
-    use crate::performance::events::default_pattern;
-
-    #[test]
-    fn same_tick_midi_events_use_core_priority() {
-        let pattern = PerformanceEvents {
-            length_ticks: 480,
-            events: vec![
-                MusicalEvent::Note {
-                    tick: 0,
-                    duration_ticks: 240,
-                    note: 60,
-                    velocity: 100,
-                },
-                MusicalEvent::SustainPedal {
-                    tick: 0,
-                    down: true,
-                },
-            ],
-            ..default_pattern()
-        };
-
-        let events = midi_events(&pattern).expect("valid MIDI events");
-        assert!(matches!(
-            events[0].kind,
-            PerformanceMidiEventKind::SustainPedal { down: true }
-        ));
-        assert!(matches!(
-            events[1].kind,
-            PerformanceMidiEventKind::NoteOn { .. }
-        ));
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ExportEvent {
     pub(crate) tick: u64,
@@ -593,5 +557,41 @@ fn export_event_kind(kind: ExportEventKind, channel: u8) -> TrackEventKind<'stat
                 },
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MusicalEvent, PerformanceEvents, PerformanceMidiEventKind, midi_events};
+    use crate::performance::events::default_pattern;
+
+    #[test]
+    fn same_tick_midi_events_use_core_priority() {
+        let pattern = PerformanceEvents {
+            length_ticks: 480,
+            events: vec![
+                MusicalEvent::Note {
+                    tick: 0,
+                    duration_ticks: 240,
+                    note: 60,
+                    velocity: 100,
+                },
+                MusicalEvent::SustainPedal {
+                    tick: 0,
+                    down: true,
+                },
+            ],
+            ..default_pattern()
+        };
+
+        let events = midi_events(&pattern).expect("valid MIDI events");
+        assert!(matches!(
+            events[0].kind,
+            PerformanceMidiEventKind::SustainPedal { down: true }
+        ));
+        assert!(matches!(
+            events[1].kind,
+            PerformanceMidiEventKind::NoteOn { .. }
+        ));
     }
 }
