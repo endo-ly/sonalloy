@@ -299,10 +299,15 @@ impl ParameterSmoother {
 
     /// Frames for which the value moves in one straight segment.
     pub(crate) fn frames_until_bend(&self) -> Option<usize> {
+        self.segment_frames()
+            .or_else(|| self.line.frames_until_target())
+    }
+
+    /// Frames left in the current segment while the distance to the line decays.
+    fn segment_frames(&self) -> Option<usize> {
         self.segment
             .remaining()
             .or_else(|| self.offset.is_active().then_some(CONTROL_SEGMENT_FRAMES))
-            .or_else(|| self.line.frames_until_target())
     }
 
     pub(crate) fn needs_sub_quantum(&self) -> bool {
@@ -313,10 +318,7 @@ impl ParameterSmoother {
         let start = self.current();
         let mut remaining = frames;
         while remaining > 0
-            && let Some(bend) = self
-                .segment
-                .remaining()
-                .or_else(|| self.offset.is_active().then_some(CONTROL_SEGMENT_FRAMES))
+            && let Some(bend) = self.segment_frames()
         {
             let advance = bend.min(remaining);
             let Self {
@@ -408,27 +410,29 @@ mod tests {
     fn parameter_ramp_reaching_its_bound_is_independent_of_the_block_size() {
         let render = |block: usize| {
             let mut smoother = ParameterSmoother::new(1.0);
-            smoother.start_ramp(0.0, 1.0, 200, 0.01, 48_000.0);
-            let mut ends = vec![None; 2_000];
-            let mut frame = 0;
-            while frame < ends.len() {
-                let left = block - frame % block;
-                let step = smoother
+            smoother.start_ramp(0.0, 1.0, 200, 0.005 / 3.0, 48_000.0);
+            let mut values = Vec::new();
+            while values.len() < 1_000 {
+                let left = block - values.len() % block;
+                let frames = smoother
                     .frames_until_bend()
-                    .map_or(left, |bend| bend.min(left))
-                    .min(ends.len() - frame);
-                frame += step;
-                ends[frame - 1] = Some(smoother.span(step).1);
+                    .map_or(left, |bend| bend.min(left));
+                let (start, end) = smoother.span(frames);
+                #[allow(clippy::cast_precision_loss)]
+                values.extend(
+                    (1..=frames).map(|frame| start + (end - start) * frame as f32 / frames as f32),
+                );
             }
-            ends
+            values
         };
-        let frames = render(1);
+        let single_frames = render(1);
 
         for block in [3, 7, 64, 512] {
-            for (each, whole) in frames.iter().zip(render(block)) {
-                if let Some(whole) = whole {
-                    assert!((each.expect("every frame ends a block") - whole).abs() < 1.0e-6);
-                }
+            for (frame, (single, value)) in single_frames.iter().zip(render(block)).enumerate() {
+                assert!(
+                    (single - value).abs() < 1.0e-6,
+                    "block {block}, frame {frame}: {single} and {value}"
+                );
             }
         }
     }
