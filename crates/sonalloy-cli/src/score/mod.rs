@@ -2135,7 +2135,53 @@ instruments:
         doc["sections"]["a"]["events"].as_array_mut().unwrap().push(json!({"kind":"pitch_bend","instrument":"lead","at":{"bar":1,"offset_quarters":"1/128"},"value":0}));
         let error = compile(&doc.to_string()).unwrap_err();
         assert_eq!(error.path, "sections.a.events[1]");
-        assert_eq!(error.message, "control conflicts with automation interval");
+        assert_eq!(
+            error.message,
+            "conflicting controls target the same instrument and parameter"
+        );
+
+        let pitch_bends_at = |plan: &ScorePlan, tick: u64| -> Vec<f32> {
+            plan.lanes[0]
+                .pattern
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    MusicalEvent::PitchBend {
+                        tick: event_tick,
+                        value,
+                    } if *event_tick == tick => Some(*value),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut adjacent = expression_document();
+        adjacent["sections"]["a"]["events"] = json!([
+            {"kind":"automation","instrument":"lead","at":{"bar":1,"offset_quarters":"1/32"},"duration_quarters":"1/32","control":"pitch_bend","from_value":-0.5,"to_value":1},
+            {"kind":"automation","instrument":"lead","at":{"bar":1,"offset_quarters":0},"duration_quarters":"1/32","control":"pitch_bend","from_value":-1,"to_value":0.5}
+        ]);
+        let plan = compile(&adjacent.to_string()).expect("adjacent ramps are valid");
+        let boundary = u64::from(plan.ticks_per_beat) / 32;
+        assert_eq!(pitch_bends_at(&plan, boundary), [0.5, -0.5]);
+
+        let mut across_sections = expression_document();
+        across_sections["form"] = json!([
+            {"section":"a","bars":1,"tonic":"C"},
+            {"section":"b","bars":1,"tonic":"C"}
+        ]);
+        across_sections["sections"] = json!({
+            "a": {
+                "parts": {"main": {"instrument": "lead", "phrase": "line"}},
+                "events": [{"kind":"automation","instrument":"lead","at":{"bar":1,"step":1},"duration_quarters":4,"control":"pitch_bend","from_value":-1,"to_value":0.5}]
+            },
+            "b": {
+                "parts": {"main": {"instrument": "lead", "phrase": "line"}},
+                "events": [{"kind":"automation","instrument":"lead","at":{"bar":1,"step":1},"duration_quarters":4,"control":"pitch_bend","from_value":-0.5,"to_value":1}]
+            }
+        });
+        let plan =
+            compile(&across_sections.to_string()).expect("ramps may meet at a section boundary");
+        let boundary = u64::from(plan.ticks_per_beat) * 4;
+        assert_eq!(pitch_bends_at(&plan, boundary), [0.5, -0.5]);
     }
 
     #[test]

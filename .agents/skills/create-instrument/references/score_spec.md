@@ -536,7 +536,7 @@ instruments:
 | `parameter_change` | `instrument`, `parameter`, `native_value`                                          | —                                                                                   | 内蔵音源 Parameter の Native 値に設定                                                                                                                  |
 | `automation`       | `instrument`, `parameter` または `control`, `from_value`, `to_value`, `duration_*` | —                                                                                   | 音源 Parameter または演奏コントロールの線形変化                                                                                                                        |
 
-- `automation` は `parameter`（内蔵音源専用、正規化空間で線形補間）または `control`（`mod_wheel`・`aftertouch`: 0〜1、`pitch_bend`: −1〜1、`cc:N` は10.2の無視対象）を指定する。`at` から 1/64 四分音符ごとと終端に点を生成し、丸め後の同値連続送信は省く。区間内に同一楽器・同一コントロールの別制御があればエラー。
+- `automation` は `parameter`（内蔵音源専用、正規化空間で線形補間）または `control`（`mod_wheel`・`aftertouch`: 0〜1、`pitch_bend`: −1〜1、`cc:N` は10.2の無視対象）を指定する。`at` から 1/64 四分音符ごとと終端に点を生成し、丸め後の同値連続送信は省く。同じ楽器・同じ対象の制御は、開始が同時か、`automation` の区間 `[at, at+長さ)` が重なるとエラー。前の `automation` の終端と同時に始まる制御は置け、終端の値の後に適用する。
 - 同時刻イベントはソース定義順を保持し、Note Off → Sustain Pedal → Control → Note On の優先順位を適用する。
 - 展開順序：パート・ペダル・ドラム・イベント生成 → `silence` → `dynamics`（合成 Velocity の 1〜127 クランプ）→ `timing_offset_steps`。
 - `drums` と `hit` は対象楽器の `trigger_note_midi`（0〜127）を必須とする。
