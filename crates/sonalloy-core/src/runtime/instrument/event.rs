@@ -744,7 +744,7 @@ mod tests {
                     parameter,
                     from_normalized: 0.6,
                     to_normalized: 0.2,
-                    duration_frames: 3,
+                    duration_frames: 4,
                 },
                 19,
                 true,
@@ -752,7 +752,7 @@ mod tests {
             )
             .expect("replacement");
         assert_relative_eq!(runtime.parameter_states[parameter.index()].current(), 1.0);
-        process(&mut runtime, 3, 19, &[]);
+        process(&mut runtime, 4, 19, &[]);
         let after_ramp = runtime.parameter_states[parameter.index()].current();
         assert!(
             after_ramp < 0.65 && after_ramp > 0.5,

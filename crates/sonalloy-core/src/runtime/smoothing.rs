@@ -243,12 +243,13 @@ impl SpanSegmenter {
 ///
 /// The value is a straight line plus the distance to it at the last event,
 /// which decays exponentially. A parameter change is a flat line, so changes
-/// and ramps both continue from the current value without a jump.
+/// and ramps both continue from the current value without a jump. While the
+/// distance decays, the bounded sum is rendered as fixed-length segments.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ParameterSmoother {
     line: Smoother,
     offset: ExponentialSmoother,
-    offset_segment: SpanSegmenter,
+    segment: SpanSegmenter,
     min: f32,
     max: f32,
 }
@@ -258,7 +259,7 @@ impl ParameterSmoother {
         Self {
             line: Smoother::new(value),
             offset: ExponentialSmoother::new(0.0),
-            offset_segment: SpanSegmenter::default(),
+            segment: SpanSegmenter::default(),
             min: value,
             max: value,
         }
@@ -269,11 +270,9 @@ impl ParameterSmoother {
     }
 
     pub(crate) fn current(&self) -> f32 {
-        let offset = self
-            .offset_segment
-            .current()
-            .unwrap_or_else(|| self.offset.current());
-        self.bounded(self.line.current(), offset)
+        self.segment.current().unwrap_or_else(|| {
+            (self.line.current() + self.offset.current()).clamp(self.min, self.max)
+        })
     }
 
     pub(crate) fn set_target_tau(&mut self, target: f32, tau_seconds: f64, sample_rate: f64) {
@@ -293,22 +292,17 @@ impl ParameterSmoother {
         self.line.set_target(to, duration_frames);
         self.offset.reset(current - from);
         self.offset.set_target_tau(0.0, tau_seconds, sample_rate);
-        self.offset_segment.reset();
+        self.segment.reset();
         self.min = current.min(from).min(to);
         self.max = current.max(from).max(to);
     }
 
     /// Frames for which the value moves in one straight segment.
     pub(crate) fn frames_until_bend(&self) -> Option<usize> {
-        let offset = self
-            .offset_segment
+        self.segment
             .remaining()
-            .or_else(|| self.offset.is_active().then_some(CONTROL_SEGMENT_FRAMES));
-        self.line
-            .frames_until_target()
-            .into_iter()
-            .chain(offset)
-            .min()
+            .or_else(|| self.offset.is_active().then_some(CONTROL_SEGMENT_FRAMES))
+            .or_else(|| self.line.frames_until_target())
     }
 
     pub(crate) fn needs_sub_quantum(&self) -> bool {
@@ -316,23 +310,34 @@ impl ParameterSmoother {
     }
 
     pub(crate) fn span(&mut self, frames: usize) -> (f32, f32) {
-        if frames == 0 {
-            let current = self.current();
-            return (current, current);
+        let start = self.current();
+        let mut remaining = frames;
+        while remaining > 0
+            && let Some(bend) = self
+                .segment
+                .remaining()
+                .or_else(|| self.offset.is_active().then_some(CONTROL_SEGMENT_FRAMES))
+        {
+            let advance = bend.min(remaining);
+            let Self {
+                line,
+                offset,
+                min,
+                max,
+                ..
+            } = self;
+            self.segment.span(advance, || {
+                let (line_start, line_end) = line.span(CONTROL_SEGMENT_FRAMES);
+                let (offset_start, offset_end) = offset.span(CONTROL_SEGMENT_FRAMES);
+                (
+                    (line_start + offset_start).clamp(*min, *max),
+                    (line_end + offset_end).clamp(*min, *max),
+                )
+            });
+            remaining -= advance;
         }
-        let (line_start, line_end) = self.line.span(frames);
-        let offset = &mut self.offset;
-        let (offset_start, offset_end) = self
-            .offset_segment
-            .span(frames, || offset.span(CONTROL_SEGMENT_FRAMES));
-        (
-            self.bounded(line_start, offset_start),
-            self.bounded(line_end, offset_end),
-        )
-    }
-
-    fn bounded(&self, line: f32, offset: f32) -> f32 {
-        (line + offset).clamp(self.min, self.max)
+        self.line.span(remaining);
+        (start, self.current())
     }
 }
 
@@ -397,6 +402,35 @@ mod tests {
         assert!((middle - 0.84).abs() < 1.0e-5);
         assert!((split.current() - middle).abs() < 1.0e-6);
         assert!((whole.span(200).1 - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn parameter_ramp_reaching_its_bound_is_independent_of_the_block_size() {
+        let render = |block: usize| {
+            let mut smoother = ParameterSmoother::new(1.0);
+            smoother.start_ramp(0.0, 1.0, 200, 0.01, 48_000.0);
+            let mut ends = vec![None; 2_000];
+            let mut frame = 0;
+            while frame < ends.len() {
+                let left = block - frame % block;
+                let step = smoother
+                    .frames_until_bend()
+                    .map_or(left, |bend| bend.min(left))
+                    .min(ends.len() - frame);
+                frame += step;
+                ends[frame - 1] = Some(smoother.span(step).1);
+            }
+            ends
+        };
+        let frames = render(1);
+
+        for block in [3, 7, 64, 512] {
+            for (each, whole) in frames.iter().zip(render(block)) {
+                if let Some(whole) = whole {
+                    assert!((each.expect("every frame ends a block") - whole).abs() < 1.0e-6);
+                }
+            }
+        }
     }
 
     #[test]
