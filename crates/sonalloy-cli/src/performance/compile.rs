@@ -294,7 +294,7 @@ pub(crate) fn compile_on_timeline(
                 tick,
                 duration_ticks,
                 parameter,
-                from_value: _,
+                from_value,
                 to_value,
             } => {
                 let path = format!("events[{source_index}]");
@@ -324,6 +324,7 @@ pub(crate) fn compile_on_timeline(
                     let kind = resolve_parameter_ramp(
                         instrument,
                         parameter,
+                        *from_value,
                         *to_value,
                         duration_frames,
                         &path,
@@ -418,6 +419,7 @@ fn push_control_event(
 pub(crate) fn resolve_parameter_ramp(
     instrument: &CompiledInstrument,
     parameter: &str,
+    from_value: f32,
     to_value: f32,
     duration_frames: usize,
     path: &str,
@@ -441,6 +443,7 @@ pub(crate) fn resolve_parameter_ramp(
     Ok(ProcessEventKind::ParameterRamp {
         catalog_revision: instrument.parameter_catalog_revision(),
         parameter: handle,
+        from_normalized: normalize(from_value, "from_value")?,
         to_normalized: normalize(to_value, "to_value")?,
         duration_frames,
     })

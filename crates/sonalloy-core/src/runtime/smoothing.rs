@@ -163,12 +163,6 @@ impl ExponentialSmoother {
 pub(crate) const CONTROL_SEGMENT_FRAMES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum ParameterSmootherMode {
-    Exponential(ExponentialSmoother),
-    LinearRamp(Smoother),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
 struct LinearSegment {
     start: f32,
     end: f32,
@@ -212,6 +206,11 @@ impl SpanSegmenter {
         self.segment.map(|segment| segment.current())
     }
 
+    fn remaining(&self) -> Option<usize> {
+        self.segment
+            .map(|segment| CONTROL_SEGMENT_FRAMES - segment.consumed)
+    }
+
     pub(crate) fn span(
         &mut self,
         frames: usize,
@@ -240,64 +239,80 @@ impl SpanSegmenter {
     }
 }
 
-/// Parameter base-value smoother that always reconnects from the current value.
+/// Parameter base-value smoother.
+///
+/// The value is a straight line plus the distance to it at the last event,
+/// which decays exponentially. A parameter change is a flat line, so changes
+/// and ramps both continue from the current value without a jump.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ParameterSmoother {
-    mode: ParameterSmootherMode,
-    segment: SpanSegmenter,
+    line: Smoother,
+    offset: ExponentialSmoother,
+    offset_segment: SpanSegmenter,
+    min: f32,
+    max: f32,
 }
 
 impl ParameterSmoother {
     pub(crate) fn new(value: f32) -> Self {
         Self {
-            mode: ParameterSmootherMode::Exponential(ExponentialSmoother::new(value)),
-            segment: SpanSegmenter::default(),
+            line: Smoother::new(value),
+            offset: ExponentialSmoother::new(0.0),
+            offset_segment: SpanSegmenter::default(),
+            min: value,
+            max: value,
         }
     }
 
     pub(crate) fn reset(&mut self, value: f32) {
-        self.mode = ParameterSmootherMode::Exponential(ExponentialSmoother::new(value));
-        self.segment.reset();
+        *self = Self::new(value);
     }
 
     pub(crate) fn current(&self) -> f32 {
-        self.segment.current().unwrap_or(match self.mode {
-            ParameterSmootherMode::Exponential(state) => state.current(),
-            ParameterSmootherMode::LinearRamp(state) => state.current(),
-        })
+        let offset = self
+            .offset_segment
+            .current()
+            .unwrap_or_else(|| self.offset.current());
+        self.bounded(self.line.current(), offset)
     }
 
     pub(crate) fn set_target_tau(&mut self, target: f32, tau_seconds: f64, sample_rate: f64) {
-        let mut state = ExponentialSmoother::new(self.current());
-        state.set_target_tau(target, tau_seconds, sample_rate);
-        self.mode = ParameterSmootherMode::Exponential(state);
-        self.segment.reset();
+        self.start_ramp(target, target, 0, tau_seconds, sample_rate);
     }
 
-    pub(crate) fn start_ramp_from_current(&mut self, to_normalized: f32, duration_frames: usize) {
-        if duration_frames == 0 {
-            self.mode = ParameterSmootherMode::Exponential(ExponentialSmoother::new(to_normalized));
-            self.segment.reset();
-            return;
-        }
-        let mut state = Smoother::new(self.current());
-        state.set_target(to_normalized, duration_frames);
-        self.mode = ParameterSmootherMode::LinearRamp(state);
-        self.segment.reset();
+    pub(crate) fn start_ramp(
+        &mut self,
+        from: f32,
+        to: f32,
+        duration_frames: usize,
+        tau_seconds: f64,
+        sample_rate: f64,
+    ) {
+        let current = self.current();
+        self.line.reset(from);
+        self.line.set_target(to, duration_frames);
+        self.offset.reset(current - from);
+        self.offset.set_target_tau(0.0, tau_seconds, sample_rate);
+        self.offset_segment.reset();
+        self.min = current.min(from).min(to);
+        self.max = current.max(from).max(to);
     }
 
-    pub(crate) fn frames_until_target(&self) -> Option<usize> {
-        match self.mode {
-            ParameterSmootherMode::Exponential(_) => None,
-            ParameterSmootherMode::LinearRamp(state) => state.frames_until_target(),
-        }
+    /// Frames for which the value moves in one straight segment.
+    pub(crate) fn frames_until_bend(&self) -> Option<usize> {
+        let offset = self
+            .offset_segment
+            .remaining()
+            .or_else(|| self.offset.is_active().then_some(CONTROL_SEGMENT_FRAMES));
+        self.line
+            .frames_until_target()
+            .into_iter()
+            .chain(offset)
+            .min()
     }
 
     pub(crate) fn needs_sub_quantum(&self) -> bool {
-        match self.mode {
-            ParameterSmootherMode::Exponential(state) => state.is_active(),
-            ParameterSmootherMode::LinearRamp(_) => false,
-        }
+        self.offset.is_active()
     }
 
     pub(crate) fn span(&mut self, frames: usize) -> (f32, f32) {
@@ -305,13 +320,19 @@ impl ParameterSmoother {
             let current = self.current();
             return (current, current);
         }
-        let Self { mode, segment } = self;
-        match mode {
-            ParameterSmootherMode::LinearRamp(state) => state.span(frames),
-            ParameterSmootherMode::Exponential(state) => {
-                segment.span(frames, || state.span(CONTROL_SEGMENT_FRAMES))
-            }
-        }
+        let (line_start, line_end) = self.line.span(frames);
+        let offset = &mut self.offset;
+        let (offset_start, offset_end) = self
+            .offset_segment
+            .span(frames, || offset.span(CONTROL_SEGMENT_FRAMES));
+        (
+            self.bounded(line_start, offset_start),
+            self.bounded(line_end, offset_end),
+        )
+    }
+
+    fn bounded(&self, line: f32, offset: f32) -> f32 {
+        (line + offset).clamp(self.min, self.max)
     }
 }
 
@@ -358,15 +379,34 @@ mod tests {
     }
 
     #[test]
-    fn parameter_smoother_reconnects_from_its_current_value() {
-        let mut smoother = ParameterSmoother::new(0.0);
-        smoother.start_ramp_from_current(1.0, 100);
-        smoother.span(40);
-        let current = smoother.current();
-        assert!((current - 0.4).abs() < 1.0e-6);
+    fn parameter_ramp_follows_its_line_and_absorbs_the_distance_to_it() {
+        let ramp_to_one = || {
+            let mut smoother = ParameterSmoother::new(0.8);
+            smoother.start_ramp(0.2, 1.0, 1_000, 0.001, 48_000.0);
+            smoother
+        };
+        let mut whole = ramp_to_one();
+        let mut split = ramp_to_one();
 
-        smoother.start_ramp_from_current(0.0, 100);
-        let (start, _) = smoother.span(1);
-        assert!((start - current).abs() < 1.0e-6);
+        let (start, middle) = whole.span(800);
+        for _ in 0..800 {
+            split.span(1);
+        }
+
+        assert!((start - 0.8).abs() < 1.0e-6);
+        assert!((middle - 0.84).abs() < 1.0e-5);
+        assert!((split.current() - middle).abs() < 1.0e-6);
+        assert!((whole.span(200).1 - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn parameter_ramp_shorter_than_the_smoothing_stays_between_its_values() {
+        let mut smoother = ParameterSmoother::new(1.0);
+        smoother.start_ramp(0.0, 1.0, 10, 0.01, 48_000.0);
+
+        for _ in 0..100 {
+            let (_, end) = smoother.span(1);
+            assert!((0.0..=1.0).contains(&end));
+        }
     }
 }

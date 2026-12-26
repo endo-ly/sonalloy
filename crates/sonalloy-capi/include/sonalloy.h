@@ -81,6 +81,7 @@ typedef struct SonalloyEvent {
     uint8_t reserved;
     float value; /* parameter change / ramp target (normalized) or control value */
     uint32_t duration_frames; /* parameter ramp duration in engine frames */
+    float start_value; /* parameter ramp start value (normalized); ignored otherwise */
 } SonalloyEvent;
 
 typedef struct SonalloyParameterDescriptor {
