@@ -2106,6 +2106,15 @@ instruments:
     }
 
     #[test]
+    fn ramps_beyond_the_event_limit_are_rejected() {
+        let mut doc = expression_document();
+        doc["form"][0]["bars"] = 4_000.into();
+        doc["sections"]["a"] = json!({"events":[{"kind":"automation","instrument":"lead","at":{"bar":1,"step":1},"duration_quarters":16_000,"control":"pitch_bend","from_value":-1,"to_value":1}]});
+        let error = compile(&doc.to_string()).unwrap_err();
+        assert_eq!(error.message, "expanded score exceeds one million events");
+    }
+
+    #[test]
     fn control_automation_samples_exact_positions_and_detects_conflicts() {
         let mut doc = expression_document();
         doc["sections"]["a"]["events"] = json!([{"kind":"automation","instrument":"lead","at":{"bar":1,"step":1},"duration_quarters":"1/32","control":"pitch_bend","from_value":-1,"to_value":1}]);

@@ -1623,6 +1623,14 @@ fn signed_int(v: &Value, key: &str, default: i64, path: &str) -> Result<i32> {
     })
 }
 
+/// Counts the points of a ramp without expanding it.
+fn ramp_point_count(duration: &Quarter) -> usize {
+    (duration * q(64, 1))
+        .ceil()
+        .to_usize()
+        .map_or(usize::MAX, |steps| steps.saturating_add(1))
+}
+
 struct Point<'a> {
     event: &'a Event,
     at: Quarter,
@@ -1710,13 +1718,17 @@ fn compile_lanes(
                 "event must fit within the score timeline",
             ));
         }
-        points.extend(event_points(event));
-        if points.len() > 1_000_000 {
+        let count = match &event.kind {
+            EventKind::Ready(_) => 1,
+            EventKind::Ramp(..) => ramp_point_count(&event.duration),
+        };
+        if points.len().saturating_add(count) > 1_000_000 {
             return Err(Error::new(
                 &event.source,
                 "expanded score exceeds one million events",
             ));
         }
+        points.extend(event_points(event));
     }
     points.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| b.ramp_end.cmp(&a.ramp_end)));
     for Point {
