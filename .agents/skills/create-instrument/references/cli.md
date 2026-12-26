@@ -183,7 +183,7 @@ StemはLayerのGain、Pan、ADSR、Processorを通り、Voice Processorを通る
 ### Reset Check・Score Render Report
 
 - `render events --reset-check`: 同じPrepared RuntimeをResetしてEvent列を再実行し、2回分の音声差分をReportへ加えます。RuntimeのStateが初期化されると差分は0になります。`--trace`、`--layer-stems-dir`とは併用できません。
-- `render score --json`: `sample_rate`、`frames`、`output`、楽器別の`parts`を返します。`--analyze`ではPart全体とSectionごとのMix解析（Part全体の範囲は出力Stemと同じ、Score全体のFadeの前）、出力全体の`analysis`と`loudness`を加えます。`meta.master`があるScoreでは、出力の測定値と目標との差を`master`へ載せ、目標を外れた項目をWarningにします。音は変えません。FFmpegがないなど測定できないときは、`master`を省いてWarningを出します。
+- `render score --json`: `sample_rate`、`frames`、`output`、楽器別の`parts`を返します。`--analyze`ではPart全体とSectionごとのMix解析（Part全体の範囲は出力Stemと同じ、Score全体のFadeの前）、出力全体の`analysis`と`loudness`を加えます。`meta.master`があるScoreでは、出力の測定値と目標との差を`master`へ載せ、目標を外れた項目をWarningにします。音は変えません。最大振幅が0 dBFSを超えたときは、`meta.master`がなくてもWarningを出します。FFmpegがないなど測定できないときは、`master`を省いてWarningを出します。
 
 ## MIDI変換の規則
 

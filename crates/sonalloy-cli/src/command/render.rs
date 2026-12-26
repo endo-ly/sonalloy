@@ -1673,6 +1673,17 @@ fn execute_render_score(args: &RenderScoreArgs) -> Result<ScoreRenderReport, Cli
     }
     pending.commit()?;
     let mut diagnostics = demo.diagnostics.clone();
+    if mix_audio
+        .channels
+        .iter()
+        .flatten()
+        .any(|sample| sample.abs() > 1.0)
+    {
+        diagnostics.push(Diagnostic::warning(
+            DiagnosticCode::ValueOutOfRange,
+            "sample peak exceeds 0 dBFS",
+        ));
+    }
     diagnostics.extend(target_warnings);
     if let (Some(target), Some(measurement)) = (target, mp3_measurement.as_ref())
         && let Some(mp3_true_peak_db) = measurement.true_peak_db
@@ -1930,9 +1941,12 @@ where
 }
 
 fn print_loudness_measurement(label: &str, measurement: &LoudnessMeasurement) {
+    let value = |value: Option<f64>| value.map_or_else(|| "—".to_owned(), |v| format!("{v:.2}"));
     println!(
-        "{label}: {:?} LUFS, {:?} dBTP, {:?} LU LRA",
-        measurement.integrated_lufs, measurement.true_peak_db, measurement.loudness_range_lu
+        "{label}: {} LUFS, {} dBTP, {} LU LRA",
+        value(measurement.integrated_lufs),
+        value(measurement.true_peak_db),
+        value(measurement.loudness_range_lu)
     );
 }
 
@@ -2990,6 +3004,12 @@ mod score_tests {
 
         assert_eq!(samples(&args.output), mix);
         assert!(
+            report
+                .diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.message.contains("0 dBFS"))
+        );
+        assert!(
             report.diagnostics.iter().any(|diagnostic| {
                 diagnostic
                     .path
@@ -2997,6 +3017,20 @@ mod score_tests {
                     .is_some_and(|path| path.starts_with("meta.master"))
             }),
             "the missed target is reported"
+        );
+
+        definition["instruments"]["bass"]["gain_db"] = 40.into();
+        std::fs::write(
+            &args.score,
+            serde_json::to_string_pretty(&definition).expect("score YAML"),
+        )
+        .expect("score");
+        let clipped = execute_render_score(&args).expect("render succeeds");
+        assert!(
+            clipped
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message == "sample peak exceeds 0 dBFS")
         );
 
         std::fs::write(&args.output, b"existing completed output").expect("existing output");
