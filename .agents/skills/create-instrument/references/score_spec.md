@@ -32,7 +32,7 @@ meta:
 - `reference_octave`: 音符 `1` が属する既定オクターブ（省略時 `4`、C4＝MIDI ノート 60、`-1..=9`）
 - `gate`: 生成音符の基本音価へ掛ける倍率（0 より大きく 1 以下、省略時 `1`）
 - `fade_out_seconds`: 楽曲全体のフェードアウト秒数（0 以上、省略時 `0`）
-- `master`: 記述する場合は `target_lufs`（`-70.0..=-5.0`）と `max_true_peak_db`（`-9.0..=0.0`）が必須。`target_lra_lu`（`>= 0.0`）は任意。これらは完成目標である
+- `master`: 記述する場合は `target_lufs`（`-70.0..=-5.0`）と `max_true_peak_db`（`-9.0..=0.0`）が必須。`target_lra_lu`（`>= 0.0`）は任意。書き出した音の測定値と比べる目標であり、音は変えない
 - `sample_rate`、`block_size`、`tail_seconds`、出力先は実行条件であり楽譜には持たせない
 
 `form` の各項目は `{section, bars, tonic}` を必須とし、`scale`、`bpm`、`meter`、`last_bar_quarters`、`swing` を追加できる。テンポと拍子は曲頭で `meta` の値を採用し、`form` で変更した場合は後続セクションにも引き継ぐ。
@@ -598,7 +598,7 @@ Scoreには、Sonalloy以外のツールが独自に使う項目が含まれる�
 | ルート | `meta,form,time_changes,sections,phrases,drums,instruments,notes` | 全て定義済み、追加は禁止。`kits,lyrics,mix` は解釈しない |
 | `meta`                                                   | `title,bpm,meter,tuning,reference_octave,gate,swing,master,fade_out_seconds`                                                                                                                                     | `tuning` 省略時 `12edo`（`12edo` のみ受理）                                          |
 | `meta.swing` / `form[].swing` / `instruments.<id>.swing` | `subdivision,ratio`                                                                                                                                                                                              | グリッドのスウィング                                                                 |
-| `meta.master`                                            | `target_lufs,max_true_peak_db,target_lra_lu`                                                                                                                                                                     | 完成目標（`target_lufs`, `max_true_peak_db` 必須）                                   |
+| `meta.master`                                            | `target_lufs,max_true_peak_db,target_lra_lu`                                                                                                                                                                     | 書き出した音と比べる目標（`target_lufs`, `max_true_peak_db` 必須）                           |
 | `form[]`                                                 | `section,bars,tonic,scale,bpm,meter,last_bar_quarters,swing`                                                                                                                                                     | 曲中の出現と時間正本（`section,bars,tonic` 必須）                                    |
 | `time_changes[]` | `at,bpm,over_quarters` | 曲中のテンポ変更と漸次変化（`at` はセクション相対または曲頭絶対小節） |
 | `sections.<name>` | `from,chords,parts,drums,events,velocity,notes` | 1セクションの演奏宣言。`notes`は表示用の文字列、`audio_clips`は解釈しない |

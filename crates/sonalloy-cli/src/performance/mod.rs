@@ -8,14 +8,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) mod events;
+mod ffmpeg;
 mod loudness;
-mod master;
+mod target;
 use events::CompiledEvents;
-pub(crate) use loudness::{AudioLoudnessReport, LoudnessStatus, analyze_audio_loudness};
-pub(crate) use master::{
-    FfmpegError, LoudnessAnalysis, LoudnessMeasurement, MasterReport, analyze_loudness, encode_mp3,
-    master, measure_loudness,
+pub(crate) use ffmpeg::{
+    FfmpegError, LoudnessAnalysis, LoudnessMeasurement, analyze_loudness, encode_mp3,
+    measure_loudness,
 };
+pub(crate) use loudness::{AudioLoudnessReport, LoudnessStatus, analyze_audio_loudness};
+pub(crate) use target::{MasterReport, compare_with_target};
 
 /// CLI settings for resolving score instrument definitions.
 #[derive(Debug, Clone, Default, clap::Args)]
@@ -54,13 +56,14 @@ pub(crate) struct Part {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Mix {
     pub(crate) fade_out_seconds: f64,
-    pub(crate) master: Option<Master>,
+    pub(crate) master: Option<LoudnessTarget>,
 }
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct Master {
+/// The values of `meta.master`, compared with the completed WAV.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct LoudnessTarget {
     pub(crate) integrated_lufs: f64,
     pub(crate) true_peak_db: f64,
-    pub(crate) target_lra_lu: Option<f64>,
+    pub(crate) loudness_range_lu: Option<f64>,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct PerformanceDefinition {
@@ -745,15 +748,15 @@ fn prepare_mix(score: &ScorePlan) -> Result<Mix, CliFailure> {
         master: score
             .master
             .as_ref()
-            .map(|v| -> Result<Master, CliFailure> {
-                Ok(Master {
+            .map(|v| -> Result<LoudnessTarget, CliFailure> {
+                Ok(LoudnessTarget {
                     integrated_lufs: v["target_lufs"].as_f64().ok_or_else(|| {
                         failure("meta.master.target_lufs", "expected LUFS target")
                     })?,
                     true_peak_db: v["max_true_peak_db"].as_f64().ok_or_else(|| {
                         failure("meta.master.max_true_peak_db", "expected true peak ceiling")
                     })?,
-                    target_lra_lu: v
+                    loudness_range_lu: v
                         .get("target_lra_lu")
                         .map(|v| {
                             v.as_f64()

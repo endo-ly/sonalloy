@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use sonalloy_core::{
     AudioAnalysis, AudioAnalysisOptions, CompiledInstrument, DEFAULT_TEMPO_BPM, Diagnostic,
     DiagnosticCode, DiagnosticContext, LayerStem, MusicalTimeMap, OfflineRender, PreparedAudio,
-    PreparedAudioChannels, ProcessEventKind, RenderObservation, RenderRequest, RenderTraceReport,
-    RenderedAudio, ScheduledEvent, TraceReport, TraceRequest, analyze_rendered_audio, backend_info,
+    ProcessEventKind, RenderObservation, RenderRequest, RenderTraceReport, RenderedAudio,
+    ScheduledEvent, TraceReport, TraceRequest, analyze_rendered_audio, backend_info,
     prepare_audio_file, render_offline, render_offline_with_reset, seconds_to_frames,
 };
 
@@ -25,8 +25,8 @@ use crate::output::{
     input_failure, print_success, print_warnings, render_failure, write_wav,
 };
 use crate::performance::{
-    self, FfmpegError, LoudnessAnalysis, LoudnessMeasurement, MasterReport, StereoMix, encode_mp3,
-    master as master_score,
+    self, FfmpegError, LoudnessAnalysis, LoudnessMeasurement, MasterReport, StereoMix,
+    compare_with_target, encode_mp3,
 };
 
 const RENDER_EVENTS_HELP: &str = r"Render a JSON Event Sequence at exact absolute frame positions. The top-level object has an `events` array. Each entry requires `absolute_frame` (frames from render start) and `type`. Frames must be in ascending order and each must be less than `--duration-frames`; entries at the same frame are allowed.
@@ -56,7 +56,7 @@ pub(super) enum RenderCommand {
     Midi(RenderMidiArgs),
     /// Render and mix a Score YAML performance.
     #[command(
-        long_about = "Render a Score to a final stereo WAV. A full-form render applies `meta.master` when present, and mastering requires FFmpeg even when loudness analysis and MP3 output are not requested. Section, bar, Part, and mute selections are partial renders and omit Score mastering unless `--apply-master` is set. A section occurrence is its one-based position in the entire form; use the `form_index` in `score inspect --summary` to find the matching number. Preroll processes earlier bars before a selected range so stateful processors can settle."
+        long_about = "Render a Score to a final stereo WAV. `meta.master` never changes the audio: the completed WAV is measured with FFmpeg, and values outside the target are reported as warnings. A section occurrence is its one-based position in the entire form; use the `form_index` in `score inspect --summary` to find the matching number. Preroll processes earlier bars before a selected range so stateful processors can settle."
     )]
     Score(RenderScoreArgs),
 }
@@ -149,9 +149,6 @@ pub(super) struct RenderScoreArgs {
     /// Begin processing this many bars before a selected range.
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(usize))]
     preroll_bars: usize,
-    /// Apply Score mastering to a partial render.
-    #[arg(long)]
-    apply_master: bool,
     /// Sample rate in Hz shared by all parts; must be greater than zero.
     #[arg(long, value_name = "HZ", default_value_t = DEFAULT_SAMPLE_RATE, value_parser = clap::value_parser!(u32).range(1..))]
     sample_rate: u32,
@@ -161,16 +158,13 @@ pub(super) struct RenderScoreArgs {
     /// Additional tail after each Part Pattern, in seconds (finite and non-negative).
     #[arg(long, value_name = "SECONDS", default_value_t = 1.0, value_parser = super::parse_nonnegative_f64)]
     tail: f64,
-    /// Write each Part's WAV after Part gain and pan, before global fade and mastering are applied.
+    /// Write each Part's WAV after Part gain and pan, before the global fade is applied.
     #[arg(long, value_name = "DIRECTORY")]
     stems_dir: Option<PathBuf>,
-    /// Write the Stereo mix after Part gain and global fade, before mastering.
-    #[arg(long, value_name = "WAV")]
-    premaster_output: Option<PathBuf>,
-    /// Optional MP3 output; requires `FFmpeg` and uses Score mastering when configured.
+    /// Optional MP3 output; requires `FFmpeg`.
     #[arg(long, value_name = "PATH")]
     mp3_output: Option<PathBuf>,
-    /// Analyze premaster and final WAV, including loudness; requires `FFmpeg`.
+    /// Analyze the final WAV, including loudness; requires `FFmpeg`.
     #[arg(long)]
     analyze: bool,
     #[command(flatten)]
@@ -1264,7 +1258,6 @@ fn apply_score_mix_fade(
 /// Return every file that a Score render publishes at a path given by the caller.
 fn score_output_files(args: &RenderScoreArgs) -> Vec<PathBuf> {
     std::iter::once(&args.output)
-        .chain(&args.premaster_output)
         .chain(&args.mp3_output)
         .chain(&args.trace.trace_output)
         .cloned()
@@ -1370,111 +1363,8 @@ fn output_path_failure(path: &Path, detail: &str) -> CliFailure {
     }
 }
 
-/// Resolve the WAV that mastering and loudness analysis read, filling a temporary
-/// mix only when no premaster was requested and a WAV is still needed. The
-/// returned directory keeps that temporary mix alive for the caller.
-fn score_premaster_source(
-    args: &RenderScoreArgs,
-    master_configured: bool,
-    mix_audio: &RenderedAudio,
-) -> Result<(Option<tempfile::TempDir>, Option<PathBuf>), CliFailure> {
-    if args.premaster_output.is_none() && !(args.analyze || master_configured) {
-        return Ok((None, None));
-    }
-    let Some(path) = &args.premaster_output else {
-        let directory = tempfile::tempdir().map_err(|error| CliFailure {
-            code: 4,
-            diagnostics: vec![
-                Diagnostic::error(
-                    DiagnosticCode::WavOutputError,
-                    "could not create temporary Score mix",
-                )
-                .with_detail(error.to_string()),
-            ],
-        })?;
-        let path = directory.path().join("mix.wav");
-        write_wav(&path, mix_audio).map_err(|error| CliFailure {
-            code: 4,
-            diagnostics: vec![error],
-        })?;
-        return Ok((Some(directory), Some(path)));
-    };
-    Ok((None, Some(path.clone())))
-}
-
-/// Master the premaster WAV into the pending output, or write the mix directly
-/// when the Score configures no mastering. Both paths fill the pending name, so
-/// the caller still publishes the final WAV only after every later step.
-fn render_score_master(
-    args: &RenderScoreArgs,
-    master: Option<&performance::Master>,
-    premaster_path: Option<&Path>,
-    pending: &Path,
-    mix_audio: &RenderedAudio,
-) -> Result<Option<MasterReport>, CliFailure> {
-    if let Some(settings) = master {
-        Ok(Some(
-            master_score(
-                premaster_path.expect("mastering has a premaster WAV"),
-                pending,
-                settings,
-                args.sample_rate,
-            )
-            .map_err(ffmpeg_failure)?,
-        ))
-    } else {
-        write_wav(pending, mix_audio).map_err(|error| CliFailure {
-            code: 4,
-            diagnostics: vec![error],
-        })?;
-        Ok(None)
-    }
-}
-
-/// Inspect the rendered WAV and encode an optional MP3, so the final output is
-/// only published once every measurement has succeeded.
-fn measure_score_output(
-    args: &RenderScoreArgs,
-    output_wav: &Path,
-    master_report: Option<&MasterReport>,
-    mix_loudness: Option<&LoudnessAnalysis>,
-) -> Result<OutputMeasurements, CliFailure> {
-    let analysis = if args.analyze {
-        Some(analyze_output_wav(output_wav, args.sample_rate)?)
-    } else {
-        None
-    };
-    let loudness = if args.analyze {
-        if master_report.is_none() {
-            mix_loudness.cloned()
-        } else {
-            Some(performance::analyze_loudness(output_wav).map_err(ffmpeg_failure)?)
-        }
-    } else {
-        None
-    };
-    let mp3_measurement = if let Some(mp3_output) = &args.mp3_output {
-        encode_mp3(output_wav, mp3_output).map_err(ffmpeg_failure)?;
-        Some(performance::measure_loudness(mp3_output).map_err(ffmpeg_failure)?)
-    } else {
-        None
-    };
-    Ok(OutputMeasurements {
-        analysis,
-        loudness,
-        mp3_measurement,
-    })
-}
-
-struct OutputMeasurements {
-    analysis: Option<AudioAnalysis>,
-    loudness: Option<LoudnessAnalysis>,
-    mp3_measurement: Option<LoudnessMeasurement>,
-}
-
-/// Typical true peak overshoot that MP3 encoding adds to a WAV already
-/// limited to the ceiling. Overshoot within this margin is lossy-coding
-/// physics, not a mastering mistake.
+/// Typical true peak overshoot that MP3 encoding adds to a WAV at the ceiling.
+/// Overshoot within this margin is lossy-coding physics, not a mix mistake.
 const MP3_TRUE_PEAK_TOLERANCE_DB: f64 = 1.0;
 
 /// Build the warning for an encoded MP3 whose measured true peak exceeds the
@@ -1490,7 +1380,7 @@ fn mp3_true_peak_warning(measured_db: f64, limit_db: f64) -> Option<Diagnostic> 
         Diagnostic::warning(
             DiagnosticCode::ValueOutOfRange,
             format!(
-                "the encoded MP3 measures {measured_db:.2} dBTP, {:.2} dB above the meta.master.max_true_peak_db limit of {limit_db:.2} dBTP; the value is measured after MP3 encoding. lower meta.master.max_true_peak_db to reserve lossy encoding headroom",
+                "the encoded MP3 measures {measured_db:.2} dBTP, {:.2} dB above the meta.master.max_true_peak_db limit of {limit_db:.2} dBTP; the value is measured after MP3 encoding. lower the mix level to leave headroom for lossy encoding",
                 measured_db - limit_db
             ),
         )
@@ -1499,11 +1389,10 @@ fn mp3_true_peak_warning(measured_db: f64, limit_db: f64) -> Option<Diagnostic> 
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ScoreSelection {
-    partial: bool,
-    render_start_tick: u64,
-    output_start_tick: u64,
-    end_tick: u64,
+struct ScoreTickSelection {
+    render_start: u64,
+    output_start: u64,
+    end: u64,
 }
 
 fn parse_bar_range(value: &str) -> Result<(usize, usize), CliFailure> {
@@ -1532,10 +1421,9 @@ fn parse_bar_range(value: &str) -> Result<(usize, usize), CliFailure> {
 fn resolve_score_selection(
     demo: &performance::PerformancePlan,
     args: &RenderScoreArgs,
-) -> Result<ScoreSelection, CliFailure> {
+) -> Result<ScoreTickSelection, CliFailure> {
     let mut selected_start = 0;
     let mut selected_end = demo.length_ticks;
-    let range_requested = args.section.is_some() || args.bars.is_some();
     if let Some(name) = &args.section {
         let selected = if let Some(occurrence) = args.occurrence {
             let Some(selected) = demo.score.sections.get(occurrence - 1) else {
@@ -1702,11 +1590,10 @@ fn resolve_score_selection(
             .get(first_bar.saturating_sub(args.preroll_bars))
             .map_or(0, |(start, _)| *start);
     }
-    Ok(ScoreSelection {
-        partial: range_requested || !args.parts.is_empty() || !args.mutes.is_empty(),
-        render_start_tick: render_start,
-        output_start_tick: selected_start,
-        end_tick: selected_end,
+    Ok(ScoreTickSelection {
+        render_start,
+        output_start: selected_start,
+        end: selected_end,
     })
 }
 
@@ -1725,12 +1612,12 @@ fn execute_render_score(args: &RenderScoreArgs) -> Result<ScoreRenderReport, Cli
         args.block_size,
     )?;
     let selection = resolve_score_selection(&demo, args)?;
-    if selection.render_start_tick != 0 || selection.end_tick != demo.length_ticks {
+    if selection.render_start != 0 || selection.end != demo.length_ticks {
         performance::select_range(
             &mut demo,
-            selection.render_start_tick,
-            selection.end_tick,
-            selection.output_start_tick,
+            selection.render_start,
+            selection.end,
+            selection.output_start,
         )?;
     }
     validate_score_paths(&demo, args)?;
@@ -1740,20 +1627,6 @@ fn execute_render_score(args: &RenderScoreArgs) -> Result<ScoreRenderReport, Cli
         section_levels: part_section_levels,
         trace_file,
     } = render_score_mix(&demo, args, tail_frames)?;
-    // Persist a requested premaster before any mastering or FFmpeg analysis can fail.
-    if let Some(path) = &args.premaster_output
-        && let Err(error) = write_wav(path, &mix_audio)
-    {
-        return Err(CliFailure {
-            code: 4,
-            diagnostics: vec![error],
-        });
-    }
-    let mix_analysis = if args.analyze {
-        Some(analyze_audio(&mix_audio, None)?)
-    } else {
-        None
-    };
     let section_analysis = if args.analyze {
         Some(analyze_score_sections(
             &demo,
@@ -1763,74 +1636,47 @@ fn execute_render_score(args: &RenderScoreArgs) -> Result<ScoreRenderReport, Cli
     } else {
         None
     };
-
-    let score_master = if selection.partial && !args.apply_master {
-        None
-    } else {
-        demo.definition.mix.master.as_ref()
-    };
-    let (_temporary_mix_directory, premaster_path) =
-        score_premaster_source(args, score_master.is_some(), &mix_audio)?;
-    let mix_loudness = if args.analyze {
-        Some(
-            performance::analyze_loudness(
-                premaster_path
-                    .as_deref()
-                    .expect("analysis has a premaster WAV"),
-            )
-            .map_err(ffmpeg_failure)?,
-        )
-    } else {
-        None
-    };
     // The final WAV stays under a pending name until analysis and MP3 succeed, so a
     // failure never replaces an already published output.
     let pending = PendingOutput::create(&args.output, OutputKind::Wav)?;
-    let master_report = render_score_master(
-        args,
-        score_master,
-        premaster_path.as_deref(),
-        pending.path(),
-        &mix_audio,
-    )?;
-
-    let measurements = measure_score_output(
-        args,
-        pending.path(),
-        master_report.as_ref(),
-        mix_loudness.as_ref(),
-    )?;
+    write_wav(pending.path(), &mix_audio).map_err(|error| CliFailure {
+        code: 4,
+        diagnostics: vec![error],
+    })?;
+    let analysis = args
+        .analyze
+        .then(|| analyze_audio(&mix_audio, None))
+        .transpose()?;
+    let loudness = args
+        .analyze
+        .then(|| performance::analyze_loudness(pending.path()).map_err(ffmpeg_failure))
+        .transpose()?;
+    let target = demo.definition.mix.master;
+    let (master_report, target_warnings) = target.map_or_else(Default::default, |target| {
+        let measurement = loudness.as_ref().map_or_else(
+            || performance::measure_loudness(pending.path()),
+            |analysis| Ok(analysis.measurement),
+        );
+        compare_with_target(target, measurement)
+    });
+    let mp3_measurement = args
+        .mp3_output
+        .as_ref()
+        .map(|path| {
+            encode_mp3(pending.path(), path)?;
+            performance::measure_loudness(path)
+        })
+        .transpose()
+        .map_err(ffmpeg_failure)?;
     if let Some(file) = trace_file {
         file.write_pending()?.commit()?;
     }
     pending.commit()?;
     let mut diagnostics = demo.diagnostics.clone();
-    if let Some(comparison) = master_report
-        .as_ref()
-        .and_then(|report| report.lra.as_ref())
-        && comparison
-            .deviation_lu
-            .is_none_or(|difference| difference.abs() > 0.5)
-    {
-        diagnostics.push(
-            Diagnostic::warning(
-                DiagnosticCode::ValueOutOfRange,
-                comparison.reason.map_or_else(
-                    || {
-                        format!(
-                            "measured LRA differs from target by {:.2} LU",
-                            comparison.deviation_lu.expect("measured deviation")
-                        )
-                    },
-                    str::to_owned,
-                ),
-            )
-            .with_path("meta.master.target_lra_lu"),
-        );
-    }
-    if let (Some(master), Some(measurement)) = (score_master, measurements.mp3_measurement.as_ref())
+    diagnostics.extend(target_warnings);
+    if let (Some(target), Some(measurement)) = (target, mp3_measurement.as_ref())
         && let Some(mp3_true_peak_db) = measurement.true_peak_db
-        && let Some(warning) = mp3_true_peak_warning(mp3_true_peak_db, master.true_peak_db)
+        && let Some(warning) = mp3_true_peak_warning(mp3_true_peak_db, target.true_peak_db)
     {
         diagnostics.push(warning);
     }
@@ -1840,10 +1686,6 @@ fn execute_render_score(args: &RenderScoreArgs) -> Result<ScoreRenderReport, Cli
         channels: mix_audio.channels.len(),
         frames: mix_audio.frames(),
         output: args.output.to_string_lossy().into_owned(),
-        premaster_output: args
-            .premaster_output
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned()),
         mp3_output: args
             .mp3_output
             .as_ref()
@@ -1859,12 +1701,10 @@ fn execute_render_score(args: &RenderScoreArgs) -> Result<ScoreRenderReport, Cli
             .map(|path| path.to_string_lossy().into_owned()),
         parts: part_reports,
         sections: section_analysis,
-        mix_analysis,
-        output_analysis: measurements.analysis,
-        mix_loudness,
-        output_loudness: measurements.loudness,
+        analysis,
+        loudness,
         master: master_report,
-        mp3_measurement: measurements.mp3_measurement,
+        mp3_measurement,
         diagnostics,
     };
     Ok(report)
@@ -1888,22 +1728,14 @@ fn run_render_score(args: &RenderScoreArgs) -> ExitCode {
         if let Some(mp3_output) = &report.mp3_output {
             println!("created {mp3_output}");
         }
-        if let Some(premaster) = &report.premaster_output {
-            println!("created premaster {premaster}");
-        }
         if let Some(trace_output) = &report.trace_output {
             println!("created trace {trace_output}");
         }
-        for (label, loudness) in [
-            ("mix loudness", &report.mix_loudness),
-            ("output loudness", &report.output_loudness),
-        ] {
-            if let Some(loudness) = loudness {
-                println!(
-                    "{label}: {}",
-                    serde_json::to_string(loudness).expect("loudness serializes")
-                );
-            }
+        if let Some(loudness) = &report.loudness {
+            println!(
+                "loudness: {}",
+                serde_json::to_string(loudness).expect("loudness serializes")
+            );
         }
         if args.analyze {
             println!("part loudness (Integrated LUFS / True Peak dBTP):");
@@ -1942,15 +1774,10 @@ fn run_render_score(args: &RenderScoreArgs) -> ExitCode {
                 "master target: {:.1} LUFS, {:.2} dBTP",
                 master.target.integrated_lufs, master.target.true_peak_db
             );
-            print_loudness_measurement("master input", &master.input);
-            print_loudness_measurement("master output", &master.output);
+            print_loudness_measurement("master measured", &master.measured);
             println!(
                 "master deviation: {:+.1} LUFS, {:+.2} dBTP",
                 master.deviation.integrated_lufs, master.deviation.true_peak_db
-            );
-            println!(
-                "master gain: input {:.2} dB, output {:.2} dB ({} attempts)",
-                master.input_gain_db, master.output_gain_db, master.attempts
             );
         }
         if let Some(measurement) = &report.mp3_measurement {
@@ -2045,7 +1872,7 @@ fn ffmpeg_failure(error: FfmpegError) -> CliFailure {
             diagnostics: vec![
                 Diagnostic::error(
                     DiagnosticCode::RenderError,
-                    "FFmpeg is required for loudness analysis, Score mastering or MP3 output",
+                    "FFmpeg is required for loudness analysis or MP3 output",
                 )
                 .with_detail("install ffmpeg and make it available on PATH"),
             ],
@@ -2069,11 +1896,7 @@ struct ScoreRenderReport {
     frames: usize,
     output: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    premaster_output: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mix_loudness: Option<LoudnessAnalysis>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output_loudness: Option<LoudnessAnalysis>,
+    loudness: Option<LoudnessAnalysis>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mp3_output: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2084,9 +1907,7 @@ struct ScoreRenderReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     sections: Option<Vec<SectionAnalysisReport>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    mix_analysis: Option<AudioAnalysis>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output_analysis: Option<AudioAnalysis>,
+    analysis: Option<AudioAnalysis>,
     #[serde(skip_serializing_if = "Option::is_none")]
     master: Option<MasterReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2497,43 +2318,6 @@ fn slice_rendered_audio(audio: &RenderedAudio, start: usize, end: usize) -> Rend
     }
 }
 
-fn analyze_output_wav(path: &Path, sample_rate: u32) -> Result<AudioAnalysis, CliFailure> {
-    let prepared =
-        prepare_audio_file(path, f64::from(sample_rate)).map_err(|error| CliFailure {
-            code: 3,
-            diagnostics: vec![
-                Diagnostic::error(
-                    DiagnosticCode::AssetDecodeFailed,
-                    "could not read output WAV for analysis",
-                )
-                .with_path(path.to_string_lossy())
-                .with_detail(error.to_string()),
-            ],
-        })?;
-    let channels = match prepared.channels {
-        PreparedAudioChannels::Stereo { left, right } => vec![left.to_vec(), right.to_vec()],
-        PreparedAudioChannels::Mono { .. } => {
-            return Err(CliFailure {
-                code: 3,
-                diagnostics: vec![
-                    Diagnostic::error(
-                        DiagnosticCode::RenderError,
-                        "output WAV for analysis must be stereo",
-                    )
-                    .with_path(path.to_string_lossy()),
-                ],
-            });
-        }
-    };
-    analyze_audio(
-        &RenderedAudio {
-            sample_rate,
-            channels,
-        },
-        None,
-    )
-}
-
 fn note_frequency_hz(note: u8) -> f32 {
     440.0_f32 * 2.0_f32.powf((f32::from(note) - 69.0) / 12.0)
 }
@@ -2752,7 +2536,7 @@ pub(crate) fn render_note_report(
 }
 
 #[cfg(test)]
-mod mastering_tests {
+mod score_tests {
     use super::*;
 
     #[test]
@@ -2817,11 +2601,11 @@ mod mastering_tests {
             assert_eq!(input.frames, 1);
             assert_eq!(input.sample_rate, 44_100.0);
             match input.channels {
-                PreparedAudioChannels::Mono { samples } => {
+                sonalloy_core::PreparedAudioChannels::Mono { samples } => {
                     assert_eq!(channels, 1);
                     assert_eq!(samples.as_ref(), [0.0]);
                 }
-                PreparedAudioChannels::Stereo { left, right } => {
+                sonalloy_core::PreparedAudioChannels::Stereo { left, right } => {
                     assert_eq!(channels, 2);
                     assert_eq!(left.as_ref(), [0.0]);
                     assert_eq!(right.as_ref(), [0.0]);
@@ -2856,9 +2640,9 @@ mod mastering_tests {
         let selection = resolve_score_selection(&plan, &args).expect("bar range resolves");
         performance::select_range(
             &mut plan,
-            selection.render_start_tick,
-            selection.end_tick,
-            selection.output_start_tick,
+            selection.render_start,
+            selection.end,
+            selection.output_start,
         )
         .expect("partial range applies");
         let tail_frames =
@@ -2919,10 +2703,7 @@ mod mastering_tests {
         args.section = Some("phrase".to_owned());
         args.occurrence = Some(3);
         let selection = resolve_score_selection(&plan, &args).expect("third form entry");
-        assert_eq!(
-            (selection.output_start_tick, selection.end_tick),
-            (3_840, 5_760)
-        );
+        assert_eq!((selection.output_start, selection.end), (3_840, 5_760));
 
         args.occurrence = Some(2);
         assert!(resolve_score_selection(&plan, &args).is_err());
@@ -2931,10 +2712,7 @@ mod mastering_tests {
 
         args.section = Some("bridge".to_owned());
         let selection = resolve_score_selection(&plan, &args).expect("unique section");
-        assert_eq!(
-            (selection.output_start_tick, selection.end_tick),
-            (1_920, 3_840)
-        );
+        assert_eq!((selection.output_start, selection.end), (1_920, 3_840));
     }
 
     #[test]
@@ -2991,7 +2769,7 @@ mod mastering_tests {
     }
 
     #[test]
-    fn part_pan_positions_stems_and_premaster_consistently() {
+    fn part_pan_positions_stems_and_mix_consistently() {
         let directory = tempfile::tempdir().expect("directory");
         let (definition, mut args) = fixture(directory.path());
         let samples = |path: &Path| {
@@ -3017,16 +2795,10 @@ mod mastering_tests {
             let stems_dir = directory.path().join(format!("stems-{label}"));
             args.stems_dir = Some(stems_dir.clone());
             args.output = directory.path().join(format!("final-{label}.wav"));
-            args.premaster_output = Some(directory.path().join(format!("premaster-{label}.wav")));
             assert_eq!(run_render_score(&args), ExitCode::SUCCESS);
             let stem = samples(&stems_dir.join("bass.wav"));
-            let premaster = samples(args.premaster_output.as_deref().expect("premaster path"));
             let final_wav = samples(&args.output);
-            assert_eq!(stem, premaster, "stem and premaster share the panned audio");
-            assert_eq!(
-                stem, final_wav,
-                "final mix matches the stem without mastering"
-            );
+            assert_eq!(stem, final_wav, "stem and mix share the panned audio");
             stems.push((pan, stem));
         }
         let (absent, center, left, right) = (
@@ -3065,51 +2837,6 @@ mod mastering_tests {
         );
     }
 
-    #[test]
-    fn mp3_render_measures_within_the_configured_limit() {
-        if std::process::Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_err()
-        {
-            return;
-        }
-        let directory = tempfile::tempdir().expect("directory");
-        let (mut definition, mut args) = fixture(directory.path());
-        args.mp3_output = Some(directory.path().join("master.mp3"));
-        let measure = |definition: &serde_json::Value, args: &mut RenderScoreArgs| {
-            std::fs::write(
-                &args.score,
-                serde_json::to_string_pretty(definition).expect("score YAML"),
-            )
-            .expect("score");
-            let report = execute_render_score(args).expect("render succeeds");
-            let peak = report
-                .mp3_measurement
-                .as_ref()
-                .expect("MP3 is measured")
-                .true_peak_db
-                .expect("MP3 true peak");
-            let warned = report.diagnostics.iter().any(|diagnostic| {
-                diagnostic.path.as_deref() == Some("meta.master.max_true_peak_db")
-            });
-            (peak, warned)
-        };
-
-        definition["meta"]["master"] = serde_json::json!({"target_lufs":-11,"max_true_peak_db":-9});
-        let (peak, warned) = measure(&definition, &mut args);
-        assert!(!warned, "limited output at {peak} dBTP must not warn");
-        assert!(
-            peak <= -9.0,
-            "the limiter pins the output just below the ceiling"
-        );
-
-        definition["meta"]["master"] = serde_json::json!({"target_lufs":-30,"max_true_peak_db":-3});
-        let (peak, warned) = measure(&definition, &mut args);
-        assert!(!warned, "quiet output at {peak} dBTP must not warn");
-        assert!(peak < -3.0);
-    }
-
     fn fixture(directory: &Path) -> (serde_json::Value, RenderScoreArgs) {
         let instrument = directory.join("instrument.json");
         std::fs::write(
@@ -3142,12 +2869,10 @@ mod mastering_tests {
             parts: Vec::new(),
             mutes: Vec::new(),
             preroll_bars: 0,
-            apply_master: false,
             sample_rate: 48000,
             block_size: 257,
             tail: 0.2,
             stems_dir: Some(directory.join("stems")),
-            premaster_output: Some(directory.join("premaster.wav")),
             mp3_output: None,
             analyze: false,
             output: directory.join("final.wav"),
@@ -3216,9 +2941,9 @@ mod mastering_tests {
         let selection = resolve_score_selection(&plan, &args).expect("range resolves");
         performance::select_range(
             &mut plan,
-            selection.render_start_tick,
-            selection.end_tick,
-            selection.output_start_tick,
+            selection.render_start,
+            selection.end,
+            selection.output_start,
         )
         .expect("range applies");
         let partial = render_score_mix(&plan, &args, tail_frames)
@@ -3235,10 +2960,9 @@ mod mastering_tests {
     }
 
     #[test]
-    fn premaster_applies_mix_gain_and_fade_and_survives_master_failure() {
+    fn loudness_target_is_reported_without_changing_the_mix() {
         let directory = tempfile::tempdir().expect("directory");
         let (mut definition, mut args) = fixture(directory.path());
-
         assert_eq!(run_render_score(&args), ExitCode::SUCCESS);
         let samples = |path: &Path| {
             hound::WavReader::open(path)
@@ -3247,57 +2971,41 @@ mod mastering_tests {
                 .map(|sample| sample.expect("sample"))
                 .collect::<Vec<_>>()
         };
-        let premaster = samples(args.premaster_output.as_deref().expect("premaster path"));
-        assert_eq!(premaster, samples(&args.output));
+        let mix = samples(&args.output);
         let stem = samples(&args.stems_dir.as_ref().expect("stems").join("bass.wav"));
         let active = stem
             .iter()
             .position(|sample| sample.abs() > 0.001)
             .expect("audible stem");
-        assert!((premaster[active] - stem[active]).abs() < 1.0e-6);
-        assert!(premaster.last().expect("fade endpoint").abs() < f32::EPSILON);
+        assert!((mix[active] - stem[active]).abs() < 1.0e-6);
+        assert!(mix.last().expect("fade endpoint").abs() < f32::EPSILON);
 
-        if std::process::Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_err()
-        {
-            return;
-        }
-        definition["meta"]["master"] =
-            serde_json::json!({"target_lufs":-9,"max_true_peak_db":-1,"target_lra_lu":7});
+        definition["meta"]["master"] = serde_json::json!({"target_lufs":-5,"max_true_peak_db":-9});
         std::fs::write(
             &args.score,
             serde_json::to_string_pretty(&definition).expect("score YAML"),
         )
         .expect("score");
-        args.analyze = true;
-        assert_eq!(run_render_score(&args), ExitCode::SUCCESS);
-        let measurement =
-            performance::measure_loudness(&args.output).expect("master output measurement");
-        assert!((measurement.integrated_lufs.expect("LUFS") + 9.0).abs() <= 0.5);
-        assert!(measurement.true_peak_db.expect("true peak") <= -1.0);
-        assert_eq!(
-            premaster,
-            samples(args.premaster_output.as_deref().expect("premaster path"))
+        let report = execute_render_score(&args).expect("render succeeds");
+
+        assert_eq!(samples(&args.output), mix);
+        assert!(
+            report.diagnostics.iter().any(|diagnostic| {
+                diagnostic
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| path.starts_with("meta.master"))
+            }),
+            "the missed target is reported"
         );
-        definition["instruments"]["bass"]["gain_db"] = (-1000).into();
-        std::fs::write(
-            &args.score,
-            serde_json::to_string_pretty(&definition).expect("silent score"),
-        )
-        .expect("score");
+
         std::fs::write(&args.output, b"existing completed output").expect("existing output");
+        args.mp3_output = Some(directory.path().join("missing").join("mix.mp3"));
 
         assert_ne!(run_render_score(&args), ExitCode::SUCCESS);
         assert_eq!(
             std::fs::read(&args.output).expect("existing output retained"),
             b"existing completed output"
-        );
-        assert!(
-            samples(args.premaster_output.as_deref().expect("premaster path"))
-                .iter()
-                .all(|sample| sample.abs() < f32::EPSILON)
         );
     }
 }
