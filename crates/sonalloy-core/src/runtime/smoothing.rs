@@ -160,7 +160,16 @@ impl ExponentialSmoother {
 }
 
 /// Frames over which a nonlinear control is rendered as one linear segment.
-pub(crate) const CONTROL_SEGMENT_FRAMES: usize = 4;
+const CONTROL_SEGMENT_FRAMES: usize = 4;
+
+/// Frames from an absolute position to the next multiple of the control quantum.
+pub(crate) fn frames_to_grid(absolute_frame: u64, quantum_frames: usize) -> usize {
+    debug_assert!(quantum_frames > 0);
+    let quantum = quantum_frames as u64;
+    #[allow(clippy::cast_possible_truncation)]
+    let to_grid = (quantum - absolute_frame % quantum) as usize;
+    to_grid
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LinearSegment {
@@ -182,6 +191,9 @@ impl LinearSegment {
         if self.consumed == 0 {
             return self.start;
         }
+        if self.consumed == CONTROL_SEGMENT_FRAMES {
+            return self.end;
+        }
         #[allow(clippy::cast_precision_loss)]
         let position = self.consumed as f32 / CONTROL_SEGMENT_FRAMES as f32;
         self.start + (self.end - self.start) * position
@@ -190,19 +202,21 @@ impl LinearSegment {
 
 /// Renders a nonlinear control as a chain of fixed-length linear segments.
 ///
-/// Segments are created only after the previous one is fully consumed, so a
-/// block boundary that cuts a segment does not create a new knot.
+/// Each [`Self::span`] call consumes frames within a single open segment so
+/// callers must bound `frames` by [`Self::remaining`] (or
+/// [`CONTROL_SEGMENT_FRAMES`] when no segment is open) and never cross a
+/// segment knot.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct SpanSegmenter {
+struct SpanSegmenter {
     segment: Option<LinearSegment>,
 }
 
 impl SpanSegmenter {
-    pub(crate) fn reset(&mut self) {
+    fn reset(&mut self) {
         self.segment = None;
     }
 
-    pub(crate) fn current(&self) -> Option<f32> {
+    fn current(&self) -> Option<f32> {
         self.segment.map(|segment| segment.current())
     }
 
@@ -211,31 +225,19 @@ impl SpanSegmenter {
             .map(|segment| CONTROL_SEGMENT_FRAMES - segment.consumed)
     }
 
-    pub(crate) fn span(
-        &mut self,
-        frames: usize,
-        mut next_segment: impl FnMut() -> (f32, f32),
-    ) -> (f32, f32) {
+    fn span(&mut self, frames: usize, next_segment: impl FnOnce() -> (f32, f32)) -> (f32, f32) {
         debug_assert!(frames > 0);
-        let start = self
+        let segment = self
             .segment
-            .get_or_insert_with(|| LinearSegment::new(next_segment()))
-            .current();
-        let mut value = start;
-        let mut remaining = frames;
-        while remaining > 0 {
-            let segment = self
-                .segment
-                .get_or_insert_with(|| LinearSegment::new(next_segment()));
-            let consume = (CONTROL_SEGMENT_FRAMES - segment.consumed).min(remaining);
-            segment.consumed += consume;
-            remaining -= consume;
-            value = segment.current();
-            if segment.consumed == CONTROL_SEGMENT_FRAMES {
-                self.segment = None;
-            }
+            .get_or_insert_with(|| LinearSegment::new(next_segment()));
+        debug_assert!(frames <= CONTROL_SEGMENT_FRAMES - segment.consumed);
+        let start = segment.current();
+        segment.consumed += frames;
+        let end = segment.current();
+        if segment.consumed == CONTROL_SEGMENT_FRAMES {
+            self.segment = None;
         }
-        (start, value)
+        (start, end)
     }
 }
 

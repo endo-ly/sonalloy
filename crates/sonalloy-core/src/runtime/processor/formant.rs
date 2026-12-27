@@ -17,6 +17,7 @@ pub(crate) struct FormantProcessorRuntime {
     topology: FormantTopologyDefinition,
     left: [SvfFilter; FORMANT_BANDS],
     right: [SvfFilter; FORMANT_BANDS],
+    cached_settings: Option<CachedSettings>,
 }
 
 #[derive(Clone, Copy)]
@@ -24,6 +25,71 @@ struct Settings {
     coefficients: [SvfCoefficients; FORMANT_BANDS],
     gains: [f32; FORMANT_BANDS],
     output_gain: f32,
+}
+
+#[derive(Clone, Copy)]
+struct CachedSettings {
+    position_bits: u32,
+    shift_cents_bits: u32,
+    throat_bits: u32,
+    settings: Settings,
+}
+
+struct VaryingParams {
+    vowel_position: ValueSpan,
+    formant_shift: ValueSpan,
+    throat: ValueSpan,
+    frames: usize,
+    constant_shift: Option<f32>,
+    constant_bandwidth_scale: Option<f32>,
+}
+
+impl VaryingParams {
+    fn new(
+        vowel_position: ValueSpan,
+        formant_shift: ValueSpan,
+        throat: ValueSpan,
+        frames: usize,
+    ) -> Self {
+        Self {
+            vowel_position,
+            formant_shift,
+            throat,
+            frames,
+            constant_shift: formant_shift
+                .is_constant()
+                .then(|| crate::compiler::cents_to_ratio(formant_shift.start)),
+            constant_bandwidth_scale: throat
+                .is_constant()
+                .then(|| 2.0_f32.powf(2.0 * (throat.start - 0.5))),
+        }
+    }
+
+    fn resolve(
+        &self,
+        runtime: &mut FormantProcessorRuntime,
+        index: usize,
+    ) -> Result<Settings, ProcessError> {
+        let position = span_value_at(self.vowel_position, index, self.frames);
+        let shift_cents = span_value_at(self.formant_shift, index, self.frames);
+        let throat_value = span_value_at(self.throat, index, self.frames);
+        runtime.resolve_settings(
+            position,
+            shift_cents,
+            throat_value,
+            self.constant_shift,
+            self.constant_bandwidth_scale,
+        )
+    }
+}
+
+#[inline]
+fn span_value_at(span: ValueSpan, index: usize, frames: usize) -> f32 {
+    if span.is_constant() {
+        span.start
+    } else {
+        span.value_at(index, frames)
+    }
 }
 
 impl FormantProcessorRuntime {
@@ -41,6 +107,7 @@ impl FormantProcessorRuntime {
             topology,
             left: [SvfFilter::default(); FORMANT_BANDS],
             right: [SvfFilter::default(); FORMANT_BANDS],
+            cached_settings: None,
         })
     }
 
@@ -54,15 +121,20 @@ impl FormantProcessorRuntime {
     ) -> Result<(), ProcessError> {
         let frames = buffer.len();
         let constant = self.constant_settings(vowel_position, formant_shift, throat)?;
+        if frames == 0 {
+            return Ok(());
+        }
+        if let Some(settings) = constant {
+            for (index, sample) in buffer.iter_mut().enumerate() {
+                let input = *sample;
+                let wet = process_channel(self.topology, &settings, input, &mut self.left)?;
+                *sample = mix_sample(input, wet, mix.value_at(index, frames))?;
+            }
+            return Ok(());
+        }
+        let params = VaryingParams::new(vowel_position, formant_shift, throat, frames);
         for (index, sample) in buffer.iter_mut().enumerate() {
-            let settings = match constant {
-                Some(settings) => settings,
-                None => self.settings(
-                    vowel_position.value_at(index, frames),
-                    formant_shift.value_at(index, frames),
-                    throat.value_at(index, frames),
-                )?,
-            };
+            let settings = params.resolve(self, index)?;
             let input = *sample;
             let wet = process_channel(self.topology, &settings, input, &mut self.left)?;
             *sample = mix_sample(input, wet, mix.value_at(index, frames))?;
@@ -84,15 +156,26 @@ impl FormantProcessorRuntime {
         }
         let frames = left.len();
         let constant = self.constant_settings(vowel_position, formant_shift, throat)?;
+        if frames == 0 {
+            return Ok(());
+        }
+        if let Some(settings) = constant {
+            for index in 0..frames {
+                let left_input = left[index];
+                let right_input = right[index];
+                let wet_left =
+                    process_channel(self.topology, &settings, left_input, &mut self.left)?;
+                let wet_right =
+                    process_channel(self.topology, &settings, right_input, &mut self.right)?;
+                let mix = mix.value_at(index, frames);
+                left[index] = mix_sample(left_input, wet_left, mix)?;
+                right[index] = mix_sample(right_input, wet_right, mix)?;
+            }
+            return Ok(());
+        }
+        let params = VaryingParams::new(vowel_position, formant_shift, throat, frames);
         for index in 0..frames {
-            let settings = match constant {
-                Some(settings) => settings,
-                None => self.settings(
-                    vowel_position.value_at(index, frames),
-                    formant_shift.value_at(index, frames),
-                    throat.value_at(index, frames),
-                )?,
-            };
+            let settings = params.resolve(self, index)?;
             let left_input = left[index];
             let right_input = right[index];
             let wet_left = process_channel(self.topology, &settings, left_input, &mut self.left)?;
@@ -112,37 +195,57 @@ impl FormantProcessorRuntime {
         for state in &mut self.right {
             state.reset();
         }
+        self.cached_settings = None;
     }
 
     fn constant_settings(
-        &self,
+        &mut self,
         vowel_position: ValueSpan,
         formant_shift: ValueSpan,
         throat: ValueSpan,
     ) -> Result<Option<Settings>, ProcessError> {
         if vowel_position.is_constant() && formant_shift.is_constant() && throat.is_constant() {
-            self.settings(vowel_position.start, formant_shift.start, throat.start)
-                .map(Some)
+            self.resolve_settings(
+                vowel_position.start,
+                formant_shift.start,
+                throat.start,
+                None,
+                None,
+            )
+            .map(Some)
         } else {
             Ok(None)
         }
     }
 
-    fn settings(
-        &self,
+    fn resolve_settings(
+        &mut self,
         position: f32,
         shift_cents: f32,
         throat: f32,
+        constant_shift: Option<f32>,
+        constant_bandwidth_scale: Option<f32>,
     ) -> Result<Settings, ProcessError> {
         if !position.is_finite() || !shift_cents.is_finite() || !throat.is_finite() {
             return Err(ProcessError::non_finite());
         }
+        let position_bits = position.to_bits();
+        let shift_cents_bits = shift_cents.to_bits();
+        let throat_bits = throat.to_bits();
+        if let Some(cached) = self.cached_settings
+            && cached.position_bits == position_bits
+            && cached.shift_cents_bits == shift_cents_bits
+            && cached.throat_bits == throat_bits
+        {
+            return Ok(cached.settings);
+        }
         let (first, second, mix) = profile_pair(&self.profiles, position)?;
-        let shift = crate::compiler::cents_to_ratio(shift_cents);
+        let shift = constant_shift.unwrap_or_else(|| crate::compiler::cents_to_ratio(shift_cents));
         if !shift.is_finite() || shift <= 0.0 {
             return Err(ProcessError::InvalidFrequency);
         }
-        let bandwidth_scale = 2.0_f32.powf(2.0 * (throat - 0.5));
+        let bandwidth_scale =
+            constant_bandwidth_scale.unwrap_or_else(|| 2.0_f32.powf(2.0 * (throat - 0.5)));
         let mut settings = Settings {
             coefficients: [SvfCoefficients::default(); FORMANT_BANDS],
             gains: [0.0; FORMANT_BANDS],
@@ -203,6 +306,12 @@ impl FormantProcessorRuntime {
         } else {
             settings.output_gain = db_to_linear(-CASCADE_GAIN);
         }
+        self.cached_settings = Some(CachedSettings {
+            position_bits,
+            shift_cents_bits,
+            throat_bits,
+            settings,
+        });
         Ok(settings)
     }
 }

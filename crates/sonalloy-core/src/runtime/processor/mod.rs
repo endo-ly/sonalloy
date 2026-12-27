@@ -179,7 +179,7 @@ enum LayerProcessorRuntime {
     LadderFilter(Box<LadderFilterRuntime>),
     Drive(Box<DriveRuntime>),
     Eq(Box<EqRuntime>),
-    Formant(FormantProcessorRuntime),
+    Formant(Box<FormantProcessorRuntime>),
     Resonator(ResonatorRuntime),
     Bitcrusher(BitcrusherRuntime),
 }
@@ -230,9 +230,9 @@ impl LayerProcessorChain {
                 CompiledProcessorKind::Formant(value) => {
                     #[allow(clippy::cast_possible_truncation)]
                     let sample_rate = spec.sample_rate as f32;
-                    runtime.push(LayerProcessorRuntime::Formant(
+                    runtime.push(LayerProcessorRuntime::Formant(Box::new(
                         FormantProcessorRuntime::new(&value.profiles, sample_rate, value.topology)?,
-                    ));
+                    )));
                 }
                 CompiledProcessorKind::Bitcrusher(value) => {
                     runtime.push(LayerProcessorRuntime::Bitcrusher(BitcrusherRuntime::new(
@@ -756,7 +756,7 @@ enum StereoProcessorRuntime {
     LadderFilter(Box<LadderFilterRuntime>),
     Drive(Box<DriveRuntime>),
     Eq(Box<EqRuntime>),
-    Formant(FormantProcessorRuntime),
+    Formant(Box<FormantProcessorRuntime>),
     Resonator(ResonatorRuntime),
     Chorus(ChorusRuntime),
     Flanger(FlangerRuntime),
@@ -820,9 +820,9 @@ impl StereoProcessorChain {
                 CompiledProcessorKind::Formant(value) => {
                     #[allow(clippy::cast_possible_truncation)]
                     let sample_rate = spec.sample_rate as f32;
-                    runtime.push(StereoProcessorRuntime::Formant(
+                    runtime.push(StereoProcessorRuntime::Formant(Box::new(
                         FormantProcessorRuntime::new(&value.profiles, sample_rate, value.topology)?,
-                    ));
+                    )));
                 }
                 CompiledProcessorKind::Chorus(value) => {
                     runtime.push(StereoProcessorRuntime::Chorus(ChorusRuntime::new(value)?));

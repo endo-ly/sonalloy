@@ -188,17 +188,19 @@ impl<const N: usize> Halfband2x<N> {
 
     fn upsample_slice(&mut self, input: &[f32], output: &mut [f32]) {
         debug_assert_eq!(output.len(), input.len() * 2);
-        for (index, sample) in input.iter().enumerate() {
+        let (pairs, _) = output.as_chunks_mut::<2>();
+        for (sample, [even_out, odd_out]) in input.iter().zip(pairs.iter_mut()) {
             let (even, odd) = self.upsample(*sample);
-            output[index * 2] = even;
-            output[index * 2 + 1] = odd;
+            *even_out = even;
+            *odd_out = odd;
         }
     }
 
     fn downsample_slice(&mut self, input: &[f32], output: &mut [f32]) {
         debug_assert_eq!(input.len(), output.len() * 2);
-        for (index, sample) in output.iter_mut().enumerate() {
-            *sample = self.downsample(input[index * 2], input[index * 2 + 1]);
+        let (pairs, _) = input.as_chunks::<2>();
+        for (&[even, odd], sample) in pairs.iter().zip(output.iter_mut()) {
+            *sample = self.downsample(even, odd);
         }
     }
 }
@@ -247,54 +249,31 @@ impl MonoOversampler {
     where
         F: FnMut(&mut [f32], usize),
     {
-        let mut input = [0.0_f32; OVERSAMPLER_CHUNK_FRAMES];
         let mut offset = 0;
-        while offset < buffer.len() {
-            let chunk = (buffer.len() - offset).min(OVERSAMPLER_CHUNK_FRAMES);
-            input[..chunk].copy_from_slice(&buffer[offset..offset + chunk]);
-            self.process_chunk(
-                &input[..chunk],
-                &mut buffer[offset..offset + chunk],
-                &mut process_os,
-                offset,
-            );
-            offset += chunk;
-        }
-    }
-
-    fn process_chunk<F>(
-        &mut self,
-        input_chunk: &[f32],
-        output_chunk: &mut [f32],
-        process_os: &mut F,
-        offset: usize,
-    ) where
-        F: FnMut(&mut [f32], usize),
-    {
-        let chunk = input_chunk.len();
-        match self.factor {
-            OversamplingFactor::None => {
-                output_chunk.copy_from_slice(input_chunk);
-                process_os(output_chunk, offset);
+        for chunk in buffer.chunks_mut(OVERSAMPLER_CHUNK_FRAMES) {
+            let len = chunk.len();
+            match self.factor {
+                OversamplingFactor::None => {
+                    process_os(chunk, offset);
+                }
+                OversamplingFactor::X2 => {
+                    self.stage1
+                        .upsample_slice(chunk, &mut self.buf_2x[..len * 2]);
+                    process_os(&mut self.buf_2x[..len * 2], offset);
+                    self.stage1.downsample_slice(&self.buf_2x[..len * 2], chunk);
+                }
+                OversamplingFactor::X4 => {
+                    self.stage1
+                        .upsample_slice(chunk, &mut self.buf_2x[..len * 2]);
+                    self.stage2
+                        .upsample_slice(&self.buf_2x[..len * 2], &mut self.buf_4x[..len * 4]);
+                    process_os(&mut self.buf_4x[..len * 4], offset);
+                    self.stage2
+                        .downsample_slice(&self.buf_4x[..len * 4], &mut self.buf_2x[..len * 2]);
+                    self.stage1.downsample_slice(&self.buf_2x[..len * 2], chunk);
+                }
             }
-            OversamplingFactor::X2 => {
-                self.stage1
-                    .upsample_slice(input_chunk, &mut self.buf_2x[..chunk * 2]);
-                process_os(&mut self.buf_2x[..chunk * 2], offset);
-                self.stage1
-                    .downsample_slice(&self.buf_2x[..chunk * 2], output_chunk);
-            }
-            OversamplingFactor::X4 => {
-                self.stage1
-                    .upsample_slice(input_chunk, &mut self.buf_2x[..chunk * 2]);
-                self.stage2
-                    .upsample_slice(&self.buf_2x[..chunk * 2], &mut self.buf_4x[..chunk * 4]);
-                process_os(&mut self.buf_4x[..chunk * 4], offset);
-                self.stage2
-                    .downsample_slice(&self.buf_4x[..chunk * 4], &mut self.buf_2x[..chunk * 2]);
-                self.stage1
-                    .downsample_slice(&self.buf_2x[..chunk * 2], output_chunk);
-            }
+            offset += len;
         }
     }
 

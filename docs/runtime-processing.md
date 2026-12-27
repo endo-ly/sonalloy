@@ -159,14 +159,14 @@ PortamentoはConnected TransitionとHeld Noteへの復帰にだけ適用され�
 |---|---|
 | **Base Parameter** | Descriptorで変換したControl値をParameter Smootherへ入れ、各ParameterのSmoothing時間を時定数とする1次IIRでTargetへ近づける。Exponential Smoothingは4 Frameの線形Segmentとして描画するため、Blockの分割方法によらず同じSample値になる |
 | **Route** | 同じTargetについてDefinition順に、Curve後のSourceへDepthを掛けて加算する。`depth_control: "mod_wheel"`があるRouteは、さらに共有Mod Wheelを倍率として使う。Linear TargetはNative Domain、Log2 TargetはOctave Domainで合計し、Targetの定義域に従って適用する |
-| **Parameter Span** | 最大32 Frame単位で全Voiceへ同じ値を渡す。高速なLFO、短いModulation Envelope、Envelope Follower、32 Frame以下のStep、動作中のParameter Smoothing、Analog Driftがあるときは4 Frame単位へ細分化する。Span境界とAnalog Driftの評価点は絶対Frame位置の4 Frame格子に整列する |
+| **Parameter Span** | 最大32 Frame単位で全Voiceへ同じ値を渡す。高速なLFO、短いModulation Envelope、Envelope Follower、32 Frame以下のStep、動作中のParameter Smoothingがあるときは4 Frame単位へ細分化する。量子化境界は絶対Frame位置の格子に整列する |
 | **Sourceの所属** | `velocity`・`key_tracking`・LFO・Modulation Envelope・Random・MSEG・Step・Sample & Hold・Smooth RandomはVoiceごと。Pitch Bend・Mod Wheel・Aftertouch・Macro・Beat Phase・Bar Phaseは全Voiceで共有するInstrument Source |
 | **Note Off伝播** | Layer ADSR・Operator ADSR・Modulation Envelopeへ伝える。LFOとRandomはVoiceの終了まで保持し、終了時に初期値へ戻す |
 | **Reset** | Base Parameter、Macro、Vector Axis、External Control、Held Note、Portamentoを定義の初期状態へ戻す |
 
 ### Analog Drift
 
-`analog_drift`を指定すると、Voiceごとに決定論的なPitchとFilterの揺らぎを加えます。`seed`、`voice_slot`、`note_id`、Channelから作る乱数を`rate_hz`で補間し、`pitch_cents`をLayer Tuningへ、`filter_cents`をFilter系ProcessorのCutoffへ乗算します。Driftは絶対4 Frame格子で評価し、その4 Frame区間では一定値として適用するため、Blockの分割方法によらず同じSample値になります。
+`analog_drift`を指定すると、Voiceごとに決定論的なPitchとFilterの揺らぎを加えます。`seed`、`voice_slot`、`note_id`、Channelから作る乱数を`rate_hz`で補間し、`pitch_cents`をLayer Tuningへ、`filter_cents`をFilter系ProcessorのCutoffへ乗算します。Driftは絶対32 Frame格子で評価し、その32 Frame区間では一定値として適用するため、Blockの分割方法によらず同じSample値になります。
 
 ### LFO位相モード
 
@@ -221,7 +221,7 @@ Publish後は、新しいNoteがActive Generationで始まり、すでに発音�
 
 Retired Generationは、VoiceとHeld Noteがなくなるまで処理対象に残ります。旧Global Processorを含む不要なResourceは`take_reclaimable`でControl側へ移し、Audio CallbackでHeap Freeを発生させずに破棄します。Live Generationは最大8世代です。上限、ProcessSpec、入力Bus、または固定Latencyの条件を満たさないPublishは現行Runtimeを維持したまま失敗します。
 
-Global ProcessorはInstrument全体に1組だけ存在します。Voice Sum後の各共通Spanで、そのSpanのActive GenerationのGlobal Targetを評価してからGlobal Chainへ渡します。共通SpanはEvent境界、量子化境界（通常32 Frame、高速変調時4 Frame）、Parameter Rampの終端、Transport境界で決まり、Retired Generationが存在する間もこの順序を保ちます。
+Global ProcessorはInstrument全体に1組だけ存在します。Voice Sum後の各共通Spanで、そのSpanのActive GenerationのGlobal Targetを評価してからGlobal Chainへ渡します。共通SpanはEvent境界、量子化境界（通常32 Frame、高速変調時4 Frame）、Parameter Rampの終端、`free_run` Triangle LFOの頂点境界、Transport境界で決まり、Retired Generationが存在する間もこの順序を保ちます。
 
 Global Processorの構成変更は5msのEqual-power Crossfadeで切り替えます。切替中の再PublishはTransition Busyとなるため、FrontendはPrepared Updateを保持して切替完了後に再試行します。Crossfade中はOld / New Global Chainをそれぞれ同じSpanへ適用し、Span内の進行位置で混ぜます。Reported LatencyまたはExternal Input Channel数が変わるUpdateはLive Publishせず、Streamの再ActivateとHost側のLatency / Bus更新が必要です。
 

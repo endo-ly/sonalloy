@@ -22,6 +22,12 @@ struct ResonatorChannel {
     reader: FractionalDelayReader,
     damping_state: f32,
     dc_blocker: DcBlocker,
+    cached_delay_frequency: f32,
+    cached_delay_damping_coefficient: f32,
+    cached_delay_frames: f32,
+    cached_feedback_decay: f32,
+    cached_feedback_frequency: f32,
+    cached_feedback: f32,
 }
 
 impl ResonatorRuntime {
@@ -113,6 +119,12 @@ impl ResonatorChannel {
             reader: FractionalDelayReader::new(DelayInterpolationMode::Thiran1),
             damping_state: 0.0,
             dc_blocker: DcBlocker::new(f64::from(sample_rate), LOOP_DC_CUTOFF_HZ),
+            cached_delay_frequency: f32::NAN,
+            cached_delay_damping_coefficient: f32::NAN,
+            cached_delay_frames: 1.0,
+            cached_feedback_decay: f32::NAN,
+            cached_feedback_frequency: f32::NAN,
+            cached_feedback: 0.0,
         }
     }
 
@@ -121,6 +133,70 @@ impl ResonatorChannel {
         self.reader.reset();
         self.damping_state = 0.0;
         self.dc_blocker.reset();
+        self.cached_delay_frequency = f32::NAN;
+        self.cached_delay_damping_coefficient = f32::NAN;
+        self.cached_delay_frames = 1.0;
+        self.cached_feedback_decay = f32::NAN;
+        self.cached_feedback_frequency = f32::NAN;
+        self.cached_feedback = 0.0;
+    }
+
+    fn delay_frames(
+        &mut self,
+        sample_rate: f32,
+        max_delay: f32,
+        frequency: f32,
+        damping_coefficient: f32,
+    ) -> Result<f32, ProcessError> {
+        if frequency.to_bits() != self.cached_delay_frequency.to_bits()
+            || damping_coefficient.to_bits() != self.cached_delay_damping_coefficient.to_bits()
+        {
+            #[allow(clippy::cast_possible_truncation)]
+            let delay_frames = compensated_delay(
+                self,
+                f64::from(sample_rate),
+                f64::from(frequency),
+                f64::from(damping_coefficient),
+            )?
+            .clamp(1.0, f64::from(max_delay)) as f32;
+            self.cached_delay_frequency = frequency;
+            self.cached_delay_damping_coefficient = damping_coefficient;
+            self.cached_delay_frames = delay_frames;
+        }
+        Ok(self.cached_delay_frames)
+    }
+
+    fn feedback(&mut self, decay: f32, frequency: f32) -> f32 {
+        if decay.to_bits() != self.cached_feedback_decay.to_bits()
+            || frequency.to_bits() != self.cached_feedback_frequency.to_bits()
+        {
+            self.cached_feedback = db_to_linear(-60.0 / (decay * frequency));
+            self.cached_feedback_decay = decay;
+            self.cached_feedback_frequency = frequency;
+        }
+        self.cached_feedback
+    }
+
+    #[inline]
+    fn process_sample(
+        &mut self,
+        input: f32,
+        delay_frames: f32,
+        damping_coefficient: f32,
+        feedback: f32,
+        mix: f32,
+    ) -> Result<f32, ProcessError> {
+        let delayed = self.delay.read_with(&mut self.reader, delay_frames)?;
+        self.damping_state =
+            (1.0 - damping_coefficient) * delayed + damping_coefficient * self.damping_state;
+        let dc_free = self.dc_blocker.process(self.damping_state);
+        let next = soft_limit(input + feedback * dc_free);
+        self.delay.write(next)?;
+        let output = input + (dc_free - input) * mix;
+        if !output.is_finite() {
+            return Err(ProcessError::non_finite());
+        }
+        Ok(output)
     }
 }
 
@@ -135,14 +211,52 @@ fn process_channel(
     mix: ValueSpan,
     buffer: &mut [f32],
 ) -> Result<(), ProcessError> {
+    let frames = buffer.len();
+    if frames == 0 {
+        return Ok(());
+    }
     #[allow(clippy::cast_precision_loss)]
     let max_delay = max_delay_frames as f32 - 1.0;
-    for index in 0..buffer.len() {
-        let input = buffer[index];
-        let frequency = frequency_hz.value_at(index, buffer.len());
-        let decay = decay_seconds.value_at(index, buffer.len());
-        let damping = damping.value_at(index, buffer.len());
-        let mix = mix.value_at(index, buffer.len());
+    if frequency_hz.is_constant()
+        && decay_seconds.is_constant()
+        && damping.is_constant()
+        && mix.is_constant()
+    {
+        let frequency = frequency_hz.start;
+        let decay = decay_seconds.start;
+        let damping = damping.start;
+        let mix = mix.start;
+        if !buffer[0].is_finite()
+            || !frequency.is_finite()
+            || !decay.is_finite()
+            || !damping.is_finite()
+            || !mix.is_finite()
+            || frequency <= 0.0
+            || decay <= 0.0
+        {
+            return Err(ProcessError::non_finite());
+        }
+        let damping_coefficient = damping * 0.85;
+        let delay_frames =
+            channel.delay_frames(sample_rate, max_delay, frequency, damping_coefficient)?;
+        let feedback = channel.feedback(decay, frequency);
+        for sample in buffer.iter_mut() {
+            let input = *sample;
+            if !input.is_finite() {
+                return Err(ProcessError::non_finite());
+            }
+            *sample =
+                channel.process_sample(input, delay_frames, damping_coefficient, feedback, mix)?;
+        }
+        return Ok(());
+    }
+
+    for (index, sample) in buffer.iter_mut().enumerate() {
+        let input = *sample;
+        let frequency = frequency_hz.value_at(index, frames);
+        let decay = decay_seconds.value_at(index, frames);
+        let damping = damping.value_at(index, frames);
+        let mix = mix.value_at(index, frames);
         if !input.is_finite()
             || !frequency.is_finite()
             || !decay.is_finite()
@@ -155,28 +269,11 @@ fn process_channel(
         }
 
         let damping_coefficient = damping * 0.85;
-        let delay_frames = compensated_delay(
-            channel,
-            f64::from(sample_rate),
-            f64::from(frequency),
-            f64::from(damping_coefficient),
-        )?
-        .clamp(1.0, f64::from(max_delay));
-        #[allow(clippy::cast_possible_truncation)]
-        let delayed = channel
-            .delay
-            .read_with(&mut channel.reader, delay_frames as f32)?;
-        channel.damping_state =
-            (1.0 - damping_coefficient) * delayed + damping_coefficient * channel.damping_state;
-        let dc_free = channel.dc_blocker.process(channel.damping_state);
-        let feedback = db_to_linear(-60.0 / (decay * frequency));
-        let next = soft_limit(input + feedback * dc_free);
-        channel.delay.write(next)?;
-        let output = input + (dc_free - input) * mix;
-        if !output.is_finite() {
-            return Err(ProcessError::non_finite());
-        }
-        buffer[index] = output;
+        let delay_frames =
+            channel.delay_frames(sample_rate, max_delay, frequency, damping_coefficient)?;
+        let feedback = channel.feedback(decay, frequency);
+        *sample =
+            channel.process_sample(input, delay_frames, damping_coefficient, feedback, mix)?;
     }
     Ok(())
 }
