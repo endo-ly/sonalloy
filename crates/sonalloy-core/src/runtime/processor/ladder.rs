@@ -17,6 +17,10 @@ struct LadderChannel {
     s: [f64; 4],
     y: [f64; 4],
     oversampler: MonoOversampler,
+    cached_cutoff_hz: f32,
+    cached_g: f64,
+    cached_drive: f32,
+    cached_drive_gain: f64,
 }
 
 impl LadderChannel {
@@ -25,6 +29,10 @@ impl LadderChannel {
             s: [0.0; 4],
             y: [0.0; 4],
             oversampler: MonoOversampler::new(oversampling),
+            cached_cutoff_hz: f32::NAN,
+            cached_g: 0.0,
+            cached_drive: f32::NAN,
+            cached_drive_gain: 1.0,
         }
     }
 
@@ -32,6 +40,10 @@ impl LadderChannel {
         self.s = [0.0; 4];
         self.y = [0.0; 4];
         self.oversampler.reset();
+        self.cached_cutoff_hz = f32::NAN;
+        self.cached_g = 0.0;
+        self.cached_drive = f32::NAN;
+        self.cached_drive_gain = 1.0;
     }
 }
 
@@ -139,44 +151,116 @@ fn process_channel(
     if frames == 0 {
         return Ok(());
     }
-    let LadderChannel { s, y, oversampler } = channel;
-    #[allow(clippy::cast_precision_loss)]
-    let multiplier = oversampler.factor().multiplier() as f32;
-    let constant =
-        (cutoff.is_constant() && resonance.is_constant() && drive.is_constant()).then(|| {
-            coefficients(
-                os_sample_rate,
-                cutoff.start,
-                resonance.start,
-                drive.start,
-                passband_compensation,
-            )
+    let LadderChannel {
+        s,
+        y,
+        oversampler,
+        cached_cutoff_hz,
+        cached_g,
+        cached_drive,
+        cached_drive_gain,
+    } = channel;
+    let constant_g = cutoff
+        .is_constant()
+        .then(|| resolve_g(os_sample_rate, cutoff.start, cached_cutoff_hz, cached_g));
+    let constant_feedback = resonance
+        .is_constant()
+        .then(|| 4.0 * f64::from(resonance.start));
+    let constant_drive_gain = drive
+        .is_constant()
+        .then(|| resolve_drive_gain(drive.start, cached_drive, cached_drive_gain));
+    let compensation = f64::from(passband_compensation);
+    if let (Some(g), Some(feedback), Some(drive_gain)) =
+        (constant_g, constant_feedback, constant_drive_gain)
+    {
+        let coefficients = LadderCoefficients {
+            g,
+            feedback,
+            input_gain: drive_gain * (1.0 + compensation * feedback),
+        };
+        oversampler.process_in_place(buffer, |samples, _| {
+            for sample in samples {
+                *sample = process_sample(*sample, coefficients, s, y);
+            }
         });
-    oversampler.process_in_place(buffer, |samples, offset| {
-        for (index, sample) in samples.iter_mut().enumerate() {
-            let coefficients = constant.unwrap_or_else(|| {
+    } else {
+        #[allow(clippy::cast_precision_loss)]
+        let multiplier = oversampler.factor().multiplier() as f32;
+        let constant_input_gain = match (constant_drive_gain, constant_feedback) {
+            (Some(drive_gain), Some(feedback)) => {
+                Some(drive_gain * (1.0 + compensation * feedback))
+            }
+            _ => None,
+        };
+        oversampler.process_in_place(buffer, |samples, offset| {
+            for (index, sample) in samples.iter_mut().enumerate() {
                 #[allow(clippy::cast_precision_loss)]
                 let position = (index as f32) / multiplier;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let frame = offset + position.floor() as usize;
                 let fraction = position.fract();
                 let next = (frame + 1).min(frames);
-                coefficients(
-                    os_sample_rate,
-                    interpolate(cutoff, frame, next, frames, fraction),
-                    interpolate(resonance, frame, next, frames, fraction),
-                    interpolate(drive, frame, next, frames, fraction),
-                    passband_compensation,
-                )
-            });
-            *sample = process_sample(*sample, coefficients, s, y);
-        }
-    });
+                let g = constant_g.unwrap_or_else(|| {
+                    resolve_g(
+                        os_sample_rate,
+                        interpolate(cutoff, frame, next, frames, fraction),
+                        cached_cutoff_hz,
+                        cached_g,
+                    )
+                });
+                let feedback = constant_feedback.unwrap_or_else(|| {
+                    4.0 * f64::from(interpolate(resonance, frame, next, frames, fraction))
+                });
+                let input_gain = constant_input_gain.unwrap_or_else(|| {
+                    let drive_gain = constant_drive_gain.unwrap_or_else(|| {
+                        resolve_drive_gain(
+                            interpolate(drive, frame, next, frames, fraction),
+                            cached_drive,
+                            cached_drive_gain,
+                        )
+                    });
+                    drive_gain * (1.0 + compensation * feedback)
+                });
+                *sample = process_sample(
+                    *sample,
+                    LadderCoefficients {
+                        g,
+                        feedback,
+                        input_gain,
+                    },
+                    s,
+                    y,
+                );
+            }
+        });
+    }
     if buffer.iter().all(|sample| sample.is_finite()) {
         Ok(())
     } else {
         Err(ProcessError::non_finite())
     }
+}
+
+fn resolve_g(
+    os_sample_rate: f64,
+    cutoff_hz: f32,
+    cached_cutoff_hz: &mut f32,
+    cached_g: &mut f64,
+) -> f64 {
+    if !cutoff_hz.is_finite() || cutoff_hz.to_bits() != cached_cutoff_hz.to_bits() {
+        let cutoff = f64::from(cutoff_hz).min(os_sample_rate * 0.49);
+        *cached_g = (std::f64::consts::PI * cutoff / os_sample_rate).tan();
+        *cached_cutoff_hz = cutoff_hz;
+    }
+    *cached_g
+}
+
+fn resolve_drive_gain(drive: f32, cached_drive: &mut f32, cached_drive_gain: &mut f64) -> f64 {
+    if !drive.is_finite() || drive.to_bits() != cached_drive.to_bits() {
+        *cached_drive_gain = db_to_linear_f64(f64::from(drive) * 24.0);
+        *cached_drive = drive;
+    }
+    *cached_drive_gain
 }
 
 fn interpolate(span: ValueSpan, frame: usize, next: usize, frames: usize, fraction: f32) -> f32 {
@@ -192,25 +276,6 @@ struct LadderCoefficients {
     g: f64,
     feedback: f64,
     input_gain: f64,
-}
-
-fn coefficients(
-    os_sample_rate: f64,
-    cutoff_hz: f32,
-    resonance: f32,
-    drive: f32,
-    passband_compensation: f32,
-) -> LadderCoefficients {
-    let cutoff = f64::from(cutoff_hz).min(os_sample_rate * 0.49);
-    let g = (std::f64::consts::PI * cutoff / os_sample_rate).tan();
-    let feedback = 4.0 * f64::from(resonance);
-    let input_gain = db_to_linear_f64(f64::from(drive) * 24.0)
-        * (1.0 + f64::from(passband_compensation) * feedback);
-    LadderCoefficients {
-        g,
-        feedback,
-        input_gain,
-    }
 }
 
 fn process_sample(

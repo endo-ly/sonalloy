@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use crate::compiler::{
-    CompiledGenerator, CompiledInstrument, CompiledInstrumentSourceKind, CompiledProcessor,
-    CompiledProcessorKind, CompiledSampleHold, CompiledStep, CompiledVoiceSource,
+    CompiledGenerator, CompiledInstrument, CompiledInstrumentSourceKind, CompiledLfo,
+    CompiledProcessor, CompiledProcessorKind, CompiledSampleHold, CompiledStep,
+    CompiledVoiceSource,
 };
-use crate::definition::LfoPhaseMode;
+use crate::definition::{LfoPhaseMode, LfoWaveform, ModulationRateUnit};
 use crate::process::{
     InstrumentProcessor, ProcessBlock, ProcessContext, ProcessError, ProcessSpec, TransportState,
     clear_output,
@@ -17,10 +18,9 @@ use super::modulation::{
 };
 use super::processor::{ProcessorTargetSpan, StereoProcessorChain};
 use super::smoothing::{
-    CONTROL_SEGMENT_FRAMES, ExponentialSmoother, ParameterSmoother, SpanSegmenter,
-    rounded_frame_count,
+    ExponentialSmoother, ParameterSmoother, frames_to_grid, rounded_frame_count,
 };
-use super::source::{ceil_boundary_frames, lfo_value, rate_per_second};
+use super::source::{ceil_boundary_frames, lfo_value, rate_per_second, triangle_boundary};
 use super::stem::LayerStemCapture;
 use super::voice::{PreparedLayerSelection, VoiceRuntime, VoiceState};
 mod event;
@@ -72,11 +72,208 @@ struct HeldNote {
 /// Control quantum in effect until the next frame of its own grid.
 ///
 /// Conditions that select the quantum can change between grid frames. Keeping the choice until
-/// the grid makes it independent of how the host splits blocks.
+/// the grid makes it independent of how the host splits blocks. A tempo change invalidates the
+/// cached quantum so tempo-synced modulation rates take effect immediately.
 #[derive(Default)]
 struct ControlQuantum {
     frames: usize,
     valid: std::ops::Range<u64>,
+    tempo_bpm: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FreeRunLfoSegment {
+    ahead_phase: f64,
+    tempo_bpm: f64,
+    start: f32,
+    end: f32,
+    length: usize,
+    consumed: usize,
+}
+
+impl FreeRunLfoSegment {
+    fn current(&self) -> f32 {
+        if self.consumed == 0 {
+            return self.start;
+        }
+        if self.consumed == self.length {
+            return self.end;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let position = self.consumed as f32 / self.length as f32;
+        self.start + (self.end - self.start) * position
+    }
+
+    fn remaining(&self) -> usize {
+        self.length - self.consumed
+    }
+}
+
+/// Shared phase and active linear segment for one `free_run` LFO.
+///
+/// While a segment is open, `phase` remains at the segment's start so a mid-segment tempo
+/// change commits only the consumed frames at the previous tempo before opening a fresh
+/// segment at the new tempo.
+#[derive(Debug, Clone, Copy)]
+struct FreeRunLfoState {
+    phase: f64,
+    segment: Option<FreeRunLfoSegment>,
+}
+
+impl FreeRunLfoState {
+    fn new(initial_phase: f64) -> Self {
+        Self {
+            phase: initial_phase,
+            segment: None,
+        }
+    }
+
+    fn reset(&mut self, initial_phase: f64) {
+        self.phase = initial_phase;
+        self.segment = None;
+    }
+
+    fn current_value(&self, waveform: LfoWaveform) -> f32 {
+        self.segment.map_or_else(
+            || {
+                #[allow(clippy::cast_possible_truncation)]
+                lfo_value(waveform, self.phase as f32)
+            },
+            |segment| segment.current(),
+        )
+    }
+
+    fn frames_until_knot(
+        &mut self,
+        lfo: &CompiledLfo,
+        used: bool,
+        absolute: u64,
+        sample_rate: f64,
+        tempo_bpm: f64,
+        remaining: usize,
+    ) -> Result<usize, ProcessError> {
+        self.follow_tempo(lfo, sample_rate, tempo_bpm)?;
+        if let Some(segment) = self.segment {
+            return Ok(segment.remaining().min(remaining));
+        }
+        let to_grid = frames_to_grid(absolute, free_run_lfo_grid(lfo, used, tempo_bpm));
+        Ok(
+            free_run_segment_length(self.phase, lfo, sample_rate, tempo_bpm, to_grid)
+                .min(remaining),
+        )
+    }
+
+    fn advance(
+        &mut self,
+        lfo: &CompiledLfo,
+        used: bool,
+        frames: usize,
+        start_frame: u64,
+        sample_rate: f64,
+        tempo_bpm: f64,
+    ) -> Result<ValueSpan, ProcessError> {
+        self.follow_tempo(lfo, sample_rate, tempo_bpm)?;
+        let mut segment = if let Some(segment) = self.segment.take() {
+            segment
+        } else {
+            let to_grid = frames_to_grid(start_frame, free_run_lfo_grid(lfo, used, tempo_bpm));
+            self.open_segment(lfo, to_grid, sample_rate, tempo_bpm)?
+        };
+        debug_assert!(frames <= segment.remaining());
+        let start = segment.current();
+        segment.consumed += frames;
+        let end = segment.current();
+        if segment.consumed == segment.length {
+            self.phase = segment.ahead_phase;
+        } else {
+            self.segment = Some(segment);
+        }
+        Ok(ValueSpan::linear(start, end))
+    }
+
+    fn follow_tempo(
+        &mut self,
+        lfo: &CompiledLfo,
+        sample_rate: f64,
+        tempo_bpm: f64,
+    ) -> Result<(), ProcessError> {
+        if lfo.rate_unit == ModulationRateUnit::PerBeat
+            && let Some(segment) = self.segment
+            && segment.tempo_bpm.total_cmp(&tempo_bpm).is_ne()
+        {
+            self.phase = self.phase_after(lfo, segment.consumed, sample_rate, segment.tempo_bpm)?;
+            self.segment = None;
+        }
+        Ok(())
+    }
+
+    fn phase_after(
+        &self,
+        lfo: &CompiledLfo,
+        frames: usize,
+        sample_rate: f64,
+        tempo_bpm: f64,
+    ) -> Result<f64, ProcessError> {
+        #[allow(clippy::cast_precision_loss)]
+        let advance =
+            rate_per_second(lfo.rate, lfo.rate_unit, tempo_bpm) * frames as f64 / sample_rate;
+        if !advance.is_finite() {
+            return Err(ProcessError::InvalidMusicalTime);
+        }
+        Ok((self.phase + advance).fract())
+    }
+
+    fn open_segment(
+        &self,
+        lfo: &CompiledLfo,
+        to_grid: usize,
+        sample_rate: f64,
+        tempo_bpm: f64,
+    ) -> Result<FreeRunLfoSegment, ProcessError> {
+        let length = free_run_segment_length(self.phase, lfo, sample_rate, tempo_bpm, to_grid);
+        let ahead_phase = self.phase_after(lfo, length, sample_rate, tempo_bpm)?;
+        #[allow(clippy::cast_possible_truncation)]
+        let start = lfo_value(lfo.waveform, self.phase as f32);
+        #[allow(clippy::cast_possible_truncation)]
+        let end = lfo_value(lfo.waveform, ahead_phase as f32);
+        Ok(FreeRunLfoSegment {
+            ahead_phase,
+            tempo_bpm,
+            start,
+            end,
+            length,
+            consumed: 0,
+        })
+    }
+}
+
+fn free_run_lfo_grid(lfo: &CompiledLfo, used: bool, tempo_bpm: f64) -> usize {
+    if used && rate_per_second(lfo.rate, lfo.rate_unit, tempo_bpm) >= HIGH_RATE_LFO_THRESHOLD_HZ {
+        SUB_QUANTUM_FRAMES
+    } else {
+        QUANTUM_FRAMES
+    }
+}
+
+fn free_run_segment_length(
+    phase: f64,
+    lfo: &CompiledLfo,
+    sample_rate: f64,
+    tempo_bpm: f64,
+    to_grid: usize,
+) -> usize {
+    if lfo.waveform == LfoWaveform::Triangle {
+        return triangle_boundary(
+            phase,
+            lfo.rate,
+            lfo.rate_unit,
+            sample_rate,
+            tempo_bpm,
+            to_grid,
+        )
+        .unwrap_or(to_grid);
+    }
+    to_grid
 }
 
 struct RuntimeScratch {
@@ -101,11 +298,10 @@ pub(crate) struct RuntimeGeneration {
     pitch_bend: ExponentialSmoother,
     mod_wheel: ExponentialSmoother,
     aftertouch: ExponentialSmoother,
-    free_run_lfo_phases: Vec<f64>,
+    free_run_lfo_states: Vec<FreeRunLfoState>,
     quantum_triggers: QuantumTriggers,
     control_quantum: ControlQuantum,
     free_run_lfo_spans: Vec<Option<ValueSpan>>,
-    free_run_lfo_segments: Vec<SpanSegmenter>,
     sustain_down: bool,
     held_notes: Vec<HeldNote>,
     global_processors: Option<StereoProcessorChain>,
@@ -170,11 +366,10 @@ impl RuntimeGeneration {
             pitch_bend: ExponentialSmoother::new(0.0),
             mod_wheel: ExponentialSmoother::new(0.0),
             aftertouch: ExponentialSmoother::new(0.0),
-            free_run_lfo_phases: Vec::new(),
+            free_run_lfo_states: Vec::new(),
             quantum_triggers: QuantumTriggers::default(),
             control_quantum: ControlQuantum::default(),
             free_run_lfo_spans: Vec::new(),
-            free_run_lfo_segments: Vec::new(),
             sustain_down: false,
             held_notes: Vec::new(),
             global_processors: None,
@@ -346,7 +541,13 @@ impl RuntimeGeneration {
             .absolute_frame
             .checked_add(cursor as u64)
             .ok_or(ProcessError::FrameOverflow)?;
-        if !self.control_quantum.valid.contains(&absolute) {
+        if !self.control_quantum.valid.contains(&absolute)
+            || self
+                .control_quantum
+                .tempo_bpm
+                .total_cmp(&block.context.tempo_bpm)
+                .is_ne()
+        {
             let frames = self.active_quantum_frames(
                 block.context.tempo_bpm,
                 spec.sample_rate,
@@ -358,6 +559,7 @@ impl RuntimeGeneration {
             self.control_quantum = ControlQuantum {
                 frames,
                 valid: absolute..grid_end,
+                tempo_bpm: block.context.tempo_bpm,
             };
         }
         let remaining_in_quantum = usize::try_from(self.control_quantum.valid.end - absolute)
@@ -370,6 +572,27 @@ impl RuntimeGeneration {
             .min()
         {
             end = end.min(cursor + remaining);
+        }
+        for ((source, state), used) in self
+            .compiled
+            .sources
+            .iter()
+            .zip(&mut self.free_run_lfo_states)
+            .zip(&self.compiled.used_voice_sources)
+        {
+            if let CompiledVoiceSource::Lfo(lfo) = &source.source
+                && lfo.phase_mode == LfoPhaseMode::FreeRun
+            {
+                let knot = state.frames_until_knot(
+                    lfo,
+                    *used,
+                    absolute,
+                    spec.sample_rate,
+                    block.context.tempo_bpm,
+                    end - cursor,
+                )?;
+                end = end.min(cursor + knot);
+            }
         }
         if let Some(remaining) = self.transport_boundary_remaining(
             block.context,
@@ -418,16 +641,11 @@ impl RuntimeGeneration {
             || self.pitch_bend.is_active()
             || self.mod_wheel.is_active()
             || self.aftertouch.is_active();
-        let voices = || self.voices.iter().chain(&self.drain_voices);
-        let voice_driven = (self.quantum_triggers.free_run_lfo
-            || self.compiled.analog_drift.is_some())
-            && voices().any(|voice| voice.state() != VoiceState::Idle);
-        let fast_envelope = voices().any(|voice| {
+        let fast_envelope = self.voices.iter().chain(&self.drain_voices).any(|voice| {
             voice.has_fast_mod_envelope(&self.compiled, self.quantum_triggers.fast_envelope_frames)
         });
         let followed_input = self.quantum_triggers.routed_envelope_follower && has_external_input;
         if smoothing_active
-            || voice_driven
             || fast_envelope
             || followed_input
             || self.has_fast_modulation_rate(tempo_bpm, sample_rate)
@@ -655,41 +873,28 @@ impl RuntimeGeneration {
                 };
             }
         }
-        let (phases, spans, segments) = (
-            &mut self.free_run_lfo_phases,
-            &mut self.free_run_lfo_spans,
-            &mut self.free_run_lfo_segments,
-        );
-        for (index, source) in self.compiled.sources.iter().enumerate() {
-            let CompiledVoiceSource::Lfo(lfo) = &source.source else {
-                spans[index] = None;
-                segments[index].reset();
-                continue;
+        for (((source, used), state), span) in self
+            .compiled
+            .sources
+            .iter()
+            .zip(&self.compiled.used_voice_sources)
+            .zip(&mut self.free_run_lfo_states)
+            .zip(&mut self.free_run_lfo_spans)
+        {
+            *span = if let CompiledVoiceSource::Lfo(lfo) = &source.source
+                && lfo.phase_mode == LfoPhaseMode::FreeRun
+            {
+                Some(state.advance(
+                    lfo,
+                    *used,
+                    frames,
+                    start_frame,
+                    sample_rate,
+                    context.tempo_bpm,
+                )?)
+            } else {
+                None
             };
-            if lfo.phase_mode != LfoPhaseMode::FreeRun {
-                spans[index] = None;
-                segments[index].reset();
-                continue;
-            }
-            let increment = rate_per_second(lfo.rate, lfo.rate_unit, context.tempo_bpm)
-                * CONTROL_SEGMENT_FRAMES as f64
-                / sample_rate;
-            if !increment.is_finite() {
-                return Err(ProcessError::InvalidMusicalTime);
-            }
-            let waveform = lfo.waveform;
-            let phase = &mut phases[index];
-            let (start, end) = segments[index].span(frames, || {
-                let start = *phase;
-                let next = (start + increment).fract();
-                *phase = next;
-                #[allow(clippy::cast_possible_truncation)]
-                (
-                    lfo_value(waveform, start as f32),
-                    lfo_value(waveform, next as f32),
-                )
-            });
-            spans[index] = Some(ValueSpan::linear(start, end));
         }
         for (source, span) in self
             .compiled
@@ -1031,9 +1236,8 @@ impl RuntimeGeneration {
         self.pitch_bend.reset(0.0);
         self.mod_wheel.reset(0.0);
         self.aftertouch.reset(0.0);
-        self.free_run_lfo_phases.clear();
+        self.free_run_lfo_states.clear();
         self.free_run_lfo_spans.clear();
-        self.free_run_lfo_segments.clear();
         self.sustain_down = false;
         self.held_notes.clear();
         if self.held_notes.capacity() < MAX_MONOPHONIC_HELD_NOTES {
@@ -1153,15 +1357,14 @@ impl RuntimeGeneration {
                 self.compiled.performance.voice_count + slot,
             )?);
         }
-        self.free_run_lfo_phases = self
+        self.free_run_lfo_states = self
             .compiled
             .sources
             .iter()
-            .map(|source| initial_free_run_phase(&source.source))
+            .map(|source| FreeRunLfoState::new(initial_free_run_phase(&source.source)))
             .collect();
         self.quantum_triggers = QuantumTriggers::new(&self.compiled, spec.sample_rate);
         self.free_run_lfo_spans = vec![None; self.compiled.sources.len()];
-        self.free_run_lfo_segments = vec![SpanSegmenter::default(); self.compiled.sources.len()];
         let global_processors = StereoProcessorChain::new(&self.compiled.global_processors, spec)?;
         self.voices = voices;
         self.drain_voices = drain_voices;
@@ -1351,16 +1554,13 @@ impl InstrumentProcessor for RuntimeGeneration {
         self.mod_wheel.reset(0.0);
         self.aftertouch.reset(0.0);
         for (state, source) in self
-            .free_run_lfo_phases
+            .free_run_lfo_states
             .iter_mut()
             .zip(&self.compiled.sources)
         {
-            *state = initial_free_run_phase(&source.source);
+            state.reset(initial_free_run_phase(&source.source));
         }
         self.free_run_lfo_spans.fill(None);
-        for segments in &mut self.free_run_lfo_segments {
-            segments.reset();
-        }
         self.sustain_down = false;
         self.held_notes.clear();
         self.scratch.layer_mono.fill(0.0);
@@ -1407,22 +1607,12 @@ fn initial_free_run_phase(source: &CompiledVoiceSource) -> f64 {
 /// Compile-time facts that force sub-quantum rendering while they apply.
 #[derive(Debug, Clone, Copy, Default)]
 struct QuantumTriggers {
-    free_run_lfo: bool,
     routed_envelope_follower: bool,
     fast_envelope_frames: usize,
 }
 
 impl QuantumTriggers {
     fn new(compiled: &CompiledInstrument, sample_rate: f64) -> Self {
-        let free_run_lfo = compiled
-            .sources
-            .iter()
-            .zip(&compiled.used_voice_sources)
-            .any(|(source, used)| {
-                *used
-                    && matches!(&source.source, CompiledVoiceSource::Lfo(lfo)
-                        if lfo.phase_mode == LfoPhaseMode::FreeRun)
-            });
         let routed_envelope_follower =
             compiled
                 .instrument_sources
@@ -1441,7 +1631,6 @@ impl QuantumTriggers {
                     })
                 });
         Self {
-            free_run_lfo,
             routed_envelope_follower,
             fast_envelope_frames: rounded_frame_count(sample_rate * FAST_MOD_ENV_THRESHOLD_SECONDS)
                 .max(1),
@@ -2766,73 +2955,91 @@ pub(crate) mod tests {
 
     #[test]
     fn adaptive_sub_quantum_tracks_high_rate_lfo_and_envelope_follower() {
-        let modulation = |rate_hz: f32| crate::definition::ModulationDefinition {
-            sources: vec![crate::definition::ModulationSourceDefinition::Lfo(
-                crate::definition::LfoDefinition {
-                    id: "fast_lfo".to_owned(),
-                    waveform: crate::definition::LfoWaveform::Sine,
-                    rate: crate::definition::ModulationRateDefinition {
+        use crate::definition::{
+            AnalogDriftDefinition, EnvelopeFollowerDefinition, ExternalAudioChannels,
+            ExternalAudioInputDefinition, LfoDefinition, LfoPhaseMode, LfoWaveform,
+            ModulationCurve, ModulationDefinition, ModulationDepthDefinition,
+            ModulationRateDefinition, ModulationRateUnit, ModulationRouteDefinition,
+            ModulationSourceDefinition,
+        };
+        let gain_route = |source: &str| ModulationRouteDefinition {
+            source: source.to_owned(),
+            target: "layer.body.gain".to_owned(),
+            depth: ModulationDepthDefinition {
+                value: 6.0,
+                unit: crate::parameter::ModulationUnit::Decibels,
+            },
+            curve: ModulationCurve::Linear,
+            depth_control: None,
+        };
+        let lfo_quantum = |rate_hz: f32,
+                           phase_mode: LfoPhaseMode,
+                           analog_drift: Option<AnalogDriftDefinition>,
+                           start_note: bool| {
+            let mut def = definition();
+            def.modulation = Some(ModulationDefinition {
+                sources: vec![ModulationSourceDefinition::Lfo(LfoDefinition {
+                    id: "lfo".to_owned(),
+                    waveform: LfoWaveform::Sine,
+                    rate: ModulationRateDefinition {
                         value: rate_hz,
-                        unit: crate::definition::ModulationRateUnit::PerSecond,
+                        unit: ModulationRateUnit::PerSecond,
                     },
                     phase: 0.0,
-                    phase_mode: crate::definition::LfoPhaseMode::Reset,
-                },
-            )],
-            routes: vec![crate::definition::ModulationRouteDefinition {
-                source: "fast_lfo".to_owned(),
-                target: "layer.body.gain".to_owned(),
-                depth: crate::definition::ModulationDepthDefinition {
-                    value: 6.0,
-                    unit: crate::parameter::ModulationUnit::Decibels,
-                },
-                curve: crate::definition::ModulationCurve::Linear,
-                depth_control: None,
-            }],
+                    phase_mode,
+                })],
+                routes: vec![gain_route("lfo")],
+            });
+            def.analog_drift = analog_drift;
+            let mut runtime = runtime_with(&def);
+            prepare(&mut runtime);
+            if start_note {
+                let note = ProcessEventKind::NoteOn {
+                    note_id: 1,
+                    note_number: 60,
+                    velocity: 100,
+                };
+                runtime.apply_event(note, 0, true, true).expect("note");
+            }
+            runtime.active_quantum_frames(120.0, 48_000.0, false)
         };
-        let mut fast = definition();
-        fast.modulation = Some(modulation(40.0));
-        let mut fast_runtime = runtime_with(&fast);
-        prepare(&mut fast_runtime);
         assert_eq!(
-            fast_runtime.active_quantum_frames(120.0, 48_000.0, false),
+            lfo_quantum(40.0, LfoPhaseMode::Reset, None, false),
+            SUB_QUANTUM_FRAMES
+        );
+        assert_eq!(
+            lfo_quantum(1.0, LfoPhaseMode::Reset, None, false),
+            QUANTUM_FRAMES
+        );
+        let drift = AnalogDriftDefinition {
+            pitch_cents: 6.0,
+            filter_cents: 12.0,
+            rate_hz: 0.5,
+            seed: 7,
+        };
+        assert_eq!(
+            lfo_quantum(0.23, LfoPhaseMode::FreeRun, Some(drift), true),
+            QUANTUM_FRAMES
+        );
+        assert_eq!(
+            lfo_quantum(40.0, LfoPhaseMode::FreeRun, None, false),
             SUB_QUANTUM_FRAMES
         );
 
-        let mut slow = definition();
-        slow.modulation = Some(modulation(1.0));
-        let mut slow_runtime = runtime_with(&slow);
-        prepare(&mut slow_runtime);
-        assert_eq!(
-            slow_runtime.active_quantum_frames(120.0, 48_000.0, false),
-            QUANTUM_FRAMES
-        );
-
         let mut follower = definition();
-        follower.external_audio = Some(crate::definition::ExternalAudioInputDefinition {
-            channels: crate::definition::ExternalAudioChannels::Stereo,
+        follower.external_audio = Some(ExternalAudioInputDefinition {
+            channels: ExternalAudioChannels::Stereo,
         });
-        follower.modulation = Some(crate::definition::ModulationDefinition {
-            sources: vec![
-                crate::definition::ModulationSourceDefinition::EnvelopeFollower(
-                    crate::definition::EnvelopeFollowerDefinition {
-                        id: "follower".to_owned(),
-                        attack_ms: 1.0,
-                        release_ms: 20.0,
-                        input_gain_db: 0.0,
-                    },
-                ),
-            ],
-            routes: vec![crate::definition::ModulationRouteDefinition {
-                source: "follower".to_owned(),
-                target: "layer.body.gain".to_owned(),
-                depth: crate::definition::ModulationDepthDefinition {
-                    value: 6.0,
-                    unit: crate::parameter::ModulationUnit::Decibels,
+        follower.modulation = Some(ModulationDefinition {
+            sources: vec![ModulationSourceDefinition::EnvelopeFollower(
+                EnvelopeFollowerDefinition {
+                    id: "follower".to_owned(),
+                    attack_ms: 1.0,
+                    release_ms: 20.0,
+                    input_gain_db: 0.0,
                 },
-                curve: crate::definition::ModulationCurve::Linear,
-                depth_control: None,
-            }],
+            )],
+            routes: vec![gain_route("follower")],
         });
         let mut follower_runtime = external_runtime_with(&follower);
         follower_runtime

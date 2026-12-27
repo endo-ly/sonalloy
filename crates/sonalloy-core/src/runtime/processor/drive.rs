@@ -214,21 +214,47 @@ fn apply_nonlinear(
     amount: ValueSpan,
     buffer: &mut [f32],
 ) -> Result<(), ProcessError> {
-    let frames = buffer.len();
     let DriveChannel {
         adaa1,
         adaa2,
         oversampler,
         ..
     } = channel;
-    let multiplier = oversampler.factor().multiplier();
-    oversampler.process_in_place(buffer, |samples, offset| {
-        for (index, sample) in samples.iter_mut().enumerate() {
-            let frame = offset + index / multiplier;
-            let amount = amount.value_at(frame, frames);
-            *sample = shaped_sample(topology, amount, *sample, adaa1, adaa2);
-        }
-    });
+    match topology {
+        DriveTopologyDefinition::SoftClip => apply_shaper(
+            oversampler,
+            amount,
+            buffer,
+            |amount| {
+                let gain = 1.0 + amount * 15.0;
+                (gain, 1.0 / gain.min(4.0).tanh())
+            },
+            |sample, (gain, normalization)| {
+                adaa1.process(&TanhShaper, gain * sample) * normalization
+            },
+        ),
+        DriveTopologyDefinition::Tube => apply_shaper(
+            oversampler,
+            amount,
+            buffer,
+            |amount| (1.0 + amount * 15.0, 0.15 * amount),
+            |sample, (gain, bias)| adaa1.process(&TubeShaper, gain * sample + bias),
+        ),
+        DriveTopologyDefinition::HardClip => apply_shaper(
+            oversampler,
+            amount,
+            buffer,
+            |amount| 1.0 + amount * 15.0,
+            |sample, gain| adaa2.process(&HardClipShaper, gain * sample),
+        ),
+        DriveTopologyDefinition::Fold => apply_shaper(
+            oversampler,
+            amount,
+            buffer,
+            |amount| 1.0 + amount * 9.0,
+            |sample, gain| adaa2.process(&SinWavefolder, gain * sample),
+        ),
+    }
     if buffer.iter().all(|sample| sample.is_finite()) {
         Ok(())
     } else {
@@ -236,27 +262,32 @@ fn apply_nonlinear(
     }
 }
 
-fn shaped_sample(
-    topology: DriveTopologyDefinition,
-    amount: f32,
-    input: f32,
-    adaa1: &mut Adaa1State,
-    adaa2: &mut Adaa2State,
-) -> f32 {
-    let gain = match topology {
-        DriveTopologyDefinition::Fold => 1.0 + amount * 9.0,
-        DriveTopologyDefinition::SoftClip
-        | DriveTopologyDefinition::Tube
-        | DriveTopologyDefinition::HardClip => 1.0 + amount * 15.0,
-    };
-    match topology {
-        DriveTopologyDefinition::SoftClip => {
-            let normalization = 1.0 / gain.min(4.0).tanh();
-            adaa1.process(&TanhShaper, gain * input) * normalization
-        }
-        DriveTopologyDefinition::Tube => adaa1.process(&TubeShaper, gain * input + 0.15 * amount),
-        DriveTopologyDefinition::HardClip => adaa2.process(&HardClipShaper, gain * input),
-        DriveTopologyDefinition::Fold => adaa2.process(&SinWavefolder, gain * input),
+#[inline]
+fn apply_shaper<P: Copy>(
+    oversampler: &mut MonoOversampler,
+    amount: ValueSpan,
+    buffer: &mut [f32],
+    params: impl Fn(f32) -> P,
+    mut shape: impl FnMut(f32, P) -> f32,
+) {
+    if amount.is_constant() {
+        let state = params(amount.start);
+        oversampler.process_in_place(buffer, |samples, _| {
+            for sample in samples {
+                *sample = shape(*sample, state);
+            }
+        });
+    } else {
+        let frames = buffer.len();
+        let multiplier = oversampler.factor().multiplier();
+        oversampler.process_in_place(buffer, |samples, offset| {
+            for (frame_offset, chunk) in samples.chunks_exact_mut(multiplier).enumerate() {
+                let state = params(amount.value_at(offset + frame_offset, frames));
+                for sample in chunk {
+                    *sample = shape(*sample, state);
+                }
+            }
+        });
     }
 }
 

@@ -472,7 +472,7 @@ impl VoiceSourceRuntime {
                 if value.waveform == crate::definition::LfoWaveform::Triangle =>
             {
                 triangle_boundary(
-                    *phase,
+                    f64::from(*phase),
                     value.rate,
                     value.rate_unit,
                     sample_rate,
@@ -825,7 +825,7 @@ pub(super) fn rate_per_second(rate: f32, unit: ModulationRateUnit, tempo_bpm: f6
 }
 
 pub(super) fn triangle_boundary(
-    phase: f32,
+    phase: f64,
     rate: f32,
     unit: ModulationRateUnit,
     sample_rate: f64,
@@ -836,7 +836,7 @@ pub(super) fn triangle_boundary(
     if increment <= 0.0 || !increment.is_finite() {
         return None;
     }
-    let phase = f64::from(phase.fract());
+    let phase = phase.rem_euclid(1.0);
     let next = if phase < 0.5 { 0.5 } else { 1.0 };
     Some(
         ceil_positive_frames((next - phase) / increment)

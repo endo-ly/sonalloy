@@ -202,6 +202,15 @@ impl ValueSpan {
         self.start.total_cmp(&self.end).is_eq()
     }
 
+    /// Slice a linear span of length `total` to `offset..offset + length`.
+    pub(crate) fn subspan_linear(self, offset: usize, length: usize, total: usize) -> Self {
+        debug_assert!(matches!(self.interpolation, ValueInterpolation::Linear));
+        if offset == 0 && length == total {
+            return self;
+        }
+        interpolate(self.start, self.end, offset, length, total)
+    }
+
     pub(crate) fn value_at(self, index: usize, frames: usize) -> f32 {
         let position = if frames == 0 {
             0.0
@@ -367,14 +376,26 @@ impl<'a> SharedParameterSpan<'a> {
 
 fn interpolate(start: f32, end: f32, offset: usize, length: usize, total: usize) -> ValueSpan {
     let total = total.max(1);
-    #[allow(clippy::cast_precision_loss)]
-    let start_position = offset.min(total) as f32 / total as f32;
-    #[allow(clippy::cast_precision_loss)]
-    let end_position = (offset + length).min(total) as f32 / total as f32;
-    ValueSpan::linear(
-        start + (end - start) * start_position,
-        start + (end - start) * end_position,
-    )
+    let end_offset = (offset + length).min(total);
+    let sub_start = if offset == 0 {
+        start
+    } else if offset >= total {
+        end
+    } else {
+        #[allow(clippy::cast_precision_loss)]
+        let position = offset as f32 / total as f32;
+        start + (end - start) * position
+    };
+    let sub_end = if end_offset == 0 {
+        start
+    } else if end_offset >= total {
+        end
+    } else {
+        #[allow(clippy::cast_precision_loss)]
+        let position = end_offset as f32 / total as f32;
+        start + (end - start) * position
+    };
+    ValueSpan::linear(sub_start, sub_end)
 }
 
 /// Per-layer target values after base values and routes have been evaluated.

@@ -3,13 +3,15 @@ use std::sync::Arc;
 
 use approx::assert_relative_eq;
 use sonalloy_core::{
-    AdsrCurve, AdsrDefinition, AnalogDriftDefinition, CompileContext, FilterProcessorDefinition,
-    GeneratorDefinition, HardSyncDefinition, InstrumentDefinition, LfoDefinition, LfoPhaseMode,
-    LfoWaveform, ModEnvelopeDefinition, ModulationCurve, ModulationDefinition,
-    ModulationDepthDefinition, ModulationRateDefinition, ModulationRateUnit,
-    ModulationRouteDefinition, ModulationSourceDefinition, ModulationUnit, OscillatorWaveform,
-    PerformanceDefinition, PhaseMode, PolyphonyHeadroomMode, ProcessorDefinition, RenderRequest,
-    ScheduledEvent, VoiceStealingDefinition, compile_instrument, render_instrument,
+    AdsrCurve, AdsrDefinition, AnalogDriftDefinition, CompileContext, DEFAULT_TIME_SIGNATURE,
+    FilterProcessorDefinition, GeneratorDefinition, HardSyncDefinition, InstrumentDefinition,
+    LfoDefinition, LfoPhaseMode, LfoWaveform, ModEnvelopeDefinition, ModulationCurve,
+    ModulationDefinition, ModulationDepthDefinition, ModulationRateDefinition, ModulationRateUnit,
+    ModulationRouteDefinition, ModulationSourceDefinition, ModulationUnit, MusicalTimeChange,
+    MusicalTimeMap, OfflineRender, OscillatorWaveform, PerformanceDefinition, PhaseMode,
+    PolyphonyHeadroomMode, ProcessorDefinition, RenderObservation, RenderRequest, ScheduledEvent,
+    TraceReport, TraceRequest, TraceTargets, VoiceStealingDefinition, compile_instrument,
+    render_instrument, render_offline,
 };
 
 #[path = "common/trace.rs"]
@@ -306,6 +308,18 @@ fn lfo_free_run_is_continuous_across_notes_and_block_sizes() {
         }
     }
 
+    let unaligned_events = [note_on(5, 1, 60, 100), note_on(2_413, 2, 67, 100)];
+    let unaligned_reference = render(&definition, 64, 5_000, &unaligned_events);
+    for block_size in [1, 7, 17, 256] {
+        let candidate = render(&definition, block_size, 5_000, &unaligned_events);
+        for (expected, actual) in unaligned_reference.channels[0]
+            .iter()
+            .zip(&candidate.channels[0])
+        {
+            assert_relative_eq!(*expected, *actual, epsilon = 1.0e-6);
+        }
+    }
+
     let compiled = compile(&definition, 64);
     let gain = compiled
         .parameter_handle("layer.body.gain")
@@ -337,6 +351,109 @@ fn lfo_free_run_is_continuous_across_notes_and_block_sizes() {
         (std::f32::consts::TAU * phase).sin(),
         epsilon = 1.0e-4
     );
+}
+
+#[test]
+fn lfo_free_run_per_beat_follows_mid_quantum_tempo_changes_and_triangle_vertices() {
+    let mut definition = base_definition();
+    definition.performance = polyphonic(1);
+    definition.modulation = Some(ModulationDefinition {
+        sources: vec![ModulationSourceDefinition::Lfo(LfoDefinition {
+            id: "free_tri".to_owned(),
+            waveform: LfoWaveform::Triangle,
+            rate: ModulationRateDefinition {
+                value: 6.0,
+                unit: ModulationRateUnit::PerBeat,
+            },
+            phase: 0.0,
+            phase_mode: LfoPhaseMode::FreeRun,
+        })],
+        routes: vec![ModulationRouteDefinition {
+            source: "free_tri".to_owned(),
+            target: "layer.body.gain".to_owned(),
+            depth: ModulationDepthDefinition {
+                value: 6.0,
+                unit: ModulationUnit::Decibels,
+            },
+            curve: ModulationCurve::Linear,
+            depth_control: None,
+        }],
+    });
+    let change = |absolute_frame, tempo_bpm| MusicalTimeChange {
+        absolute_frame,
+        tempo_bpm,
+        time_signature: DEFAULT_TIME_SIGNATURE,
+    };
+    let time_map = MusicalTimeMap::new(vec![
+        change(0, 120.0),
+        change(1_010, 240.0),
+        change(2_017, 90.0),
+    ])
+    .expect("valid tempo map");
+    let events = [note_on(0, 1, 60, 100)];
+    let offline = |block_size, observation| {
+        let compiled = compile(&definition, block_size);
+        render_offline(
+            &compiled,
+            &OfflineRender {
+                request: RenderRequest {
+                    sample_rate: 48_000.0,
+                    block_size,
+                    duration_frames: 3_500,
+                    tail_frames: 0,
+                },
+                events: &events,
+                musical_time_map: &time_map,
+                external_audio: None,
+            },
+            &observation,
+        )
+        .expect("free-run render succeeds")
+    };
+    let reference = offline(64, RenderObservation::default()).audio;
+    for block_size in [1, 7, 17, 32, 256] {
+        let candidate = offline(block_size, RenderObservation::default()).audio;
+        for (expected, actual) in reference.channels[0].iter().zip(&candidate.channels[0]) {
+            assert_relative_eq!(*expected, *actual, epsilon = 1.0e-5);
+        }
+    }
+
+    let gain = compile(&definition, 64)
+        .parameter_handle("layer.body.gain")
+        .expect("gain handle");
+    let trace_obs = RenderObservation {
+        trace: Some(TraceRequest {
+            targets: TraceTargets::Breakdown(vec![gain]),
+            every_frames: 1,
+            start_frame: 0,
+        }),
+        layer_stems: false,
+    };
+    let Some(TraceReport::Breakdown(report)) = offline(64, trace_obs).trace else {
+        panic!("a breakdown was requested");
+    };
+    let raw_at = |frame: u64| {
+        report.parameters[0]
+            .observations
+            .iter()
+            .find(|obs| obs.frame == frame && obs.voice.is_some())
+            .expect("observed voice frame")
+            .routes[0]
+            .raw
+    };
+    let tri = |phase: f64| {
+        #[allow(clippy::cast_possible_truncation)]
+        let phase = phase.rem_euclid(1.0) as f32;
+        1.0 - 4.0 * (phase - 0.5).abs()
+    };
+    let p1 = 12.0 * 1_010.0 / 48_000.0;
+    let p2 = p1 + 24.0 * (2_017.0 - 1_010.0) / 48_000.0;
+    let p3 = p2 + 9.0 * (3_000.0 - 2_017.0) / 48_000.0;
+    assert_relative_eq!(raw_at(1_010), tri(p1), epsilon = 1.0e-4);
+    assert_relative_eq!(raw_at(2_017), tri(p2), epsilon = 1.0e-4);
+    assert_relative_eq!(raw_at(3_000), tri(p3), epsilon = 1.0e-4);
+    assert_relative_eq!(raw_at(1_505), 1.0, epsilon = 1.0e-4);
+    assert_relative_eq!(raw_at(3_319), -1.0, epsilon = 1.0e-3);
 }
 
 #[test]

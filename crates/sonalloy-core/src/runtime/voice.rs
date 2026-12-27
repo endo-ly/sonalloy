@@ -10,6 +10,7 @@ use crate::runtime::dsp::{cosine_fade_gain, db_to_linear};
 use super::adsr::AdsrRuntime;
 use super::external_audio::ExternalAudioBlock;
 use super::generator::GeneratorRuntime;
+use super::instrument::QUANTUM_FRAMES;
 use super::mix::{MonoPanStepper, StereoPanStepper};
 use super::modulation::{
     LayerGeneratorTargetSpan, LayerTargetSpan, SharedParameterSpan, ValueSpan, VoiceTargetScratch,
@@ -17,7 +18,7 @@ use super::modulation::{
 };
 use super::processor::{LayerProcessorChain, ProcessorTargetSpan, StereoProcessorChain};
 use super::random::{bipolar_f32, splitmix64_finalizer};
-use super::smoothing::{CONTROL_SEGMENT_FRAMES, Smoother, rounded_frame_count};
+use super::smoothing::{Smoother, frames_to_grid, rounded_frame_count};
 use super::source::{SegmentedVoiceSource, SourceTiming};
 use super::stem::LayerStemCapture;
 
@@ -110,7 +111,7 @@ impl AnalogDriftRuntime {
             };
         }
         if self.segment_remaining == 0 {
-            self.segment_remaining = frames_to_grid(absolute_frame, CONTROL_SEGMENT_FRAMES);
+            self.segment_remaining = frames_to_grid(absolute_frame, QUANTUM_FRAMES);
             self.pitch_value = drift_value(
                 compiled.seed,
                 self.voice_slot,
@@ -334,7 +335,10 @@ impl LayerDelayCompensation {
         let output = (self.left[self.position], self.right[self.position]);
         self.left[self.position] = left;
         self.right[self.position] = right;
-        self.position = (self.position + 1) % self.delay_frames;
+        self.position += 1;
+        if self.position == self.delay_frames {
+            self.position = 0;
+        }
         self.pending_frames = self.pending_frames.saturating_add(1).min(self.delay_frames);
         output
     }
@@ -346,7 +350,10 @@ impl LayerDelayCompensation {
         let output = (self.left[self.position], self.right[self.position]);
         self.left[self.position] = 0.0;
         self.right[self.position] = 0.0;
-        self.position = (self.position + 1) % self.delay_frames;
+        self.position += 1;
+        if self.position == self.delay_frames {
+            self.position = 0;
+        }
         self.pending_frames -= 1;
         output
     }
@@ -930,9 +937,6 @@ impl VoiceRuntime {
         {
             return Err(ProcessError::invalid_state());
         }
-        layer_mono[..frames].fill(0.0);
-        layer_left[..frames].fill(0.0);
-        layer_right[..frames].fill(0.0);
         voice_left[..frames].fill(0.0);
         voice_right[..frames].fill(0.0);
         if self.state == VoiceState::Idle {
@@ -981,7 +985,9 @@ impl VoiceRuntime {
             let subspan = shared.subspan(offset, chunk);
             self.advance_source_spans(
                 compiled,
+                offset,
                 chunk,
+                frames,
                 frames_to_grid(absolute_frame + offset as u64, quantum_frames),
                 timing,
                 free_run_lfo_spans,
@@ -1133,10 +1139,14 @@ impl VoiceRuntime {
             }
             let was_active = layer.active;
             let target = targets.layers[index];
-            layer_mono[..frames].fill(0.0);
-            layer_left[..frames].fill(0.0);
-            layer_right[..frames].fill(0.0);
             let generator_finished = if was_active {
+                match layer.output_mode {
+                    GeneratorOutputMode::Mono => layer_mono[..frames].fill(0.0),
+                    GeneratorOutputMode::Stereo => {
+                        layer_left[..frames].fill(0.0);
+                        layer_right[..frames].fill(0.0);
+                    }
+                }
                 let finished = layer.render_source(
                     frames,
                     self.note_number,
@@ -1304,10 +1314,13 @@ impl VoiceRuntime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn advance_source_spans(
         &mut self,
         compiled: &CompiledInstrument,
+        offset: usize,
         frames: usize,
+        total_frames: usize,
         to_grid: usize,
         timing: SourceTiming,
         free_run_lfo_spans: &[Option<ValueSpan>],
@@ -1325,7 +1338,7 @@ impl VoiceRuntime {
                 continue;
             }
             if let Some(shared) = free_run_lfo_spans[index] {
-                *span = shared;
+                *span = shared.subspan_linear(offset, frames, total_frames);
                 continue;
             }
             *span = state.advance(&source.source, frames, to_grid, timing)?;
@@ -1930,14 +1943,6 @@ fn fade_out_gain(fade_out: Option<(usize, usize)>, frame: usize) -> f32 {
     fade_out.map_or(1.0, |(remaining, total)| {
         cosine_fade_gain(remaining.saturating_sub(frame) as f64, total)
     })
-}
-
-/// Frames from an absolute position to the next multiple of the control quantum.
-fn frames_to_grid(absolute_frame: u64, quantum_frames: usize) -> usize {
-    let quantum = quantum_frames as u64;
-    #[allow(clippy::cast_possible_truncation)]
-    let to_grid = (quantum - absolute_frame % quantum) as usize;
-    to_grid
 }
 
 /// Frames still buffered inside the voice processor chain when every layer has finished.

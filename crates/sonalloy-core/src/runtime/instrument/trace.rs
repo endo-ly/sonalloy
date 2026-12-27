@@ -1,5 +1,4 @@
 use super::super::modulation::{EvaluatedParameterValue, apply_domain_sum_with_maximum};
-use super::super::source::lfo_value;
 use super::super::voice::{VoiceRuntime, VoiceState};
 use super::{RuntimeGeneration, phase_fraction};
 use crate::compiler::{
@@ -279,7 +278,6 @@ impl RuntimeGeneration {
     }
 
     /// Return the shared value of a free-running LFO, or `None` for a source owned by voices.
-    #[allow(clippy::cast_possible_truncation)]
     fn free_run_lfo_value(&self, handle: SourceHandle) -> Option<f32> {
         if !self.compiled.is_free_run_lfo(handle) {
             return None;
@@ -288,13 +286,9 @@ impl RuntimeGeneration {
         else {
             return None;
         };
-        self.free_run_lfo_segments
-            .get(handle.index())?
-            .current()
-            .or_else(|| {
-                let phase = *self.free_run_lfo_phases.get(handle.index())?;
-                Some(lfo_value(lfo.waveform, phase as f32))
-            })
+        self.free_run_lfo_states
+            .get(handle.index())
+            .map(|state| state.current_value(lfo.waveform))
     }
 
     fn trace_instrument_source(
