@@ -1,71 +1,7 @@
-use super::{Error, Result, array, fields, integer, number, object, required, string, text_field};
+use super::{
+    Error, Result, array, drums, fields, integer, number, object, required, string, text_field,
+};
 use serde_json::Value;
-
-pub(super) const DRUM_RESERVED_KEYS: &[&str] = &["from", "velocity", "overrides", "when"];
-
-fn merge_drums_into(result: &mut Value, overlay: &Value, path: &str) -> Result<()> {
-    let out = result
-        .as_object_mut()
-        .ok_or_else(|| Error::new(path, "expected a drums mapping"))?;
-    for (key, value) in object(overlay, path)? {
-        if key == "from" {
-            continue;
-        }
-        if value.is_null() {
-            out.remove(key);
-            continue;
-        }
-        if key == "overrides" {
-            let target = out
-                .entry(key.clone())
-                .or_insert_with(|| serde_json::json!([]));
-            target
-                .as_array_mut()
-                .ok_or_else(|| Error::new(path, "expected overrides list"))?
-                .extend(array(value, path)?.iter().cloned());
-        } else {
-            out.insert(key.clone(), value.clone());
-        }
-    }
-    Ok(())
-}
-
-fn resolve_named_drums(top_drums: Option<&Value>, name: &str, path: &str) -> Result<Value> {
-    let top = top_drums.ok_or_else(|| Error::new(path, "undefined drums reference"))?;
-    inherit(top, name, true, path, Some(top))
-}
-
-fn merge_section_drums(
-    result: &mut Value,
-    child: &Value,
-    path: &str,
-    top_drums: Option<&Value>,
-) -> Result<()> {
-    if child.is_null() {
-        result
-            .as_object_mut()
-            .expect("merged section mapping")
-            .remove("drums");
-        return Ok(());
-    }
-    if child.is_string() {
-        result["drums"] = child.clone();
-        return Ok(());
-    }
-    let child_map = object(child, path)?;
-    let mut base = if let Some(from) = child_map.get("from") {
-        resolve_named_drums(top_drums, string(from, path)?, path)?
-    } else {
-        match result.get("drums") {
-            Some(Value::String(name)) => resolve_named_drums(top_drums, name, path)?,
-            Some(Value::Object(_)) => result["drums"].clone(),
-            _ => serde_json::json!({}),
-        }
-    };
-    merge_drums_into(&mut base, child, path)?;
-    result["drums"] = base;
-    Ok(())
-}
 
 fn merge_parts(result: &mut Value, child: &Value, path: &str) -> Result<()> {
     if child.is_null() {
@@ -93,80 +29,65 @@ fn merge_parts(result: &mut Value, child: &Value, path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Merges a `from` chain. With `drums = true`, `dict` is the top-level
-/// `drums` dictionary and entries are flat drum definitions; otherwise
-/// `dict` holds sections and `parts`/`drums` merge key by key.
-pub(super) fn inherit(
-    dict: &Value,
-    name: &str,
-    drums: bool,
-    path: &str,
-    top_drums: Option<&Value>,
-) -> Result<Value> {
-    fn visit(
-        dict: &Value,
-        name: &str,
-        drums: bool,
-        path: &str,
-        top_drums: Option<&Value>,
-        stack: &mut Vec<String>,
-    ) -> Result<Value> {
-        if stack.len() >= 128 || stack.iter().any(|s| s == name) {
+/// Lists the section `name` and its `from` ancestors, the farthest first.
+pub(super) fn lineage<'a>(sections: &'a Value, name: &'a str) -> Result<Vec<(&'a str, &'a Value)>> {
+    let path = format!("sections.{name}");
+    let mut chain: Vec<(&str, &Value)> = Vec::new();
+    let mut next = Some(name);
+    while let Some(name) = next {
+        if chain.len() >= 128 || chain.iter().any(|(visited, _)| *visited == name) {
             return Err(Error::new(path, format!("cyclic reference to {name}")));
         }
-        let value = dict
+        let section = sections
             .get(name)
-            .ok_or_else(|| Error::new(path, format!("undefined reference {name}")))?;
-        stack.push(name.into());
-        let mut result = if let Some(from) = value.get("from") {
-            visit(dict, string(from, path)?, drums, path, top_drums, stack)?
-        } else {
-            serde_json::json!({})
-        };
-        if drums {
-            merge_drums_into(&mut result, value, path)?;
-        } else {
-            for (key, child) in object(value, path)?.clone() {
-                if key == "from" {
-                    continue;
-                }
-                match key.as_str() {
-                    "parts" => merge_parts(&mut result, &child, path)?,
-                    "drums" => merge_section_drums(&mut result, &child, path, top_drums)?,
-                    _ => {
-                        if child.is_null() {
-                            result
-                                .as_object_mut()
-                                .expect("merged section mapping")
-                                .remove(&key);
-                        } else {
-                            result[&key] = child;
-                        }
-                    }
-                }
-            }
-        }
-        stack.pop();
-        Ok(result)
+            .ok_or_else(|| Error::new(&path, format!("undefined reference {name}")))?;
+        chain.push((name, section));
+        next = section
+            .get("from")
+            .map(|from| string(from, &path))
+            .transpose()?;
     }
-    visit(dict, name, drums, path, top_drums, &mut Vec::new())
+    chain.reverse();
+    Ok(chain)
 }
 
-/// Resolves a section `drums` value (reference name or inline definition)
-/// against the top-level `drums` dictionary into one flat definition.
-pub(super) fn drums_definition(doc: &Value, value: &Value, path: &str) -> Result<Value> {
-    let top = doc.get("drums");
-    if let Some(name) = value.as_str() {
-        return resolve_named_drums(top, name, path);
+/// Merges the section `name` over its `from` ancestors, except for `drums`,
+/// which [`drums::section`] resolves.
+pub(super) fn inherit(sections: &Value, name: &str) -> Result<Value> {
+    let path = format!("sections.{name}");
+    let mut result = serde_json::json!({});
+    for (_, section) in lineage(sections, name)? {
+        for (key, child) in object(section, &path)? {
+            match key.as_str() {
+                "from" | "drums" => {}
+                "parts" => merge_parts(&mut result, child, &path)?,
+                _ if child.is_null() => {
+                    result
+                        .as_object_mut()
+                        .expect("merged section mapping")
+                        .remove(key);
+                }
+                _ => result[key] = child.clone(),
+            }
+        }
     }
-    let map = object(value, path)?;
-    let mut base = if let Some(from) = map.get("from") {
-        resolve_named_drums(top, string(from, path)?, path)?
-    } else {
-        serde_json::json!({})
+    Ok(result)
+}
+
+/// Reads an inclusive 1-based `[start, end]` range over `length` entries.
+pub(super) fn range(value: &Value, length: usize, path: &str) -> Result<std::ops::Range<usize>> {
+    let [start, end] = array(value, path)?.as_slice() else {
+        return Err(Error::new(path, "expected [start, end]"));
     };
-    merge_drums_into(&mut base, value, path)?;
-    Ok(base)
+    let start = usize::try_from(integer(start, path)?).unwrap_or(0);
+    let end = usize::try_from(integer(end, path)?).unwrap_or(0);
+    if start == 0 || end < start || end > length {
+        return Err(Error::new(
+            path,
+            format!("range must be within 1..{length}"),
+        ));
+    }
+    Ok(start - 1..end)
 }
 
 #[derive(Clone)]
@@ -304,20 +225,16 @@ fn phrase_items(
         } else {
             fields(item, &["use", "items", "shift_steps"], &origin)?;
             let source = visit_phrase(dict, text_field(item, "use", &origin)?, &origin, stack)?;
-            let range = array(required(item, "items", &origin)?, &origin)?;
-            if range.len() != 2 {
-                return Err(Error::new(&origin, "items must be [start,end]"));
-            }
-            let start = usize::try_from(integer(&range[0], &origin)?).unwrap_or(0);
-            let end = usize::try_from(integer(&range[1], &origin)?).unwrap_or(0);
-            if start == 0 || end < start || end > source.items.len() {
-                return Err(Error::new(&origin, "item range is outside phrase"));
-            }
+            let range = range(
+                required(item, "items", &origin)?,
+                source.items.len(),
+                &origin,
+            )?;
             let shift = item
                 .get("shift_steps")
                 .map_or(Ok(super::q(0, 1)), |v| super::time::rational(v, &origin))?
                 / super::q(4, 1);
-            for mut item in source.items[start - 1..end].iter().cloned() {
+            for mut item in source.items[range].iter().cloned() {
                 item.shift += &shift;
                 items.push(item);
             }
@@ -329,7 +246,7 @@ fn phrase_items(
     Ok(items)
 }
 
-fn validate_velocity_value(value: &Value, path: &str, relative: bool) -> Result<()> {
+pub(super) fn validate_velocity_value(value: &Value, path: &str, relative: bool) -> Result<()> {
     if let Some(text) = value.as_str() {
         if !relative {
             return Err(Error::new(path, "expected velocity 1..127"));
@@ -491,18 +408,11 @@ pub(super) fn validate_structure(
     if let Some(phrases) = doc.get("phrases") {
         validate_phrases(phrases, phrases, "")?;
     }
-    if let Some(drums) = doc.get("drums") {
-        for (name, value) in object(drums, "drums")? {
-            let p = format!("drums.{name}");
-            validate_drums_map(doc, value, &p)?;
-            inherit(drums, name, true, &p, Some(drums))?;
-        }
-    }
+    drums::validate(doc)?;
     for (name, _) in object(sections, "sections")? {
-        let path = format!("sections.{name}");
-        let top = doc.get("drums");
-        let section = inherit(sections, name, false, &path, top)?;
-        validate_section_references(doc, &section, &path)?;
+        let section = inherit(sections, name)?;
+        validate_section_references(doc, &section, &format!("sections.{name}"))?;
+        drums::section(doc, name)?;
     }
     Ok(())
 }
@@ -739,6 +649,9 @@ fn validate_event_values(v: &Value, kind: &str, path: &str) -> Result<()> {
 fn validate_sections(sections: &Value) -> Result<()> {
     for (name, section) in object(sections, "sections")? {
         let path = format!("sections.{name}");
+        if name.contains('#') {
+            return Err(Error::new(path, "section name must not contain #"));
+        }
         if section.is_null() {
             continue;
         }
@@ -766,9 +679,7 @@ fn validate_sections(sections: &Value) -> Result<()> {
         if let Some(chords) = section.get("chords")
             && !chords.is_null()
         {
-            for item in array(chords, &path)? {
-                string(item, &path)?;
-            }
+            validate_pattern(chords, &format!("{path}.chords"))?;
         }
         if let Some(parts) = section.get("parts")
             && !parts.is_null()
@@ -791,6 +702,20 @@ fn validate_sections(sections: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Checks that a pattern of bars is a string or a list of strings.
+fn validate_pattern(value: &Value, path: &str) -> Result<()> {
+    match value {
+        Value::String(_) => Ok(()),
+        Value::Array(items) if !items.is_empty() => {
+            for (index, item) in items.iter().enumerate() {
+                string(item, &format!("{path}[{index}]"))?;
+            }
+            Ok(())
+        }
+        _ => Err(Error::new(path, "expected a string or a list of strings")),
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -868,18 +793,7 @@ fn validate_part(value: &Value, path: &str) -> Result<()> {
         validate_velocity_value(velocity, &format!("{path}.velocity"), true)?;
     }
     if let Some(pedal) = value.get("pedal") {
-        match pedal {
-            Value::String(_) => {}
-            Value::Array(list) => {
-                if list.is_empty() {
-                    return Err(Error::new(path, "pedal must not be empty"));
-                }
-                for item in list {
-                    string(item, path)?;
-                }
-            }
-            _ => return Err(Error::new(path, "expected a pedal string or list")),
-        }
+        validate_pattern(pedal, &format!("{path}.pedal"))?;
     }
     if let Some(relative) = value.get("relative_to")
         && !["tonic", "chord_bass"].contains(&string(relative, path)?)
@@ -986,7 +900,7 @@ fn validate_instruments(
     }
     for (name, v) in object(instruments, "instruments")? {
         let path = format!("instruments.{name}");
-        if DRUM_RESERVED_KEYS.contains(&name.as_str()) {
+        if drums::RESERVED_KEYS.contains(&name.as_str()) {
             return Err(Error::new(
                 &path,
                 "drum reserved keys cannot be used as instrument ids",
@@ -1089,42 +1003,6 @@ fn validate_instruments(
     Ok(())
 }
 
-fn validate_bar_condition(v: &Value, path: &str) -> Result<()> {
-    let map = object(v, path)?;
-    if map.len() != 1 {
-        return Err(Error::new(
-            path,
-            "override requires exactly one bar condition",
-        ));
-    }
-    let key = map.keys().next().expect("one condition");
-    match key.as_str() {
-        "odd" | "even" => {
-            if map[key] != Value::Bool(true) {
-                return Err(Error::new(path, "bar condition must be true"));
-            }
-        }
-        "every" => {
-            if integer(&map[key], path)? < 1 {
-                return Err(Error::new(path, "every must be positive"));
-            }
-        }
-        "bars" => {
-            let bars = array(&map[key], path)?;
-            if bars.is_empty() {
-                return Err(Error::new(path, "bars must not be empty"));
-            }
-            for bar in bars {
-                if bar != "last" {
-                    integer(bar, path)?;
-                }
-            }
-        }
-        _ => return Err(Error::new(path, "unknown bar condition")),
-    }
-    Ok(())
-}
-
 fn validate_hit_instruments(doc: &Value, entry: &Value, path: &str) -> Result<()> {
     let targets: Vec<(String, String)> = match required(entry, "instrument", path)? {
         Value::String(id) => vec![(id.clone(), format!("{path}.instrument"))],
@@ -1149,7 +1027,7 @@ fn validate_hit_instruments(doc: &Value, entry: &Value, path: &str) -> Result<()
     Ok(())
 }
 
-fn require_trigger_note(doc: &Value, id: &str, path: &str) -> Result<()> {
+pub(super) fn require_trigger_note(doc: &Value, id: &str, path: &str) -> Result<()> {
     let has_trigger = doc["instruments"][id].get("trigger_note_midi").is_some();
     if !has_trigger {
         return Err(Error::new(
@@ -1162,94 +1040,8 @@ fn require_trigger_note(doc: &Value, id: &str, path: &str) -> Result<()> {
     Ok(())
 }
 
-fn instrument_exists(doc: &Value, id: &str) -> bool {
+pub(super) fn instrument_exists(doc: &Value, id: &str) -> bool {
     doc.get("instruments").and_then(|v| v.get(id)).is_some()
-}
-
-fn validate_drums_map(doc: &Value, value: &Value, path: &str) -> Result<()> {
-    let map = object(value, path)?;
-    for (key, item) in map {
-        let p = format!("{path}.{key}");
-        match key.as_str() {
-            "from" => {
-                let name = string(item, &p)?;
-                if doc.get("drums").and_then(|drums| drums.get(name)).is_none() {
-                    return Err(Error::new(&p, format!("undefined drums reference {name}")));
-                }
-            }
-            "velocity" => validate_velocity_value(item, &p, true)?,
-            "overrides" => {
-                for (i, entry) in array(item, &p)?.iter().enumerate() {
-                    let ep = format!("{p}[{i}]");
-                    let entry_map = object(entry, &ep)?;
-                    validate_bar_condition(required(entry, "when", &ep)?, &format!("{ep}.when"))?;
-                    for (id, pattern) in entry_map {
-                        if id == "when" {
-                            continue;
-                        }
-                        if !instrument_exists(doc, id) {
-                            return Err(Error::new(
-                                format!("{ep}.{id}"),
-                                format!("undefined instrument {id}"),
-                            ));
-                        }
-                        require_trigger_note(doc, id, &format!("{ep}.{id}"))?;
-                        if pattern.is_null() {
-                            return Err(Error::new(
-                                format!("{ep}.{id}"),
-                                "override pattern must be a bar string",
-                            ));
-                        }
-                        string(pattern, &format!("{ep}.{id}"))?;
-                    }
-                }
-            }
-            _ => {
-                if key == "when" {
-                    return Err(Error::new(
-                        &p,
-                        "when is only allowed inside drums overrides",
-                    ));
-                }
-                if !instrument_exists(doc, key) {
-                    return Err(Error::new(&p, format!("undefined instrument {key}")));
-                }
-                if item.is_null() {
-                    continue;
-                }
-                require_trigger_note(doc, key, &p)?;
-                bar_strings(item, &p)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Checks a drum pattern: one bar string, or a non-empty list of bar strings.
-fn bar_strings(value: &Value, path: &str) -> Result<()> {
-    let Some(list) = value.as_array() else {
-        return string(value, path).map(|_| ());
-    };
-    if list.is_empty() {
-        return Err(Error::new(path, "drum pattern must not be empty"));
-    }
-    for item in list {
-        string(item, path)?;
-    }
-    Ok(())
-}
-
-fn validate_drums_value(doc: &Value, value: &Value, path: &str) -> Result<()> {
-    if let Some(name) = value.as_str() {
-        if doc.get("drums").and_then(|drums| drums.get(name)).is_none() {
-            return Err(Error::new(
-                path,
-                format!("undefined drums reference {name}"),
-            ));
-        }
-        return Ok(());
-    }
-    validate_drums_map(doc, value, path)
 }
 
 fn validate_section_references(doc: &Value, section: &Value, path: &str) -> Result<()> {
@@ -1291,9 +1083,6 @@ fn validate_section_references(doc: &Value, section: &Value, path: &str) -> Resu
                 }
             }
         }
-    }
-    if let Some(drums) = section.get("drums") {
-        validate_drums_value(doc, drums, &format!("{path}.drums"))?;
     }
     if let Some(list) = section.get("events") {
         for (i, entry) in array(list, path)?.iter().enumerate() {

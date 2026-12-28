@@ -71,20 +71,10 @@ fn node(
     source.indices.insert(path.into(), byte_index);
     let value = match event {
         Event::Scalar(text, style, anchor, tag) => {
-            let rational_field = matches!(
-                path.rsplit('.').next(),
-                Some(
-                    "gate"
-                        | "duration_steps"
-                        | "duration_quarters"
-                        | "offset_quarters"
-                        | "last_bar_quarters"
-                )
-            );
             if anchor != 0 || tag.is_some() {
                 return Err(fail("YAML anchors and tags are not supported"));
             }
-            if style == TScalarStyle::Plain && !rational_field {
+            if style == TScalarStyle::Plain {
                 match text.as_str() {
                     "true" => Value::Bool(true),
                     "false" => Value::Bool(false),

@@ -8,7 +8,10 @@ use super::{
     TempoChange, array, integer, number, object, optional_int, optional_number, q, required,
     string, text_field,
 };
-use super::{resolve, syntax};
+use super::{drums, resolve, syntax};
+
+/// The most bars one form entry may span.
+pub(super) const MAX_SECTION_BARS: usize = 100_000;
 
 #[derive(Clone)]
 struct Section {
@@ -175,13 +178,7 @@ pub(super) fn lower(doc: &Value) -> Result<ScorePlan> {
 
 fn expand_declared_events(doc: &Value, builder: &mut Builder<'_>) -> Result<()> {
     for (name, _) in object(&doc["sections"], "sections")? {
-        let section = resolve::inherit(
-            &doc["sections"],
-            name,
-            false,
-            &format!("sections.{name}"),
-            doc.get("drums"),
-        )?;
+        let section = resolve::inherit(&doc["sections"], name)?;
         if let Some(events) = section.get("events") {
             for (i, event) in array(events, name)?.iter().enumerate() {
                 if super::is_extension_event(event) {
@@ -208,21 +205,6 @@ impl Builder<'_> {
             || Ok(s.swing.clone()),
             |v| super::time::Swing::parse(v, path).map(Some),
         )
-    }
-
-    fn grid(
-        &self,
-        s: &Section,
-        text: &str,
-        length: &Quarter,
-        drums: bool,
-        id: &str,
-    ) -> Result<Vec<(Quarter, Quarter, String)>> {
-        Ok(time_cells(
-            syntax::grid(text, s.meter, length, drums)?,
-            self.swing(s, id, "instruments")?.as_ref(),
-            length,
-        ))
     }
 
     fn event_targets(&self, event: &Value, path: &str) -> Result<()> {
@@ -534,18 +516,22 @@ impl Builder<'_> {
         let Some(chords) = s.value.get("chords") else {
             return Ok(());
         };
-        let chords = array(chords, &path)?;
-        if chords.len() != s.bars.len() {
+        let bars = pattern_bars(chords, &path)?;
+        if bars.len() != s.bars.len() {
             return Err(Error::new(
                 path,
-                "chord list must contain one entry per bar",
+                format!(
+                    "chords cover {} bars of a {}-bar section",
+                    bars.len(),
+                    s.bars.len()
+                ),
             ));
         }
         let interval = q(4, i64::from(s.meter.1));
         let mut cursor = s.start.clone();
-        for (bar, length) in chords.iter().zip(&s.bars) {
-            let slots = syntax::chords_bar(string(bar, &path)?, length, &interval)
-                .map_err(|e| e.at(&path))?;
+        for ((path, offset, bar), length) in bars.into_iter().zip(&s.bars) {
+            let slots = syntax::chords_bar(bar, length, &interval)
+                .map_err(|error| error.in_bar(&path, offset, bar))?;
             for slot in slots {
                 self.harmony.push((
                     &cursor + &slot.actual,
@@ -596,8 +582,8 @@ impl Builder<'_> {
                 self.part(s, name, part, velocity, &format!("{path}.parts.{name}"))?;
             }
         }
-        if let Some(drums) = s.value.get("drums") {
-            self.drums(s, drums, velocity, &format!("{path}.drums"))?;
+        if let Some(drums) = drums::section(self.doc, &s.name)? {
+            self.drums(s, &drums, velocity)?;
         }
         let mut transforms = Vec::new();
         if let Some(events) = s.value.get("events") {
@@ -637,9 +623,9 @@ impl Builder<'_> {
         let material = if let Some(reference) = phrase_value.as_str() {
             let mut material = resolve::phrase(&self.doc["phrases"], reference, path)?;
             if let Some(range) = part.get("slice_items") {
-                let (start, end) = bar_range(range, material.items.len(), path)?;
-                material.items = material.items[start - 1..end].to_vec();
-                if start != 1 {
+                let range = resolve::range(range, material.items.len(), path)?;
+                material.items = material.items[range.clone()].to_vec();
+                if range.start != 0 {
                     material.pickup = q(0, 1);
                 }
             }
@@ -690,7 +676,6 @@ impl Builder<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_lines)]
     fn pedal(
         &mut self,
         s: &Section,
@@ -708,17 +693,28 @@ impl Builder<'_> {
                 "multiple parts with pedal for the same instrument in one section",
             ));
         }
-        let interval = q(4, i64::from(s.meter.1));
+        let bars = pattern_bars(pedal, &pedal_path)?;
         let range_bars = s.bars.len() - at_bar + 1;
+        if !range_bars.is_multiple_of(bars.len()) {
+            return Err(Error::new(
+                &pedal_path,
+                format!(
+                    "a {}-bar pedal pattern cannot repeat evenly over {range_bars} bars",
+                    bars.len()
+                ),
+            ));
+        }
+        let interval = q(4, i64::from(s.meter.1));
+        let swing = self.swing(s, id, &pedal_path)?;
         let section_end = &s.start + start_offset + length;
         let mut down = false;
         let mut previous_p: Option<Quarter> = None;
         let mut bar_start = start_offset.clone();
-        for (index, bar_length) in s.bars[at_bar - 1..].iter().enumerate() {
-            let text = phrase_bar(pedal, index, range_bars, &pedal_path)?.to_owned();
-            let cells =
-                syntax::pedal_bar(&text, bar_length, &interval).map_err(|e| e.at(&pedal_path))?;
-            let grid_cells: Vec<syntax::GridCell> = cells
+        for (bar_length, (path, offset, bar)) in
+            s.bars[at_bar - 1..].iter().zip(bars.iter().cycle())
+        {
+            let cells = syntax::pedal_bar(bar, bar_length, &interval)
+                .map_err(|error| error.in_bar(path, *offset, bar))?
                 .into_iter()
                 .map(|cell| syntax::GridCell {
                     at: cell.at,
@@ -728,56 +724,29 @@ impl Builder<'_> {
                     tuplet: None,
                 })
                 .collect();
-            let warped = time_cells_with_offsets(
-                grid_cells,
-                self.swing(s, id, &pedal_path)?.as_ref(),
-                bar_length,
-            );
-            for (at_in_bar, _, token, token_offset) in warped {
-                let at_abs = &s.start + &bar_start + &at_in_bar;
-                match token.as_str() {
+            for (at_in_bar, _, mark, token_offset) in time_cells(cells, swing.as_ref(), bar_length)
+            {
+                let at = &s.start + &bar_start + &at_in_bar;
+                let token_offset = offset + token_offset;
+                let token = Some((mark.clone(), token_offset));
+                match mark.as_str() {
                     "p" => {
-                        if down {
-                            let release = previous_p
-                                .clone()
-                                .expect("down implies a press")
-                                .max(&at_abs - &q(1, 32));
-                            self.push_control(
-                                id,
-                                release,
-                                q(0, 1),
-                                MusicalEvent::SustainPedal {
-                                    tick: 0,
-                                    down: false,
-                                },
-                                &pedal_path,
-                            )?;
-                            self.events.last_mut().expect("pedal release").token_offset =
-                                Some(token_offset);
+                        if let Some(press) = previous_p.filter(|_| down) {
+                            let release = press.max(&at - &q(1, 32));
+                            self.push_pedal(id, release, false, path, token.clone())?;
                         }
-                        self.push_control(
-                            id,
-                            at_abs.clone(),
-                            q(0, 1),
-                            MusicalEvent::SustainPedal {
-                                tick: 0,
-                                down: true,
-                            },
-                            &pedal_path,
-                        )?;
-                        self.events.last_mut().expect("pedal press").token_offset =
-                            Some(token_offset);
+                        self.push_pedal(id, at.clone(), true, path, token)?;
                         down = true;
-                        previous_p = Some(at_abs);
+                        previous_p = Some(at);
                     }
                     "-" => {
                         if !down {
                             return Err(Error::new(
-                                &pedal_path,
+                                path,
                                 "pedal sustain without a preceding pedal press",
                             )
                             .with_token_location(
-                                &pedal_path,
+                                path,
                                 token_offset,
                                 "-",
                             ));
@@ -785,18 +754,7 @@ impl Builder<'_> {
                     }
                     "." => {
                         if down {
-                            self.push_control(
-                                id,
-                                at_abs,
-                                q(0, 1),
-                                MusicalEvent::SustainPedal {
-                                    tick: 0,
-                                    down: false,
-                                },
-                                &pedal_path,
-                            )?;
-                            self.events.last_mut().expect("pedal release").token_offset =
-                                Some(token_offset);
+                            self.push_pedal(id, at, false, path, token)?;
                             down = false;
                         }
                     }
@@ -809,17 +767,23 @@ impl Builder<'_> {
             let release = previous_p
                 .expect("down implies a press")
                 .max(&section_end - &q(1, 32));
-            self.push_control(
-                id,
-                release,
-                q(0, 1),
-                MusicalEvent::SustainPedal {
-                    tick: 0,
-                    down: false,
-                },
-                &pedal_path,
-            )?;
+            self.push_pedal(id, release, false, &pedal_path, None)?;
         }
+        Ok(())
+    }
+
+    fn push_pedal(
+        &mut self,
+        id: &str,
+        at: Quarter,
+        down: bool,
+        path: &str,
+        token: Option<(String, usize)>,
+    ) -> Result<()> {
+        let kind = MusicalEvent::SustainPedal { tick: 0, down };
+        self.push_control(id, at, q(0, 1), kind, path)?;
+        let event = self.events.last_mut().expect("pedal event");
+        (event.spelling, event.token_offset) = token.unzip();
         Ok(())
     }
 
@@ -1108,56 +1072,21 @@ impl Builder<'_> {
     fn drums(
         &mut self,
         s: &Section,
-        value: &Value,
+        drums: &drums::DrumDefinition,
         section_velocity: i64,
-        path: &str,
     ) -> Result<()> {
-        let def = resolve::drums_definition(self.doc, value, path)?;
-        let base_path = value
-            .as_str()
-            .map_or_else(|| path.to_owned(), |name| format!("drums.{name}"));
-        let base_velocity = match def.get("velocity") {
+        let base_velocity = match &drums.velocity {
             None => section_velocity,
-            Some(v) => {
-                Self::relative_velocity(v, section_velocity, &format!("{base_path}.velocity"))?
-            }
+            Some((velocity, path)) => Self::relative_velocity(velocity, section_velocity, path)?,
         };
-        let overrides = def.get("overrides").cloned();
         let mut cursor = s.start.clone();
-        for (i, length) in s.bars.iter().enumerate() {
-            let mut instruments = BTreeMap::new();
-            for (id, pattern) in object(&def, path)? {
-                if !resolve::DRUM_RESERVED_KEYS.contains(&id.as_str()) {
-                    instruments.insert(id.clone(), pattern.clone());
-                }
-            }
-            let mut overridden = BTreeSet::new();
-            if let Some(overrides) = &overrides {
-                for entry in array(overrides, path)? {
-                    if condition(&entry["when"], i + 1, s.bars.len(), path)? {
-                        for (id, pattern) in object(entry, path)? {
-                            if id == "when" {
-                                continue;
-                            }
-                            if !overridden.insert(id.clone()) {
-                                return Err(Error::new(
-                                    path,
-                                    "multiple overrides target the same instrument and bar",
-                                ));
-                            }
-                            instruments.insert(id.clone(), pattern.clone());
-                        }
-                    }
-                }
-            }
-            for (id, pattern) in instruments {
-                self.instrument(&id)?;
-                let p = format!("{base_path}.{id}");
-                let text = phrase_bar(&pattern, i, s.bars.len(), &p)?.to_owned();
-                for (at, unit, token) in self
-                    .grid(s, &text, length, true, &id)
-                    .map_err(|e| e.at(&p))?
-                {
+        for (instruments, length) in drums.bars(s.bars.len())?.into_iter().zip(&s.bars) {
+            for (id, bar) in instruments {
+                let gate = self.gate(&id, &bar.path)?;
+                let swing = self.swing(s, &id, "instruments")?;
+                let cells = syntax::grid(&bar.text, s.meter, length)
+                    .map_err(|error| error.in_bar(&bar.path, bar.offset, &bar.text))?;
+                for (at, unit, token, token_offset) in time_cells(cells, swing.as_ref(), length) {
                     let velocity = match token.as_str() {
                         "." => continue,
                         "g" => base_velocity - 55,
@@ -1165,16 +1094,15 @@ impl Builder<'_> {
                         "x" => base_velocity,
                         "X" => base_velocity + 20,
                         _ => {
-                            return Err(Error::new(&p, "drum cells must be ., g, o, x, or X"));
+                            return Err(Error::new("", "drum cells must be ., g, o, x, or X")
+                                .with_token_location("", token_offset, &token)
+                                .in_bar(&bar.path, bar.offset, &bar.text));
                         }
                     };
-                    self.trigger(
-                        &id,
-                        &cursor + at,
-                        &unit * &self.gate(&id, &p)?,
-                        velocity,
-                        &p,
-                    )?;
+                    self.trigger(&id, &cursor + at, unit * &gate, velocity, &bar.path)?;
+                    let event = self.events.last_mut().expect("drum hit");
+                    event.spelling = Some(token);
+                    event.token_offset = Some(bar.offset + token_offset);
                 }
             }
             cursor += length;
@@ -1483,17 +1411,6 @@ fn time_cells(
     cells: Vec<syntax::GridCell>,
     swing: Option<&super::time::Swing>,
     length: &Quarter,
-) -> Vec<(Quarter, Quarter, String)> {
-    time_cells_with_offsets(cells, swing, length)
-        .into_iter()
-        .map(|(at, duration, token, _)| (at, duration, token))
-        .collect()
-}
-
-fn time_cells_with_offsets(
-    cells: Vec<syntax::GridCell>,
-    swing: Option<&super::time::Swing>,
-    length: &Quarter,
 ) -> Vec<(Quarter, Quarter, String, usize)> {
     cells
         .into_iter()
@@ -1517,19 +1434,6 @@ fn time_cells_with_offsets(
         .collect()
 }
 
-fn bar_range(v: &Value, length: usize, path: &str) -> Result<(usize, usize)> {
-    let range = array(v, path)?;
-    if range.len() != 2 {
-        return Err(Error::new(path, "expected [start,end] bar range"));
-    }
-    let a = bar_number(&range[0], length, path)?;
-    let b = bar_number(&range[1], length, path)?;
-    if a > b {
-        return Err(Error::new(path, "bar range is reversed"));
-    }
-    Ok((a, b))
-}
-
 fn bar_number(v: &Value, length: usize, path: &str) -> Result<usize> {
     if v == "last" {
         return Ok(length);
@@ -1541,59 +1445,30 @@ fn bar_number(v: &Value, length: usize, path: &str) -> Result<usize> {
     }
     Ok(n)
 }
-/// Returns bar `bar` (0-based) of a bar pattern: one bar string that every
-/// bar repeats, or a list of N bar strings that repeats as an N-bar phrase.
-fn phrase_bar<'a>(value: &'a Value, bar: usize, bars: usize, path: &str) -> Result<&'a str> {
-    let Some(list) = value.as_array() else {
-        return string(value, path);
-    };
-    if list.is_empty() || !bars.is_multiple_of(list.len()) {
-        return Err(Error::new(
-            path,
-            "section bars must be a multiple of the phrase length",
-        ));
-    }
-    string(&list[bar % list.len()], path)
-}
 
-fn condition(v: &Value, bar: usize, length: usize, path: &str) -> Result<bool> {
-    let map = object(v, path)?;
-    if map.len() != 1 {
-        return Err(Error::new(
-            path,
-            "override requires exactly one bar condition",
-        ));
+/// A bar of a pattern: the path of its scalar, its offset in it, and its text.
+type PatternBar<'a> = (String, usize, &'a str);
+
+/// Lists the bars of a pattern written as one string or a list of strings.
+fn pattern_bars<'a>(value: &'a Value, path: &str) -> Result<Vec<PatternBar<'a>>> {
+    let scalars = match value {
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (format!("{path}[{index}]"), item))
+            .collect(),
+        _ => vec![(path.to_owned(), value)],
+    };
+    let mut bars = Vec::new();
+    for (path, scalar) in scalars {
+        let split = syntax::bars(string(scalar, &path)?).map_err(|error| error.at(&path))?;
+        bars.extend(
+            split
+                .into_iter()
+                .map(|(offset, bar)| (path.clone(), offset, bar)),
+        );
     }
-    if let Some(odd) = v.get("odd") {
-        if odd != &Value::Bool(true) {
-            return Err(Error::new(path, "odd must be true"));
-        }
-        return Ok(bar % 2 == 1);
-    }
-    if let Some(even) = v.get("even") {
-        if even != &Value::Bool(true) {
-            return Err(Error::new(path, "even must be true"));
-        }
-        return Ok(bar.is_multiple_of(2));
-    }
-    if let Some(every) = v.get("every") {
-        let n = integer(every, path)?;
-        if n <= 0 {
-            return Err(Error::new(path, "every must be positive"));
-        }
-        let every =
-            usize::try_from(n).map_err(|_| Error::new(path, "bar condition is too large"))?;
-        return Ok(bar.is_multiple_of(every));
-    }
-    let bars = array(required(v, "bars", path)?, path)?;
-    if bars.is_empty() {
-        return Err(Error::new(path, "bars must not be empty"));
-    }
-    let selected = bars
-        .iter()
-        .map(|v| bar_number(v, length, path))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(selected.contains(&bar))
+    Ok(bars)
 }
 
 fn overlaps(a_start: &Quarter, a_end: &Quarter, b_start: &Quarter, b_end: &Quarter) -> bool {
@@ -1822,17 +1697,12 @@ fn resolve_form(doc: &Value, mut bpm: f64, mut meter: (u8, u8)) -> Result<FormTi
     for (i, entry) in form.iter().enumerate() {
         let path = format!("form[{i}]");
         let name = text_field(entry, "section", &path)?;
-        let value = resolve::inherit(
-            &doc["sections"],
-            name,
-            false,
-            &format!("sections.{name}"),
-            doc.get("drums"),
-        )?;
+        let value = resolve::inherit(&doc["sections"], name)?;
         let count = integer(required(entry, "bars", &path)?, &format!("{path}.bars"))?;
-        if !(1..=100_000).contains(&count) {
-            return Err(Error::new(&path, "bars must be 1..100000"));
-        }
+        let count = usize::try_from(count)
+            .ok()
+            .filter(|count| (1..=MAX_SECTION_BARS).contains(count))
+            .ok_or_else(|| Error::new(&path, format!("bars must be 1..{MAX_SECTION_BARS}")))?;
         if let Some(v) = entry.get("bpm") {
             bpm = number(v, &format!("{path}.bpm"))?;
             if bpm <= 0.0 {
@@ -1853,7 +1723,7 @@ fn resolve_form(doc: &Value, mut bpm: f64, mut meter: (u8, u8)) -> Result<FormTi
             }
         }
         let bar_length = q(i64::from(meter.0) * 4, i64::from(meter.1));
-        let mut bars = vec![bar_length.clone(); usize::try_from(count).expect("positive count")];
+        let mut bars = vec![bar_length.clone(); count];
         if let Some(last) = entry.get("last_bar_quarters") {
             let length = rational(last, &format!("{path}.last_bar_quarters"))?;
             if length <= q(0, 1) || length >= bar_length {

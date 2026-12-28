@@ -443,13 +443,31 @@ pub(super) struct GridCell {
     pub(super) tuplet: Option<(Quarter, Quarter)>,
 }
 
-pub(super) fn grid(
-    text: &str,
-    meter: (u8, u8),
-    length: &Quarter,
-    drums: bool,
-) -> Result<Vec<GridCell>> {
-    let cells = pattern(text, meter, &[q(0, 1), length.clone()], &q(0, 1), drums)?;
+/// Splits a pattern at its `||` bar lines into bars and their offsets.
+pub(super) fn bars(text: &str) -> Result<Vec<(usize, &str)>> {
+    let mut bars = Vec::new();
+    let mut start = 0;
+    loop {
+        let line = text[start..].find("||").map(|index| start + index);
+        let bar = &text[start..line.unwrap_or(text.len())];
+        if bar.trim().is_empty() {
+            let error = Error::new("", "every bar must contain a pattern");
+            return Err(match line.or_else(|| start.checked_sub(2)) {
+                Some(line) => error.with_token_location("", line, "||"),
+                None => error,
+            });
+        }
+        bars.push((start, bar));
+        let Some(line) = line else {
+            return Ok(bars);
+        };
+        start = line + 2;
+    }
+}
+
+/// Parses one bar of a drum pattern.
+pub(super) fn grid(text: &str, meter: (u8, u8), length: &Quarter) -> Result<Vec<GridCell>> {
+    let cells = pattern(text, meter, &[q(0, 1), length.clone()], &q(0, 1), true)?;
     if cells.last().map(|c| &c.at + &c.duration).as_ref() != Some(length) {
         return Err(Error::new("", "grid length must equal the bar length"));
     }
@@ -747,6 +765,7 @@ pub(super) fn chords_bar(
     }
     let mut entries = Vec::new();
     for token in text.split_whitespace() {
+        let offset = token.as_ptr() as usize - text.as_ptr() as usize;
         if token == "|" {
             entries.push(Entry::Assertion);
             continue;
@@ -757,7 +776,7 @@ pub(super) fn chords_bar(
             return Err(Error::new("", "expected chord after anticipation"));
         }
         let (text, length) = split_chord_length(rest);
-        let chord = chord(&text)?;
+        let chord = chord(&text).map_err(|error| error.with_token_location("", offset, token))?;
         entries.push(Entry::Chord {
             chord,
             length,
@@ -890,7 +909,13 @@ pub(super) fn pedal_bar(
             continue;
         }
         if !matches!(ch, 'p' | '-' | '.') {
-            return Err(Error::new("", "pedal cells must be p, -, or ."));
+            return Err(
+                Error::new("", "pedal cells must be p, -, or .").with_token_location(
+                    "",
+                    position,
+                    &ch.to_string(),
+                ),
+            );
         }
         cells.push(PedalCell {
             at: q(i64::try_from(cells.len()).expect("pedal cell count"), 4),
@@ -1174,6 +1199,27 @@ mod tests {
             "(1 3):x",
         ] {
             assert!(note(token).is_err(), "{token}");
+        }
+    }
+
+    #[test]
+    fn bar_lines_split_patterns_and_empty_bars_point_at_the_line() {
+        assert_eq!(
+            bars("x... | x... || .x..").unwrap(),
+            [(0, "x... | x... "), (14, " .x..")]
+        );
+        for (text, line) in [
+            ("|| x", Some(0)),
+            ("x ||", Some(2)),
+            ("x || || x", Some(5)),
+            (" ", None),
+        ] {
+            let error = bars(text).unwrap_err();
+            let located = error
+                .context
+                .and_then(|context| context.token_location)
+                .map(|(offset, _)| offset);
+            assert_eq!(located, line, "{text}");
         }
     }
 
