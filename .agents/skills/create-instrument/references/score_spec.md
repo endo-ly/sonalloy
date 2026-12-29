@@ -125,11 +125,13 @@ ScoreはほかのScoreファイルを参照できず、1ファイルと本仕様
 - **長さ**：空白区切りのトークンは末尾に `:<長さ>` を付けられる。長さはステップ（16 分音符）単位の正の整数または `"p/q"` 形式の分数で、省略時は 1（`chords` だけは小節を均等に分ける）。`5:6` と `5 - - - - -` は同じ演奏になる。ドラムとペダルのトークンは常に 1 ステップ。
 - **連符**：フレーズでは `[1 2 b3]` または `[(1 3 5) (2 4 6) (3 5 7)]` のように角括弧内の要素で 1 区間を等分する。`[1 2 b3]:4` のように括弧の後へ長さを付けると、その長さを等分する。長さを省略した連符は区間の境界から始まらなければならず、小節の残りが 1 区間より短い場合は残りの長さを等分する。括弧内のトークンには長さを付けられない。ドラムの連符（`[ggooxX]`）は長さを省略した形だけを使う。ペダルとコード進行では連符を使えない。
 - **区間の表明 `|`** ：その位置が区間の境界であることを表明する。
-- **小節線の表明 `||`** ：その位置が小節の境界であることを表明する。
+- **小節線 `||`** ：その位置が小節の境界であることを示す。ドラム・ペダル・コード進行では、小節の区切りとして必ず書く。
 
-表明は任意であり、書いた位置が境界でなければエラーとする。トークンの間にだけ置け、文字列の先頭・末尾や連続した表明は書けない。境界は小節の先頭から数え、端数小節の終端も境界である。音がまたがる境界には表明を書かない。
+それ以外の表明は任意であり、書いた位置が境界でなければエラーとする。どちらもトークンの間にだけ置け、文字列の先頭・末尾や連続した位置には書けない。境界は小節の先頭から数え、端数小節の終端も境界である。音がまたがる境界には表明を書かない。
 
-ドラムとペダルの 1 文字列は 1 小節を表し、その長さは小節長と一致しなければならない。1 小節の文字列の代わりに N 個の文字列のリストを書くと N 小節のパターンとして繰り返す（適用範囲の小節数が N の倍数でない場合はエラー）。フレーズの要素は任意の長さを持てる。
+1 つの文字列には何小節でも書ける。ドラムは文字列、ペダルとコード進行は文字列か文字列のリスト、フレーズは文字列のリストで書く。リストは順につながり、要素の長さは自由だが、ペダルとコード進行は小節単位で分ける。ドラム・ペダル・コード進行では、小節ごとの長さが実際の小節長と一致しなければならない。
+
+フレーズの続く休みは 1 トークンにまとめ（`.:64`）、途中から入るパートは `at_bar` で始める。
 
 ### 3.3 フレーズ文字列（単音・重音）
 
@@ -196,9 +198,7 @@ instruments:
 ```yaml
 piano_rh:
   instrument: piano
-  pedal:
-    - 'p--- ---- | p--- ----'
-    - 'p--- ---- | p--- ....'
+  pedal: 'p--- ---- | p--- ---- || p--- ---- | p--- ....'
   phrase: [...]
 ```
 
@@ -210,28 +210,34 @@ piano_rh:
 | `-`  | 踏み下げを継続する。先行する `p` がない場合はエラー                                                                                                             |
 | `.`  | ペダルを離す（CC64=0）。直前が離れていれば何もしない                                                                                                            |
 
-- `pedal` は 1 小節の文字列、または N 小節のリスト（パートの演奏小節数が N の倍数でなければエラー）。
+- 文字列、または文字列のリスト。パートの演奏小節数より短ければ繰り返す（割り切れなければエラー）。
 - パート終端で踏み下げ中のまま終わった場合は、`max(最後の p, パート終端 − 1/32 四分音符)` で自動的に離す。
 - 同じ楽器を使う複数のパートに同時に `pedal` を書くことはできない（1 楽器につきセクション内 1 パートまで）。同楽器への `events` の `sustain` と同一時刻に衝突した場合はエラー。
 
 ### 3.6 ドラム文字列
 
+同時に鳴る楽器をまとまりにして、上から順に書く。
+
 ```yaml
 drums:
-  chorus_beat:
-    kick:
-      - 'X..x ..X. | ..X. ....'
-      - 'X..x ..X. | ..X. ..x.'
-    snare:
-      - '.... X..g | .g.. X...'
-      - '.... X..g | .g.. X..o'
-    hat: 'xoxx xoxx | xoxx xoxx'
-    overrides:
-      - when: { bars: [4, last] }
-        snare: '.... X..g | .gox [xxXX]'
+  verse_beat:
+    velocity: 88
+    items:
+      - kick:  'X... ...x | .x.. .... || X... ..x. | .... .X..'
+        snare: '.... X... | .... X..g'
+        hat:   'x.x. x.x. | x.x. x.x.'
+      - kick:  'X... .... | x... .... || X... ..x. | .... ....'
+        snare: '.... X... | .... X... || .... X... | .gox [xxX]'
 ```
 
-ドラム 1 マスは 1 ステップ（空白は無視、`|` 境界表明可、連符 `[ggooxX]` 可）。基準 Velocity `V` は `drums.velocity`（省略時はセクションの `velocity`、それも省略時は `100`）を用い、各文字の Velocity は次の通り（合成後に 1〜127 へクランプ＋warning）：
+- キーは楽器 ID。鳴る音はその楽器の音源と `trigger_note_midi` で決まる。
+- まとまりの長さは最も長い行で決まり、短い行は繰り返す（割り切れなければエラー）。上の `hat` は 2 小節とも鳴る。
+- まとまりに書かない楽器は、その間鳴らない。
+- 1 行は 2 小節を目安にする。縦の噛み合わせを保ったまま行数を抑えられる。
+
+1 マスは 1 ステップ。連符 `[xxX]` は 1 区間（4/4 では 4 マスぶん）を 3 等分する。
+
+`V` は定義の `velocity`。`"+N"`・`"-N"` はセクションの `velocity` からの差で、`from` 元の値には足さない。省略時はセクションの `velocity`、それもなければ `100`。結果が 1〜127 を外れると端の値にして warning を出す。
 
 | 文字 | 強さ       | Velocity |
 | ---- | ---------- | -------- |
@@ -241,10 +247,18 @@ drums:
 | `x`  | 通常       | `V`      |
 | `X`  | アクセント | `V + 20` |
 
-- 発音長は 1 グリッドマス（連符は等分長）× Gate。
-- 音の種類は各キー（楽器 ID）が参照する音源と `trigger_note_midi` で決める。
-- ドラム定義のマップでは `from`・`velocity`・`overrides` を予約キーとし、それ以外のキーを楽器 ID として扱う。`from` でトップレベルの `drums` 定義を継承できる（楽器キー単位マージ、`null` で削除、`overrides` は追記）。
-- 各楽器の値は 1 小節の文字列（全小節で反復）または N 小節のリスト（N 小節のフレーズとして反復。セクション小節数が N の倍数でなければエラー）。楽器ごとに N は異なってよい。
+発音長は 1 マス（連符は等分長）× Gate。
+
+1〜2 小節の繰り返しで済むビートは、`items` を使わず楽器を直接並べられる。この形では楽器ごとに長さが違ってよい。
+
+```yaml
+drums:
+  simple_beat:
+    kick: 'X... .... | X... ....'
+    hat:  'xoxx xoxx | xoxx xoxX'
+```
+
+定義がセクションより短ければ繰り返す（割り切れなければエラー）。
 
 ### 3.7 スウィング
 
@@ -324,17 +338,13 @@ drums:
 ```yaml
 sections:
   chorus:
-    chords:
-      - '4:maj7 5:7'
-      - '3:m7:8 | 6:m7:4 <2:m7:4'
-      - '2:m7:6 5:7:6 1:maj7:4'
-      - '1:maj7'
+    chords: '4:maj7 5:7 || 3:m7:8 | 6:m7:4 <2:m7:4 || 2:m7:6 5:7:6 1:maj7:4 || 1:maj7'
 ```
 
-`chords` の各要素は 1 小節を表す文字列（セクションの小節数と一致させる）。空白区切りで任意の個数のコード（と任意の `|` 区間境界表明）を置ける。
+小節を `||` で区切り、セクションの全小節を書く。長ければ 4 小節ずつのリストに分ける。小節の中には、空白区切りで任意の個数のコードを置ける。
 
-- **均等分割**：文字列内の全トークンが `:<長さ>` を省略している場合、小節長をトークン数で等分する（1 個なら全小節、2 個なら前後半、4 個なら 1 拍ずつ）。
-- **明示長分割**：文字列内に 1 つでも `:<長さ>`（ステップ数の正整数または分数）を書く場合は、その小節内の全トークンに `:<長さ>` を書き、合計長が小節長と一致しなければならない。
+- **均等分割**：小節内の全トークンが `:<長さ>` を省略している場合、小節長をトークン数で等分する（1 個なら全小節、2 個なら前後半、4 個なら 1 拍ずつ）。
+- **明示長分割**：小節内に 1 つでも `:<長さ>`（ステップ数の正整数または分数）を書く場合は、その小節の全トークンに `:<長さ>` を書き、合計長が小節長と一致しなければならない。
 - **食い `<`**：コードの先頭に `<` を付けると、そのコードは本来の位置より `<` の個数ぶんのステップだけ前から入る（例：`"<3:m7:10"` は 16 分 1 つ前から、`"<<<3:m7"` は付点 8 分前から）。
   - 和声上はその小節に属したまま、切り替わる時刻だけを前に出す。前のセクションへ食い込んでもよい。
   - 食い込んだ時刻が直前のコード変更以前になる場合、曲頭より前になる場合はエラーとする。
@@ -377,17 +387,39 @@ phrases:
 
 弱起を除いた部分の先頭がフレーズの**記譜上の原点**であり、`|`・`||` の表明とスウィングの小節はここから数える。弱起の部分は、原点の直前にある同じ長さの小節として扱う。
 
-### 5.2 セクションとドラムの継承・上書き (`from` / `overrides`)
+### 5.2 セクションの継承 (`from`)
 
 `sections.<name>` の `from` は、指定した親セクションを継承し、子セクションに書いた項目で上書き・差分編集する（循環参照はエラー）。
 
-| フィールド                                             | 継承時の統合規則                                                                                                                                                                                   |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parts`                                                | **キー単位でマージ**。新しいパートは追加、既存キーはパート定義全体を上書き、値に `null` を指定すると親のパートを削除                                                                               |
-| `drums`                                                | 親と子がともにマップ（または親が参照文字列で子がマップ）の場合、**楽器キー単位でマージ**（`null` で削除、`overrides` は追記、`velocity` は上書き）。子が参照文字列または `null` の場合は置換／削除 |
-| `chords`, `events`, `velocity`, `notes` | 子に指定があれば置換（`null` で削除）                                                                                                                                                              |
+| フィールド                              | 継承時の統合規則                                                                                                                                    |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parts`                                 | **キー単位でマージ**。新しいパートは追加、既存キーはパート定義全体を上書き、値に `null` を指定すると親のパートを削除                                |
+| `drums`                                 | 子が `items`・`from`・参照名を書けば置換。楽器キー・`velocity`・`overrides` だけなら親に重ねる（楽器キーは置換、`overrides` は追記）。`null` で削除 |
+| `chords`, `events`, `velocity`, `notes` | 子に指定があれば置換（`null` で削除）                                                                                                               |
 
-`drums` の `overrides` は条件 `when` に一致した小節のパターンを、その 1 小節の文字列で完全に置換する。`when` と差し替える楽器キーを同じマップに並べる。`when` は次のいずれか 1 つを指定する（小節番号はセクション内 1 始まり）。
+### 5.3 ドラムの再利用と上書き (`use` / `from` / `overrides`)
+
+一部を使うときは `use`、全体を受け継いで変えるときは `from`、決まった小節だけ変えるときは `overrides` を使う。
+
+```yaml
+drums:
+  chorus_beat:
+    items:
+      - { use: verse_beat, bars: [1, 2], times: 3 }
+      - { use: verse_beat, bars: [3, 4], hat: 'xoxx xoxx | xoxx xoxX', snare: null }
+  chorus_loud:
+    from: chorus_beat
+    velocity: 104
+    hat: null
+    overrides:
+      - when: { bars: [4, last] }
+        snare: '.... X..g | .gox [xxX]'
+```
+
+- `use` は `items` の要素に書く。`bars` は使う小節の範囲（両端を含む）で、省略すると全体。この小節数がまとまりの長さになる。同じ要素に書いた楽器はその行を差し替え（まとまりより長い行はエラー）、`null` は消す。強さは使う側の `velocity` に従う。
+- `times` は要素を繰り返す回数。`use` のない要素にも書ける。
+- `from` は定義の全体を受け継ぐ。書いた楽器は全小節を差し替え、`null` は消す。`items` とは同時に書けない。
+- `overrides` は、`when` に一致する小節を 1 小節の文字列で差し替える。`when` は次のいずれか 1 つ。小節番号はセクション内で、`use` された定義ではその定義の中で数える。
 
 | `when`                         | 一致する小節                        |
 | ------------------------------ | ----------------------------------- |
@@ -395,7 +427,7 @@ phrases:
 | `{every: n}`                   | n の倍数小節（n, 2n, ...）          |
 | `{bars: [3, 7, last]}`         | 列挙した小節（`last` は末尾の小節） |
 
-別楽器の変更は共存できるが、**同じ小節・同じ楽器への複数の上書きが同時成立した場合はエラー**とする。
+同じ小節・同じ楽器に複数の上書きが当てはまればエラー。
 
 ## 6. セクション構成・時間変更・端数小節
 
@@ -410,7 +442,7 @@ sections:
         phrase: chorus_vocal
       piano_rh:
         instrument: piano
-        pedal: ['p--- ---- | p--- ----']
+        pedal: 'p--- ---- | p--- ----'
         phrase:
           - "(3 5 7)^!@108 . 1' 2' | (3 5 7)!@90 . (5' 5'')^:2 | ..."
       piano_lh:
@@ -434,7 +466,7 @@ sections:
 | `at_bar`       | 演奏を開始するセクション内小節番号（1 始まり、`last` 可、既定 `1`）                  | 任意 |
 | `loop`         | `true` なら `at_bar` からの残余長を満たすまで繰り返す（既定 `false`）                | 任意 |
 | `velocity`     | 整数 `1..=127`（上書き）または `"+N"`/`"-N"`（セクション `velocity` からの相対差分） | 任意 |
-| `pedal`        | サステインペダル文字列または小節リスト                                               | 任意 |
+| `pedal`        | ペダル文字列、または文字列のリスト                                                   | 任意 |
 | `register`     | `standard` または `bass`（省略時は楽器の `register`、既定 `standard`）               | 任意 |
 | `octave`       | 基準オクターブ `-1..=9`（省略時は楽器の `octave` → `meta.reference_octave`）         | 任意 |
 | `relative_to`  | `tonic` または `chord_bass`（インライン `phrase` 使用時のみ。既定 `tonic`）          | 任意 |
@@ -488,7 +520,7 @@ time_changes:
 - 最終小節の発音位置は `[0,L)`、明示イベントの終端は曲終端以下。瞬時制御は末尾小節の `offset_quarters: L` でセクション終端にも配置できる。
 - 短い小節のフレーズは**実際の有効長**を消費し、端数分のトリミングや無音の補填は行わない。
 
-4/4 は 1 区間が四分音符で 4 ステップ、6/8 は 1 区間が八分音符で 2 ステップ。拍子分母は 1, 2, 4, 8, 16, 32, 64, 128 を受理する。分母 32 以上で 16 分ステップを持たない区間では文字列グリッドを使わず、`events` で書く。ドラムとペダルの 1 小節文字列は、端数小節では有効長に合わせて短縮したパターンを要求する。
+4/4 は 1 区間が四分音符で 4 ステップ、6/8 は 1 区間が八分音符で 2 ステップ。拍子分母は 1, 2, 4, 8, 16, 32, 64, 128 を受理する。分母 32 以上で 16 分ステップを持たない区間では文字列グリッドを使わず、`events` で書く。ドラムとペダルの端数小節は、有効長ぶんのマスだけを書く。
 
 ## 7. 楽器・音源
 
@@ -577,7 +609,7 @@ instruments:
 ### 10.1 構文・参照・診断
 
 1. **構文**：YAML 1.2 相当。重複キー・未知フィールド・カスタム Tag・YAML エイリアス・マージキー・非文字列 Key・曖昧な暗黙キャストはエラー。分数は `"p/q"` で記述し、`1'` や `#4` のように YAML の型解釈やコメント記号と衝突する値は引用文字列にする。
-2. **参照**：`form.section`、楽器 ID、フレーズ、`from`、`definition`、`preset`、`audio_input`の存在と循環を検証する。`key`、`mode`、`chord_type` のような別名や自然言語の演奏指示は受理しない。楽器 ID は 1〜64 文字の ASCII 英数字・`.`・`_`・`-` で構成して英数字で始め、大文字小文字だけが異なる ID、Windows の予約名（`con` 等）、およびドラム予約キー（`from`・`velocity`・`overrides`・`when`）はエラー。
+2. **参照**：`form.section`、楽器 ID、フレーズ、`from`、`definition`、`preset`、`audio_input`の存在と循環を検証する。`key`、`mode`、`chord_type` のような別名や自然言語の演奏指示は受理しない。楽器 ID は 1〜64 文字の ASCII 英数字・`.`・`_`・`-` で構成して英数字で始め、大文字小文字だけが異なる ID、Windows の予約名（`con` 等）、およびドラム予約キー（`from`・`velocity`・`overrides`・`when`・`items`・`use`・`bars`・`times`）はエラー。セクション名に `#` は使えない。
 3. **診断**：診断は `path`（Score YAML 上の階層）、`section`、`bar` / `step`、入力行/列、`actual`、`expected`、`warning`と`error`を区別する。Errorがあれば演奏を生成しない。Velocity合成のクランプ時はwarningを出し、演奏は止めない。
 
 ### 10.2 Sonalloy が解釈しない項目
@@ -586,31 +618,32 @@ Scoreには、Sonalloy以外のツールが独自に使う項目が含まれる�
 
 - キー: `kits`、`lyrics`、`mix`、`instruments.<id>.source`、`instruments.<id>.effects`、`instruments.<id>.kit`、`instruments.<id>.audio`、`sections.<name>.audio_clips`、`sections.<name>.parts.<part>.lyrics`
 - イベント種別: `articulation`、`cc`、`breath`、`voice_dynamics`、`voice_style`
-- `automation.control` の `cc:N`（Nは0〜127の10進整数）。`mod_wheel`・`aftertouch`・`pitch_bend` は従来どおり演奏に使う
+- `automation.control` の `cc:N`（Nは0〜127の10進整数）。`mod_wheel`・`aftertouch`・`pitch_bend` は演奏に使う
 
 `source`・`audio: true`・`kit` のいずれかだけを持つ楽器は音楽構造だけを残して演奏対象から外し、その `audio_input` の参照元も外す。`instruments.<id>.sound` と `sections.<name>.notes` は読み飛ばしの対象ではなく、表示用の文字列として検証する。
 
 
 ### 10.3 フィールド契約・文法一覧
 
-| 場所                                                     | 許可された主要キー                                                                                                                                                                                               | 解釈                                                                                 |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| ルート | `meta,form,time_changes,sections,phrases,drums,instruments,notes` | 全て定義済み、追加は禁止。`kits,lyrics,mix` は解釈しない |
-| `meta`                                                   | `title,bpm,meter,tuning,reference_octave,gate,swing,master,fade_out_seconds`                                                                                                                                     | `tuning` 省略時 `12edo`（`12edo` のみ受理）                                          |
-| `meta.swing` / `form[].swing` / `instruments.<id>.swing` | `subdivision,ratio`                                                                                                                                                                                              | グリッドのスウィング                                                                 |
-| `meta.master`                                            | `target_lufs,max_true_peak_db,target_lra_lu`                                                                                                                                                                     | 書き出した音と比べる目標（`target_lufs`, `max_true_peak_db` 必須）                           |
-| `form[]`                                                 | `section,bars,tonic,scale,bpm,meter,last_bar_quarters,swing`                                                                                                                                                     | 曲中の出現と時間正本（`section,bars,tonic` 必須）                                    |
-| `time_changes[]` | `at,bpm,over_quarters` | 曲中のテンポ変更と漸次変化（`at` はセクション相対または曲頭絶対小節） |
-| `sections.<name>` | `from,chords,parts,drums,events,velocity,notes` | 1セクションの演奏宣言。`notes`は表示用の文字列、`audio_clips`は解釈しない |
-| `sections.<name>.parts.<part>` | `instrument,phrase,at_bar,loop,velocity,pedal,register,octave,relative_to,pickup_steps,slice_items,tonic,transpose` | 演奏パート（`phrase` は参照名またはインライン要素リスト。`lyrics`は解釈しない） |
-| `sections.<name>.drums` / `drums.<name>` | `from,velocity,overrides,<楽器ID>...` | ドラム定義（セクションでは参照名またはインライン定義） |
-| `drums.overrides[]`                                      | `when,<楽器ID>...`                                                                                                                                                                                               | 小節条件を満たした楽器へ 1 小節を置換                                                |
-| `when`                                                   | `odd,even,every,bars` のいずれか 1 つ                                                                                                                                                                            | 小節条件                                                                             |
-| `phrases`                                                | 要素のリスト、`{items\|from, replace, relative_to, pickup_steps}`、名前空間辞書                                                                                                                                  | 相対度数（単音・重音）と再利用                                                       |
-| `phrases` の要素                                         | 文字列、`{use,items,shift_steps}`                                                                                                                                                                                | フレーズ文字列と参照挿入                                                             |
-| `instruments.<id>` | `preset / definition / external`, `gain_db,pan,role,sound,register,octave,gate,articulations,swing,timing_offset_steps,trigger_note_midi,bass_floor_midi,bass_ceiling_midi,audio_input` | 音源と演奏設定。`source,effects,kit,audio`は解釈しない |
-| `instruments.<id>.articulations`                         | `accent{velocity}`, `staccato{gate,velocity}`, `tenuto{gate,velocity}`                                                                                                                                           | 奏法記号の効き方                                                                     |
-| `events[]`                                               | `kind,at,instrument,phrase,slice_steps,take_notes,velocity,register,octave,tonic,transpose,duration_*,except_instruments,from,to,down,value,parameter,control,native_value,from_value,to_value`      | スポット発音・区間演出・演奏制御（`articulation,cc,breath,voice_dynamics,voice_style` は解釈しない） |
-| `notes`                                                  | UTF-8 文字列                                                                                                                                                                                                     | 制作ノート（再生に影響しない）                                                       |
+| 場所                                                     | 許可された主要キー                                                                                                                                                                              | 解釈                                                                                                 |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| ルート                                                   | `meta,form,time_changes,sections,phrases,drums,instruments,notes`                                                                                                                               | 全て定義済み、追加は禁止。`kits,lyrics,mix` は解釈しない                                             |
+| `meta`                                                   | `title,bpm,meter,tuning,reference_octave,gate,swing,master,fade_out_seconds`                                                                                                                    | `tuning` 省略時 `12edo`（`12edo` のみ受理）                                                          |
+| `meta.swing` / `form[].swing` / `instruments.<id>.swing` | `subdivision,ratio`                                                                                                                                                                             | グリッドのスウィング                                                                                 |
+| `meta.master`                                            | `target_lufs,max_true_peak_db,target_lra_lu`                                                                                                                                                    | 書き出した音と比べる目標（`target_lufs`, `max_true_peak_db` 必須）                                   |
+| `form[]`                                                 | `section,bars,tonic,scale,bpm,meter,last_bar_quarters,swing`                                                                                                                                    | 曲中の出現と時間正本（`section,bars,tonic` 必須）                                                    |
+| `time_changes[]`                                         | `at,bpm,over_quarters`                                                                                                                                                                          | 曲中のテンポ変更と漸次変化（`at` はセクション相対または曲頭絶対小節）                                |
+| `sections.<name>`                                        | `from,chords,parts,drums,events,velocity,notes`                                                                                                                                                 | 1セクションの演奏宣言。`notes`は表示用の文字列、`audio_clips`は解釈しない                            |
+| `sections.<name>.parts.<part>`                           | `instrument,phrase,at_bar,loop,velocity,pedal,register,octave,relative_to,pickup_steps,slice_items,tonic,transpose`                                                                             | 演奏パート（`phrase` は参照名またはインライン要素リスト。`lyrics`は解釈しない）                      |
+| `sections.<name>.drums` / `drums.<name>`                 | `items,from,velocity,overrides,<楽器ID>...`                                                                                                                                                     | ドラム定義（セクションでは参照名またはインライン定義）。`items` は `from`・楽器 ID と併記できない    |
+| `drums.<name>.items[]`                                   | `use,bars,times,<楽器ID>...`                                                                                                                                                                    | 同時に鳴る楽器のまとまり                                                                             |
+| `drums.overrides[]`                                      | `when,<楽器ID>...`                                                                                                                                                                              | 小節条件を満たした楽器へ 1 小節を置換                                                                |
+| `when`                                                   | `odd,even,every,bars` のいずれか 1 つ                                                                                                                                                           | 小節条件                                                                                             |
+| `phrases`                                                | 要素のリスト、`{items\|from, replace, relative_to, pickup_steps}`、名前空間辞書                                                                                                                 | 相対度数（単音・重音）と再利用                                                                       |
+| `phrases` の要素                                         | 文字列、`{use,items,shift_steps}`                                                                                                                                                               | フレーズ文字列と参照挿入                                                                             |
+| `instruments.<id>`                                       | `preset / definition / external`, `gain_db,pan,role,sound,register,octave,gate,articulations,swing,timing_offset_steps,trigger_note_midi,bass_floor_midi,bass_ceiling_midi,audio_input`         | 音源と演奏設定。`source,effects,kit,audio`は解釈しない                                               |
+| `instruments.<id>.articulations`                         | `accent{velocity}`, `staccato{gate,velocity}`, `tenuto{gate,velocity}`                                                                                                                          | 奏法記号の効き方                                                                                     |
+| `events[]`                                               | `kind,at,instrument,phrase,slice_steps,take_notes,velocity,register,octave,tonic,transpose,duration_*,except_instruments,from,to,down,value,parameter,control,native_value,from_value,to_value` | スポット発音・区間演出・演奏制御（`articulation,cc,breath,voice_dynamics,voice_style` は解釈しない） |
+| `notes`                                                  | UTF-8 文字列                                                                                                                                                                                    | 制作ノート（再生に影響しない）                                                                       |
 
 上表はフィールドの所在一覧であり、組合せと排他関係は各章の定義に従う。
