@@ -10,7 +10,7 @@ Sonalloyの音源は、つまみを並べたパネルではなく、**JSONで記
 
 以下は、すべてSonalloyで作った音源でできたデモ音楽です:
 
-https://github.com/user-attachments/assets/1d1d59bf-7274-41a5-aecb-15321d264de5
+https://github.com/user-attachments/assets/e54a02d3-5b33-4dcc-be90-ec7e51403597
 
 ## 作れる音
 
