@@ -10,9 +10,9 @@ use sonalloy_schema::parameter::generator::{
 
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
-use super::super::random::{bipolar_f32, splitmix64_finalizer};
 use super::partial_bank::{PartialBankRuntime, alias_fade};
 use super::{base_frequencies, deterministic_phase, ensure_finite, validate_generator_span};
+use crate::dsp::{bipolar_f32, splitmix64_finalizer};
 
 const FORMANT_COUNT: usize = 5;
 const SCHROEDER_REFERENCE_PARTIALS: f64 = 64.0;

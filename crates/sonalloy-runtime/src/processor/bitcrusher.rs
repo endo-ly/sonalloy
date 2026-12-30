@@ -2,8 +2,8 @@ use crate::ir::CompiledBitcrusherProcessor;
 use crate::process::ProcessError;
 
 use super::super::dsp::{SvfCoefficients, SvfFilter, SvfMode};
-use super::super::random::{splitmix64_finalizer, unit_f32};
 use super::ValueSpan;
+use crate::dsp::{splitmix64_finalizer, unit_f32};
 
 /// Stream keys that give each channel an independent dither sequence.
 const DITHER_STREAM_KEYS: [u64; 2] = [0x4249_5443_5255_5348, 0xa5a5_a5a5_a5a5_a5a5];

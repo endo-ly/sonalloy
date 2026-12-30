@@ -4,8 +4,8 @@ use sonalloy_schema::definition::NoiseColor;
 use sonalloy_schema::parameter::generator::NOISE_CORRELATION;
 
 use super::super::modulation::ValueSpan;
-use super::super::random::{bipolar_f32, splitmix64_finalizer};
 use super::validate_generator_span;
+use crate::dsp::{bipolar_f32, splitmix64_finalizer};
 
 const STREAM_SHARED: u64 = 0x7368_6172_6564_0001;
 const STREAM_LEFT: u64 = 0x6c65_6674_0000_0002;

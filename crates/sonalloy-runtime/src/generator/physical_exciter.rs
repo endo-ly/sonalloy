@@ -2,7 +2,7 @@ use crate::ir::{CompiledPhysicalExciter, PHYSICAL_FREQUENCY_LIMIT_RATIO};
 use crate::process::ProcessError;
 
 use super::super::dsp::{DcBlocker, MonoIntegerDelay, db_to_linear};
-use super::super::random::{bipolar_f32, splitmix64_finalizer};
+use crate::dsp::{bipolar_f32, splitmix64_finalizer};
 
 const STREAM_PHYSICAL_EXCITER: u64 = 0x7068_7973_6963_0001;
 pub(super) const PHYSICAL_EXCITER_GAIN: f32 = 0.25;

@@ -3,8 +3,8 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::dsp::cubic_interpolate;
 use crate::dsp::octave_band_blend;
-use crate::interpolation::cubic_interpolate;
 
 /// Audio metadata retained with a prepared sample.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,8 +427,8 @@ mod tests {
         AudioChannel, MipReadRegion, PreparedAudio, PreparedAudioChannels, PreparedAudioMipmaps,
         SampleMetadata,
     };
+    use crate::dsp::cubic_interpolate;
     use crate::dsp::level_to_db;
-    use crate::interpolation::cubic_interpolate;
 
     #[allow(clippy::cast_precision_loss)]
     fn amplitude_at(samples: &[f32], sample_rate: f64, frequency: f64) -> f64 {

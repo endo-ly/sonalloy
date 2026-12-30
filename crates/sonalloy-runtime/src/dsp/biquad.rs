@@ -1,7 +1,6 @@
 use crate::process::ProcessError;
 
-use super::curves::one_pole;
-use super::level::db_to_linear_f64;
+use super::scalar::{db_to_linear_f64, one_pole};
 
 /// Second-order filter coefficients in single precision.
 #[derive(Clone, Copy)]

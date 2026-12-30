@@ -6,12 +6,12 @@ use sonalloy_schema::definition::PhaseMode;
 use sonalloy_schema::parameter::generator::{UNISON_DETUNE, UNISON_SPREAD, WAVETABLE_POSITION};
 
 use super::super::dsp::octave_band_blend;
-use super::super::interpolation::cubic_interpolate;
 use super::super::mix::mix_component;
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
 use super::{
     base_frequencies, deterministic_phase, ensure_finite, initial_phase, validate_generator_span,
 };
+use crate::dsp::cubic_interpolate;
 
 struct WavetableComponentRuntime {
     phase: f32,

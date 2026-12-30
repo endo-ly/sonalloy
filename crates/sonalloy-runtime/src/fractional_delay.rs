@@ -1,6 +1,6 @@
 use crate::process::ProcessError;
 
-use super::interpolation::cubic_interpolate;
+use crate::dsp::cubic_interpolate;
 
 use super::dsp::flush_denormal;
 

@@ -11,8 +11,8 @@ use sonalloy_schema::definition::{
 
 use super::adsr::AdsrRuntime;
 use super::modulation::ValueSpan;
-use super::random::{bipolar_f32, splitmix64_finalizer, unit_f32};
 use super::smoothing::{ExponentialSmoother, settling_tau};
+use crate::dsp::{bipolar_f32, splitmix64_finalizer, unit_f32};
 
 /// Time in which note-dependent sources settle across a legato transition.
 const LEGATO_SOURCE_SETTLE_SECONDS: f64 = 0.010;

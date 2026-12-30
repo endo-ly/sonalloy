@@ -17,8 +17,8 @@ use crate::process::{NoteId, ProcessError, ProcessSpec};
 use sonalloy_schema::parameter::generator::GeneratorParameterSpec;
 
 use super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
-use super::random::{splitmix64_finalizer, unit_f32};
 use super::sample::{SampleRuntime, playback_ratio};
+use crate::dsp::{splitmix64_finalizer, unit_f32};
 
 use additive::AdditiveRuntime;
 use formant::FormantRuntime;

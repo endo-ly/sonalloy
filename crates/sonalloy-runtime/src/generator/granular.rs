@@ -11,8 +11,8 @@ use sonalloy_schema::parameter::generator::{
 use super::super::dsp::one_pole;
 use super::super::mix::{constant_power_pan, stereo_combined_pan};
 use super::super::modulation::{LayerGeneratorTargetSpan, ValueSpan};
-use super::super::random::{bipolar_f32, splitmix64_finalizer};
 use super::{ensure_finite, playback_ratio, validate_generator_span};
+use crate::dsp::{bipolar_f32, splitmix64_finalizer};
 
 const POSITION_STREAM: u64 = 0x706f_7369_7469_6f6e;
 const PAN_STREAM: u64 = 0x7061_6e00_0000_0001;

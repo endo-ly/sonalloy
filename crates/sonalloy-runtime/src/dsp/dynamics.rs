@@ -1,6 +1,6 @@
 //! Dynamics state models and envelope following.
 
-use super::curves::one_pole;
+use super::scalar::one_pole;
 
 /// Program level in decibels that saturates the slow release.
 const PROGRAM_RELEASE_DIVISOR_DB: f32 = 6.0;

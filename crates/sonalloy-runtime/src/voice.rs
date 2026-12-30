@@ -17,10 +17,10 @@ use super::modulation::{
     evaluate_parameter_span, route_domain_delta,
 };
 use super::processor::{LayerProcessorChain, ProcessorTargetSpan, StereoProcessorChain};
-use super::random::{bipolar_f32, splitmix64_finalizer};
 use super::smoothing::{Smoother, frames_to_grid, rounded_frame_count};
 use super::source::{SegmentedVoiceSource, SourceTiming};
 use super::stem::LayerStemCapture;
+use crate::dsp::{bipolar_f32, splitmix64_finalizer};
 
 const ESTIMATED_LEVEL_TAU_SECONDS: f64 = 0.030;
 /// Initial phase offset that decorrelates the filter drift from the pitch drift.
