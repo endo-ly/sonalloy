@@ -2,14 +2,16 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
-use sonalloy_core::{
-    AdsrDefinition, AssetReference, CompileContext, Diagnostic, DiagnosticCode,
-    GeneratorDefinition, InstrumentDefinition, InstrumentMetadata, LayerDefinition,
-    LayerTriggerDefinition, LayerTriggerEvent, PerformanceDefinition, ProcessSpec,
+use sonalloy_core::{CompileContext, compile_instrument, read_audio_file};
+use sonalloy_runtime::process::ProcessSpec;
+use sonalloy_schema::definition::{
+    AdsrDefinition, AssetReference, GeneratorDefinition, InstrumentDefinition, InstrumentMetadata,
+    LayerDefinition, LayerTriggerDefinition, LayerTriggerEvent, PerformanceDefinition,
     SampleDefinition, SampleInterpolation, SampleNoteOffBehavior, SamplePlaybackDirection,
     SampleRegionDefinition, SampleTimeDefinition, SampleZoneDefinition,
-    SampleZonePlaybackDefinition, VoiceStealingDefinition, compile_instrument, read_audio_file,
+    SampleZonePlaybackDefinition, VoiceStealingDefinition,
 };
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use super::InitArgs;
 use crate::output::CliFailure;
@@ -151,7 +153,7 @@ fn sample_definition(
         })
         .ok_or_else(|| failure(source, "sample filename is not valid UTF-8"))?;
     Ok(InstrumentDefinition {
-        schema_version: sonalloy_core::CURRENT_SCHEMA_VERSION,
+        schema_version: sonalloy_schema::definition::CURRENT_SCHEMA_VERSION,
         external_audio: None,
         metadata: InstrumentMetadata {
             name,
@@ -165,7 +167,7 @@ fn sample_definition(
             polyphony: 16,
             voice_stealing: VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
-            headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
+            headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
         },
         analog_drift: None,
         layers: vec![LayerDefinition {
@@ -187,9 +189,9 @@ fn sample_definition(
                 decay_seconds: 0.0,
                 sustain_level: 1.0,
                 release_seconds: 0.05,
-                attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-                decay_curve: sonalloy_core::AdsrCurve::Exponential,
-                release_curve: sonalloy_core::AdsrCurve::Exponential,
+                attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+                decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+                release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
                 decay_depth_db: 60.0,
                 declick: true,
             },

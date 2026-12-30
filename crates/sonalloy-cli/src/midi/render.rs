@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
-use sonalloy_core::{
-    DEFAULT_TEMPO_BPM, Diagnostic, DiagnosticCode, MusicalTimeMap, ProcessEventKind, ScheduledEvent,
-};
+use sonalloy_core::{DEFAULT_TEMPO_BPM, MusicalTimeMap};
+use sonalloy_runtime::process::{ProcessEventKind, ScheduledEvent};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::midi::parse::{RawMidiEventKind, RawMidiTempoChange, RawMidiTimeSignatureChange};
 use crate::midi::parse_midi;
@@ -403,7 +403,7 @@ mod tests {
         Format, Header, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind,
         num::{u4, u7, u15, u24},
     };
-    use sonalloy_core::ProcessEventKind;
+    use sonalloy_runtime::process::ProcessEventKind;
 
     use super::read_midi;
 

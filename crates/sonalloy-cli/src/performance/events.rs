@@ -9,7 +9,7 @@ pub(crate) use compile::{
 use std::collections::BTreeSet;
 
 use serde::Serialize;
-use sonalloy_core::{Diagnostic, DiagnosticCode};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::musical_time::musical_duration_seconds;
 
@@ -461,7 +461,7 @@ pub(crate) fn slice_range(
     pattern: &mut PerformanceEvents,
     start: u64,
     end: u64,
-    instrument: &sonalloy_core::CompiledInstrument,
+    instrument: &sonalloy_runtime::ir::CompiledInstrument,
 ) -> Result<(), String> {
     if start >= end || end > pattern.length_ticks {
         return Err("selection range must be within the performance timeline".into());
@@ -642,7 +642,7 @@ pub(crate) fn slice_section_occurrence(
     sections: &[crate::score::Occurrence],
     name: &str,
     occurrence: Option<usize>,
-    instrument: &sonalloy_core::CompiledInstrument,
+    instrument: &sonalloy_runtime::ir::CompiledInstrument,
 ) -> Result<(), String> {
     let selected = if let Some(occurrence) = occurrence {
         sections
@@ -760,7 +760,7 @@ mod tests {
             let diagnostics = super::validate(&pattern);
             assert!(
                 diagnostics.iter().any(|diagnostic| {
-                    diagnostic.code == sonalloy_core::DiagnosticCode::ValueOutOfRange
+                    diagnostic.code == sonalloy_schema::diagnostics::DiagnosticCode::ValueOutOfRange
                         && diagnostic.path.as_deref() == Some(expected_path.as_str())
                 }),
                 "expected {expected_path}, received {diagnostics:?}"

@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
 use sonalloy_core::{
-    CompiledInstrument, MusicalTimeMap, OfflineRender, ParameterHandle, RenderError,
-    RenderObservation, RenderRequest, RenderTraceReport, RenderedAudio, ScheduledEvent,
-    TraceReport, TraceRequest, TraceTargets, render_offline,
+    MusicalTimeMap, OfflineRender, RenderError, RenderObservation, RenderRequest, RenderedAudio,
+    render_offline,
 };
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_runtime::process::ScheduledEvent;
+use sonalloy_runtime::trace::{RenderTraceReport, TraceReport, TraceRequest, TraceTargets};
+use sonalloy_schema::parameter::ParameterHandle;
 
 /// Render at 120 BPM while tracing the routes of the given parameters.
 pub(crate) fn render_breakdown(

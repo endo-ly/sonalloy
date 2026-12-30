@@ -2,10 +2,15 @@ use serde::Serialize;
 use std::sync::Arc;
 
 use crate::output::print_warnings;
-use sonalloy_core::{
-    CompiledInstrument, Diagnostic, ModulationCurve, ModulationUnit, OscillatorWaveform,
-    ParameterHandle, ParameterOwner, ParameterScale, ParameterUnit, SampleNormalizationDefinition,
-    SampleNormalizationMeasure, SampleNormalizationScope, TraceSignalDescriptor,
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_runtime::trace::TraceSignalDescriptor;
+use sonalloy_schema::definition::{
+    ModulationCurve, OscillatorWaveform, SampleNormalizationDefinition, SampleNormalizationMeasure,
+    SampleNormalizationScope,
+};
+use sonalloy_schema::diagnostics::Diagnostic;
+use sonalloy_schema::parameter::{
+    ModulationUnit, ParameterHandle, ParameterOwner, ParameterScale, ParameterUnit,
 };
 
 #[derive(Debug, Serialize)]
@@ -92,27 +97,31 @@ struct InspectTrigger {
     velocity_max: u8,
 }
 
-fn phase_mode_name(mode: sonalloy_core::PhaseMode) -> &'static str {
+fn phase_mode_name(mode: sonalloy_schema::definition::PhaseMode) -> &'static str {
     match mode {
-        sonalloy_core::PhaseMode::Reset => "reset",
-        sonalloy_core::PhaseMode::FreeRun => "free_run",
-        sonalloy_core::PhaseMode::RandomDeterministic => "random_deterministic",
+        sonalloy_schema::definition::PhaseMode::Reset => "reset",
+        sonalloy_schema::definition::PhaseMode::FreeRun => "free_run",
+        sonalloy_schema::definition::PhaseMode::RandomDeterministic => "random_deterministic",
     }
 }
 
-fn stretch_preset_name(preset: sonalloy_core::SampleStretchPreset) -> &'static str {
+fn stretch_preset_name(preset: sonalloy_schema::definition::SampleStretchPreset) -> &'static str {
     match preset {
-        sonalloy_core::SampleStretchPreset::Default => "default",
-        sonalloy_core::SampleStretchPreset::Percussive => "percussive",
-        sonalloy_core::SampleStretchPreset::Pad => "pad",
+        sonalloy_schema::definition::SampleStretchPreset::Default => "default",
+        sonalloy_schema::definition::SampleStretchPreset::Percussive => "percussive",
+        sonalloy_schema::definition::SampleStretchPreset::Pad => "pad",
     }
 }
 
-fn frame_phase_mode_name(mode: sonalloy_core::WavetableFramePhaseMode) -> &'static str {
+fn frame_phase_mode_name(
+    mode: sonalloy_schema::definition::WavetableFramePhaseMode,
+) -> &'static str {
     match mode {
-        sonalloy_core::WavetableFramePhaseMode::Preserve => "preserve",
-        sonalloy_core::WavetableFramePhaseMode::AlignFundamental => "align_fundamental",
-        sonalloy_core::WavetableFramePhaseMode::MinimumPhase => "minimum_phase",
+        sonalloy_schema::definition::WavetableFramePhaseMode::Preserve => "preserve",
+        sonalloy_schema::definition::WavetableFramePhaseMode::AlignFundamental => {
+            "align_fundamental"
+        }
+        sonalloy_schema::definition::WavetableFramePhaseMode::MinimumPhase => "minimum_phase",
     }
 }
 
@@ -646,12 +655,12 @@ fn parameter_descriptor_id(compiled: &CompiledInstrument, handle: ParameterHandl
 #[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 fn inspect_processor(
     compiled: &CompiledInstrument,
-    processor: &sonalloy_core::compiler::CompiledProcessor,
+    processor: &sonalloy_runtime::ir::CompiledProcessor,
     placement: &'static str,
     chain_index: usize,
 ) -> InspectProcessor {
     let (kind, static_fields, handles) = match &processor.processor {
-        sonalloy_core::compiler::CompiledProcessorKind::Filter(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Filter(value) => (
             "filter",
             vec![InspectStaticField {
                 id: "effective_max_cutoff_hz",
@@ -659,7 +668,7 @@ fn inspect_processor(
             }],
             vec![value.parameters.cutoff, value.parameters.resonance],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::LadderFilter(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::LadderFilter(value) => (
             "ladder_filter",
             vec![
                 InspectStaticField {
@@ -677,7 +686,7 @@ fn inspect_processor(
                 value.parameters.drive,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Drive(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Drive(value) => (
             "drive",
             vec![
                 InspectStaticField {
@@ -691,7 +700,7 @@ fn inspect_processor(
             ],
             vec![value.amount, value.mix],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Eq(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::Eq(value) => {
             let mut fields = vec![
                 InspectStaticField {
                     id: "low_frequency_hz",
@@ -742,7 +751,7 @@ fn inspect_processor(
                 ],
             )
         }
-        sonalloy_core::compiler::CompiledProcessorKind::Formant(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Formant(value) => (
             "formant",
             vec![InspectStaticField {
                 id: "profile_count",
@@ -756,7 +765,7 @@ fn inspect_processor(
                 value.parameters.mix,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Resonator(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Resonator(value) => (
             "resonator",
             vec![InspectStaticField {
                 id: "max_delay_frames",
@@ -770,7 +779,7 @@ fn inspect_processor(
                 value.parameters.mix,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Bitcrusher(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Bitcrusher(value) => (
             "bitcrusher",
             value
                 .post_filter_hz
@@ -787,7 +796,7 @@ fn inspect_processor(
                 value.parameters.mix,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Chorus(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Chorus(value) => (
             "chorus",
             vec![InspectStaticField {
                 id: "delay_frames",
@@ -801,7 +810,7 @@ fn inspect_processor(
                 value.parameters.mix,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Flanger(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Flanger(value) => (
             "flanger",
             vec![
                 InspectStaticField {
@@ -831,7 +840,7 @@ fn inspect_processor(
                 value.parameters.mix,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Phaser(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Phaser(value) => (
             "phaser",
             vec![
                 InspectStaticField {
@@ -855,7 +864,7 @@ fn inspect_processor(
                 value.parameters.mix,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::FrequencyShifter(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::FrequencyShifter(value) => (
             "frequency_shifter",
             vec![
                 InspectStaticField {
@@ -866,7 +875,7 @@ fn inspect_processor(
                 InspectStaticField {
                     id: "stereo_mode_opposite",
                     value: if value.stereo_mode
-                        == sonalloy_core::FrequencyShifterStereoMode::Opposite
+                        == sonalloy_schema::definition::FrequencyShifterStereoMode::Opposite
                     {
                         1.0
                     } else {
@@ -876,19 +885,19 @@ fn inspect_processor(
             ],
             vec![value.parameters.shift_hz, value.parameters.mix],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Delay(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Delay(value) => (
             "delay",
             vec![
                 InspectStaticField {
                     id: "time",
                     value: match value.time {
-                        sonalloy_core::compiler::CompiledDelayTime::Seconds(seconds) => {
+                        sonalloy_runtime::ir::CompiledDelayTime::Seconds(seconds) => {
                             #[allow(clippy::cast_possible_truncation)]
                             {
                                 seconds as f32
                             }
                         }
-                        sonalloy_core::compiler::CompiledDelayTime::Beats(beats) => {
+                        sonalloy_runtime::ir::CompiledDelayTime::Beats(beats) => {
                             #[allow(clippy::cast_possible_truncation)]
                             {
                                 beats as f32
@@ -925,10 +934,10 @@ fn inspect_processor(
             ],
             vec![value.feedback, value.mix],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Reverb(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::Reverb(value) => {
             let hall = matches!(
                 value.topology,
-                sonalloy_core::CompiledReverbTopology::Hall { .. }
+                sonalloy_runtime::ir::CompiledReverbTopology::Hall { .. }
             );
             (
                 "reverb",
@@ -954,7 +963,7 @@ fn inspect_processor(
                 vec![value.decay, value.damping, value.width, value.mix],
             )
         }
-        sonalloy_core::compiler::CompiledProcessorKind::Convolution(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Convolution(value) => (
             "convolution",
             vec![
                 InspectStaticField {
@@ -985,7 +994,7 @@ fn inspect_processor(
             ],
             vec![value.parameters.gain_db, value.parameters.mix],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Gate(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Gate(value) => (
             "gate",
             vec![
                 InspectStaticField {
@@ -1005,12 +1014,12 @@ fn inspect_processor(
             ],
             vec![value.parameters.threshold_db, value.parameters.range_db],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Vocoder(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Vocoder(value) => (
             "vocoder",
             vec![
                 InspectStaticField {
                     id: "bands",
-                    value: sonalloy_core::compiler::VOCODER_BANDS as f32,
+                    value: sonalloy_runtime::ir::VOCODER_BANDS as f32,
                 },
                 InspectStaticField {
                     id: "unvoiced_mix",
@@ -1028,7 +1037,7 @@ fn inspect_processor(
                 value.parameters.mix,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::EnvelopeTransfer(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::EnvelopeTransfer(value) => (
             "envelope_transfer",
             vec![
                 InspectStaticField {
@@ -1051,20 +1060,20 @@ fn inspect_processor(
                 value.parameters.mix,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::SpectralMorph(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::SpectralMorph(value) => (
             "spectral_morph",
             vec![
                 InspectStaticField {
                     id: "fft_size",
-                    value: sonalloy_core::compiler::SPECTRAL_MORPH_FFT_SIZE as f32,
+                    value: sonalloy_runtime::ir::SPECTRAL_MORPH_FFT_SIZE as f32,
                 },
                 InspectStaticField {
                     id: "hop_size",
-                    value: sonalloy_core::compiler::SPECTRAL_MORPH_HOP_SIZE as f32,
+                    value: sonalloy_runtime::ir::SPECTRAL_MORPH_HOP_SIZE as f32,
                 },
                 InspectStaticField {
                     id: "latency_frames",
-                    value: sonalloy_core::compiler::SPECTRAL_MORPH_LATENCY_FRAMES as f32,
+                    value: sonalloy_runtime::ir::SPECTRAL_MORPH_LATENCY_FRAMES as f32,
                 },
                 InspectStaticField {
                     id: "external_input_alignment_frames",
@@ -1074,14 +1083,14 @@ fn inspect_processor(
                 InspectStaticField {
                     id: "runtime_buffer_bytes",
                     #[allow(clippy::cast_precision_loss)]
-                    value: sonalloy_core::runtime::spectral_morph_runtime_buffer_bytes(
+                    value: sonalloy_runtime::spectral_morph_runtime_buffer_bytes(
                         value.external_input_alignment_frames,
                     ) as f32,
                 },
             ],
             vec![value.parameters.morph, value.parameters.output_gain_db],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::TransientShaper(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::TransientShaper(value) => (
             "transient_shaper",
             vec![
                 InspectStaticField {
@@ -1111,7 +1120,7 @@ fn inspect_processor(
                 value.parameters.mix,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Compressor(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Compressor(value) => (
             "compressor",
             vec![
                 InspectStaticField {
@@ -1171,7 +1180,7 @@ fn inspect_processor(
                 value.parameters.mix,
             ],
         ),
-        sonalloy_core::compiler::CompiledProcessorKind::Limiter(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Limiter(value) => (
             "limiter",
             vec![
                 InspectStaticField {
@@ -1206,93 +1215,87 @@ fn inspect_processor(
         ),
     };
     let mode = match &processor.processor {
-        sonalloy_core::compiler::CompiledProcessorKind::Filter(value) => Some(match value.mode {
-            sonalloy_core::FilterModeDefinition::LowPass => "low_pass",
-            sonalloy_core::FilterModeDefinition::HighPass => "high_pass",
-            sonalloy_core::FilterModeDefinition::BandPass => "band_pass",
-            sonalloy_core::FilterModeDefinition::Notch => "notch",
+        sonalloy_runtime::ir::CompiledProcessorKind::Filter(value) => Some(match value.mode {
+            sonalloy_schema::definition::FilterModeDefinition::LowPass => "low_pass",
+            sonalloy_schema::definition::FilterModeDefinition::HighPass => "high_pass",
+            sonalloy_schema::definition::FilterModeDefinition::BandPass => "band_pass",
+            sonalloy_schema::definition::FilterModeDefinition::Notch => "notch",
         }),
-        sonalloy_core::compiler::CompiledProcessorKind::Delay(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::Delay(value) => {
             Some(match value.feedback_mode {
-                sonalloy_core::definition::DelayFeedbackMode::Stereo => "stereo",
-                sonalloy_core::definition::DelayFeedbackMode::PingPong => "ping_pong",
+                sonalloy_schema::definition::DelayFeedbackMode::Stereo => "stereo",
+                sonalloy_schema::definition::DelayFeedbackMode::PingPong => "ping_pong",
             })
         }
         _ => None,
     };
     let (asset_path, asset_sha256_specified) = match &processor.processor {
-        sonalloy_core::compiler::CompiledProcessorKind::Convolution(value) => (
+        sonalloy_runtime::ir::CompiledProcessorKind::Convolution(value) => (
             Some(value.asset_path.clone()),
             Some(value.asset_sha256_specified),
         ),
         _ => (None, None),
     };
     let detection_mode = match &processor.processor {
-        sonalloy_core::compiler::CompiledProcessorKind::Compressor(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::Compressor(value) => {
             Some(match value.detection_mode {
-                sonalloy_core::compiler::CompiledCompressorDetectionMode::Peak => "peak",
-                sonalloy_core::compiler::CompiledCompressorDetectionMode::Rms => "rms",
-                sonalloy_core::compiler::CompiledCompressorDetectionMode::PeakRms => "peak_rms",
+                sonalloy_runtime::ir::CompiledCompressorDetectionMode::Peak => "peak",
+                sonalloy_runtime::ir::CompiledCompressorDetectionMode::Rms => "rms",
+                sonalloy_runtime::ir::CompiledCompressorDetectionMode::PeakRms => "peak_rms",
             })
         }
-        sonalloy_core::compiler::CompiledProcessorKind::EnvelopeTransfer(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::EnvelopeTransfer(value) => {
             Some(match value.detection_mode {
-                sonalloy_core::compiler::CompiledEnvelopeDetectionMode::Peak => "peak",
-                sonalloy_core::compiler::CompiledEnvelopeDetectionMode::Rms => "rms",
+                sonalloy_runtime::ir::CompiledEnvelopeDetectionMode::Peak => "peak",
+                sonalloy_runtime::ir::CompiledEnvelopeDetectionMode::Rms => "rms",
             })
         }
         _ => None,
     };
     let detector = match &processor.processor {
-        sonalloy_core::compiler::CompiledProcessorKind::Gate(value) => Some(match value.detector {
-            sonalloy_core::compiler::CompiledDynamicsDetector::SelfSignal => "self_signal",
-            sonalloy_core::compiler::CompiledDynamicsDetector::ExternalAudio => "external_audio",
+        sonalloy_runtime::ir::CompiledProcessorKind::Gate(value) => Some(match value.detector {
+            sonalloy_runtime::ir::CompiledDynamicsDetector::SelfSignal => "self_signal",
+            sonalloy_runtime::ir::CompiledDynamicsDetector::ExternalAudio => "external_audio",
         }),
-        sonalloy_core::compiler::CompiledProcessorKind::Compressor(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::Compressor(value) => {
             Some(match value.detector {
-                sonalloy_core::compiler::CompiledDynamicsDetector::SelfSignal => "self_signal",
-                sonalloy_core::compiler::CompiledDynamicsDetector::ExternalAudio => {
-                    "external_audio"
-                }
+                sonalloy_runtime::ir::CompiledDynamicsDetector::SelfSignal => "self_signal",
+                sonalloy_runtime::ir::CompiledDynamicsDetector::ExternalAudio => "external_audio",
             })
         }
         _ => None,
     };
     let topology = match &processor.processor {
-        sonalloy_core::compiler::CompiledProcessorKind::Drive(value) => {
-            Some(match value.topology {
-                sonalloy_core::DriveTopologyDefinition::SoftClip => "soft_clip",
-                sonalloy_core::DriveTopologyDefinition::Tube => "tube",
-                sonalloy_core::DriveTopologyDefinition::HardClip => "hard_clip",
-                sonalloy_core::DriveTopologyDefinition::Fold => "fold",
-            })
-        }
-        sonalloy_core::compiler::CompiledProcessorKind::Formant(value) => {
-            Some(match value.topology {
-                sonalloy_core::FormantTopologyDefinition::Parallel => "parallel",
-                sonalloy_core::FormantTopologyDefinition::Cascade => "cascade",
-            })
-        }
+        sonalloy_runtime::ir::CompiledProcessorKind::Drive(value) => Some(match value.topology {
+            sonalloy_schema::definition::DriveTopologyDefinition::SoftClip => "soft_clip",
+            sonalloy_schema::definition::DriveTopologyDefinition::Tube => "tube",
+            sonalloy_schema::definition::DriveTopologyDefinition::HardClip => "hard_clip",
+            sonalloy_schema::definition::DriveTopologyDefinition::Fold => "fold",
+        }),
+        sonalloy_runtime::ir::CompiledProcessorKind::Formant(value) => Some(match value.topology {
+            sonalloy_schema::definition::FormantTopologyDefinition::Parallel => "parallel",
+            sonalloy_schema::definition::FormantTopologyDefinition::Cascade => "cascade",
+        }),
         _ => None,
     };
     let oversampling = match &processor.processor {
-        sonalloy_core::compiler::CompiledProcessorKind::LadderFilter(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::LadderFilter(value) => {
             Some(oversampling_name(value.oversampling))
         }
-        sonalloy_core::compiler::CompiledProcessorKind::Drive(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::Drive(value) => {
             Some(oversampling_name(value.oversampling))
         }
         _ => None,
     };
     let dither = match &processor.processor {
-        sonalloy_core::compiler::CompiledProcessorKind::Bitcrusher(value) => Some(value.dither),
+        sonalloy_runtime::ir::CompiledProcessorKind::Bitcrusher(value) => Some(value.dither),
         _ => None,
     };
     let resource = match &processor.processor {
-        sonalloy_core::compiler::CompiledProcessorKind::Vocoder(_) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::Vocoder(_) => {
             Some("fixed_24_band_filter_bank")
         }
-        sonalloy_core::compiler::CompiledProcessorKind::SpectralMorph(_) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::SpectralMorph(_) => {
             Some("fft_1024_hop_256_ola")
         }
         _ => None,
@@ -1333,7 +1336,7 @@ fn inspect_processor(
     }
 }
 
-fn inspect_source(source: &sonalloy_core::compiler::CompiledSource) -> InspectSource {
+fn inspect_source(source: &sonalloy_runtime::ir::CompiledSource) -> InspectSource {
     let mut result = InspectSource {
         id: source.id.clone(),
         scope: "voice",
@@ -1353,65 +1356,65 @@ fn inspect_source(source: &sonalloy_core::compiler::CompiledSource) -> InspectSo
         step_value_count: None,
     };
     match &source.source {
-        sonalloy_core::compiler::CompiledVoiceSource::Velocity => result.kind = "velocity",
-        sonalloy_core::compiler::CompiledVoiceSource::KeyTracking => {
+        sonalloy_runtime::ir::CompiledVoiceSource::Velocity => result.kind = "velocity",
+        sonalloy_runtime::ir::CompiledVoiceSource::KeyTracking => {
             result.kind = "key_tracking";
         }
-        sonalloy_core::compiler::CompiledVoiceSource::Lfo(value) => {
+        sonalloy_runtime::ir::CompiledVoiceSource::Lfo(value) => {
             result.kind = "lfo";
             result.waveform = Some(match value.waveform {
-                sonalloy_core::LfoWaveform::Sine => "sine",
-                sonalloy_core::LfoWaveform::Triangle => "triangle",
+                sonalloy_schema::definition::LfoWaveform::Sine => "sine",
+                sonalloy_schema::definition::LfoWaveform::Triangle => "triangle",
             });
             result.rate = Some(value.rate);
             result.rate_unit = Some(match value.rate_unit {
-                sonalloy_core::ModulationRateUnit::PerSecond => "per_second",
-                sonalloy_core::ModulationRateUnit::PerBeat => "per_beat",
+                sonalloy_schema::definition::ModulationRateUnit::PerSecond => "per_second",
+                sonalloy_schema::definition::ModulationRateUnit::PerBeat => "per_beat",
             });
             result.phase = Some(value.phase);
         }
-        sonalloy_core::compiler::CompiledVoiceSource::Envelope(value) => {
+        sonalloy_runtime::ir::CompiledVoiceSource::Envelope(value) => {
             result.kind = "envelope";
             result.attack_samples = Some(value.envelope.attack_samples);
             result.decay_samples = Some(value.envelope.decay_samples);
             result.sustain_level = Some(value.envelope.sustain_level);
             result.release_samples = Some(value.envelope.release_samples);
         }
-        sonalloy_core::compiler::CompiledVoiceSource::Random(value) => {
+        sonalloy_runtime::ir::CompiledVoiceSource::Random(value) => {
             result.kind = "random";
             result.seed = Some(value.seed);
         }
-        sonalloy_core::compiler::CompiledVoiceSource::Mseg(value) => {
+        sonalloy_runtime::ir::CompiledVoiceSource::Mseg(value) => {
             result.kind = "mseg";
             result.rate = None;
             result.rate_unit = None;
             result.mseg_segment_count = Some(value.segments.len());
             result.mseg_loop = value.loop_range;
         }
-        sonalloy_core::compiler::CompiledVoiceSource::Step(value) => {
+        sonalloy_runtime::ir::CompiledVoiceSource::Step(value) => {
             result.kind = "step";
             result.rate = Some(value.rate);
             result.rate_unit = Some(match value.rate_unit {
-                sonalloy_core::ModulationRateUnit::PerSecond => "per_second",
-                sonalloy_core::ModulationRateUnit::PerBeat => "per_beat",
+                sonalloy_schema::definition::ModulationRateUnit::PerSecond => "per_second",
+                sonalloy_schema::definition::ModulationRateUnit::PerBeat => "per_beat",
             });
             result.step_value_count = Some(value.values.len());
         }
-        sonalloy_core::compiler::CompiledVoiceSource::SampleHold(value) => {
+        sonalloy_runtime::ir::CompiledVoiceSource::SampleHold(value) => {
             result.kind = "sample_hold";
             result.rate = Some(value.rate);
             result.rate_unit = Some(match value.rate_unit {
-                sonalloy_core::ModulationRateUnit::PerSecond => "per_second",
-                sonalloy_core::ModulationRateUnit::PerBeat => "per_beat",
+                sonalloy_schema::definition::ModulationRateUnit::PerSecond => "per_second",
+                sonalloy_schema::definition::ModulationRateUnit::PerBeat => "per_beat",
             });
             result.seed = Some(value.seed);
         }
-        sonalloy_core::compiler::CompiledVoiceSource::SmoothRandom(value) => {
+        sonalloy_runtime::ir::CompiledVoiceSource::SmoothRandom(value) => {
             result.kind = "smooth_random";
             result.rate = Some(value.rate);
             result.rate_unit = Some(match value.rate_unit {
-                sonalloy_core::ModulationRateUnit::PerSecond => "per_second",
-                sonalloy_core::ModulationRateUnit::PerBeat => "per_beat",
+                sonalloy_schema::definition::ModulationRateUnit::PerSecond => "per_second",
+                sonalloy_schema::definition::ModulationRateUnit::PerBeat => "per_beat",
             });
             result.seed = Some(value.seed);
         }
@@ -1422,16 +1425,16 @@ fn inspect_source(source: &sonalloy_core::compiler::CompiledSource) -> InspectSo
 
 fn source_id(
     compiled: &CompiledInstrument,
-    source: sonalloy_core::compiler::CompiledSourceRef,
+    source: sonalloy_runtime::ir::CompiledSourceRef,
 ) -> String {
     match source {
-        sonalloy_core::compiler::CompiledSourceRef::Voice(handle) => compiled
+        sonalloy_runtime::ir::CompiledSourceRef::Voice(handle) => compiled
             .sources
             .get(handle.index())
             .expect("compiled voice source handle must be valid")
             .id
             .clone(),
-        sonalloy_core::compiler::CompiledSourceRef::Instrument(handle) => {
+        sonalloy_runtime::ir::CompiledSourceRef::Instrument(handle) => {
             instrument_source_id(compiled, handle)
         }
     }
@@ -1439,42 +1442,40 @@ fn source_id(
 
 fn external_source_name(
     compiled: &CompiledInstrument,
-    source: sonalloy_core::compiler::CompiledSourceRef,
+    source: sonalloy_runtime::ir::CompiledSourceRef,
 ) -> Option<String> {
     match source {
-        sonalloy_core::compiler::CompiledSourceRef::Instrument(handle) => {
+        sonalloy_runtime::ir::CompiledSourceRef::Instrument(handle) => {
             Some(instrument_source_id(compiled, handle))
         }
-        sonalloy_core::compiler::CompiledSourceRef::Voice(_) => None,
+        sonalloy_runtime::ir::CompiledSourceRef::Voice(_) => None,
     }
 }
 
 fn instrument_source_id(
     compiled: &CompiledInstrument,
-    handle: sonalloy_core::compiler::InstrumentSourceHandle,
+    handle: sonalloy_runtime::ir::InstrumentSourceHandle,
 ) -> String {
     let source = compiled
         .instrument_sources
         .get(handle.index())
         .expect("compiled instrument source handle must be valid");
     match &source.source {
-        sonalloy_core::compiler::CompiledInstrumentSourceKind::PitchBend => "pitch_bend".to_owned(),
-        sonalloy_core::compiler::CompiledInstrumentSourceKind::ModWheel => "mod_wheel".to_owned(),
-        sonalloy_core::compiler::CompiledInstrumentSourceKind::Aftertouch => {
-            "aftertouch".to_owned()
-        }
-        sonalloy_core::compiler::CompiledInstrumentSourceKind::Macro { parameter } => compiled
+        sonalloy_runtime::ir::CompiledInstrumentSourceKind::PitchBend => "pitch_bend".to_owned(),
+        sonalloy_runtime::ir::CompiledInstrumentSourceKind::ModWheel => "mod_wheel".to_owned(),
+        sonalloy_runtime::ir::CompiledInstrumentSourceKind::Aftertouch => "aftertouch".to_owned(),
+        sonalloy_runtime::ir::CompiledInstrumentSourceKind::Macro { parameter } => compiled
             .parameter_descriptor(*parameter)
             .expect("compiled macro parameter must be valid")
             .id
             .clone(),
-        sonalloy_core::compiler::CompiledInstrumentSourceKind::BeatPhase => {
+        sonalloy_runtime::ir::CompiledInstrumentSourceKind::BeatPhase => {
             "transport_beat_phase".to_owned()
         }
-        sonalloy_core::compiler::CompiledInstrumentSourceKind::BarPhase => {
+        sonalloy_runtime::ir::CompiledInstrumentSourceKind::BarPhase => {
             "transport_bar_phase".to_owned()
         }
-        sonalloy_core::compiler::CompiledInstrumentSourceKind::EnvelopeFollower(_) => {
+        sonalloy_runtime::ir::CompiledInstrumentSourceKind::EnvelopeFollower(_) => {
             source.id.clone()
         }
     }
@@ -1508,12 +1509,12 @@ fn inspect_external_source(id: &str) -> InspectSource {
 }
 
 fn inspect_instrument_source(
-    source: &sonalloy_core::compiler::CompiledInstrumentSource,
+    source: &sonalloy_runtime::ir::CompiledInstrumentSource,
 ) -> InspectSource {
     let mut result = inspect_external_source(&source.id);
     if matches!(
         source.source,
-        sonalloy_core::compiler::CompiledInstrumentSourceKind::EnvelopeFollower(_)
+        sonalloy_runtime::ir::CompiledInstrumentSourceKind::EnvelopeFollower(_)
     ) {
         result.kind = "envelope_follower";
     }
@@ -1522,32 +1523,32 @@ fn inspect_instrument_source(
 }
 
 fn inspect_external_consumer(
-    processor: &sonalloy_core::compiler::CompiledProcessor,
+    processor: &sonalloy_runtime::ir::CompiledProcessor,
 ) -> Option<InspectExternalConsumer> {
     let (kind, alignment_frames) = match &processor.processor {
-        sonalloy_core::compiler::CompiledProcessorKind::Gate(value)
+        sonalloy_runtime::ir::CompiledProcessorKind::Gate(value)
             if matches!(
                 value.detector,
-                sonalloy_core::compiler::CompiledDynamicsDetector::ExternalAudio
+                sonalloy_runtime::ir::CompiledDynamicsDetector::ExternalAudio
             ) =>
         {
             ("gate", value.external_input_alignment_frames)
         }
-        sonalloy_core::compiler::CompiledProcessorKind::Compressor(value)
+        sonalloy_runtime::ir::CompiledProcessorKind::Compressor(value)
             if matches!(
                 value.detector,
-                sonalloy_core::compiler::CompiledDynamicsDetector::ExternalAudio
+                sonalloy_runtime::ir::CompiledDynamicsDetector::ExternalAudio
             ) =>
         {
             ("compressor", value.external_input_alignment_frames)
         }
-        sonalloy_core::compiler::CompiledProcessorKind::Vocoder(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::Vocoder(value) => {
             ("vocoder", value.external_input_alignment_frames)
         }
-        sonalloy_core::compiler::CompiledProcessorKind::EnvelopeTransfer(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::EnvelopeTransfer(value) => {
             ("envelope_transfer", value.external_input_alignment_frames)
         }
-        sonalloy_core::compiler::CompiledProcessorKind::SpectralMorph(value) => {
+        sonalloy_runtime::ir::CompiledProcessorKind::SpectralMorph(value) => {
             ("spectral_morph", value.external_input_alignment_frames)
         }
         _ => return None,
@@ -1612,7 +1613,7 @@ fn inspect_vectors(compiled: &CompiledInstrument) -> Vec<InspectVector> {
         .vector_definitions
         .iter()
         .map(|vector| match vector {
-            sonalloy_core::VectorDefinition::TwoWay {
+            sonalloy_schema::definition::VectorDefinition::TwoWay {
                 id,
                 name,
                 layer_a,
@@ -1628,7 +1629,7 @@ fn inspect_vectors(compiled: &CompiledInstrument) -> Vec<InspectVector> {
                 x: None,
                 y: None,
             },
-            sonalloy_core::VectorDefinition::FourWay {
+            sonalloy_schema::definition::VectorDefinition::FourWay {
                 id,
                 name,
                 top_left,
@@ -1656,7 +1657,9 @@ fn inspect_vectors(compiled: &CompiledInstrument) -> Vec<InspectVector> {
         .collect()
 }
 
-fn inspect_modulation(descriptor: &sonalloy_core::ParameterDescriptor) -> InspectModulation {
+fn inspect_modulation(
+    descriptor: &sonalloy_schema::parameter::ParameterDescriptor,
+) -> InspectModulation {
     InspectModulation {
         unit: descriptor.modulation_unit(),
         max_abs_depth: descriptor.max_modulation_depth(),
@@ -1664,9 +1667,9 @@ fn inspect_modulation(descriptor: &sonalloy_core::ParameterDescriptor) -> Inspec
 }
 
 fn inspect_sample_zones(
-    sample: &sonalloy_core::compiler::CompiledSample,
+    sample: &sonalloy_runtime::ir::CompiledSample,
 ) -> (Vec<InspectSampleZone>, usize) {
-    let mut unique_sources: Vec<Arc<sonalloy_core::PreparedAudioSource>> = Vec::new();
+    let mut unique_sources: Vec<Arc<sonalloy_runtime::audio::PreparedAudioSource>> = Vec::new();
     let zones = sample
         .zones
         .iter()
@@ -1686,16 +1689,15 @@ fn inspect_sample_zones(
                 "one_shot"
             };
             let direction = match zone.playback.direction {
-                sonalloy_core::compiler::CompiledSampleDirection::Forward => "forward",
-                sonalloy_core::compiler::CompiledSampleDirection::Reverse => "reverse",
+                sonalloy_runtime::ir::CompiledSampleDirection::Forward => "forward",
+                sonalloy_runtime::ir::CompiledSampleDirection::Reverse => "reverse",
             };
             let (time_mode, duration_ratio, source_bpm) = match zone.playback.time {
-                sonalloy_core::compiler::CompiledSampleTime::Resample => ("resample", None, None),
-                sonalloy_core::compiler::CompiledSampleTime::FixedStretch {
-                    duration_ratio,
-                    ..
+                sonalloy_runtime::ir::CompiledSampleTime::Resample => ("resample", None, None),
+                sonalloy_runtime::ir::CompiledSampleTime::FixedStretch {
+                    duration_ratio, ..
                 } => ("fixed_stretch", Some(duration_ratio), None),
-                sonalloy_core::compiler::CompiledSampleTime::TempoSync { source_bpm, .. } => {
+                sonalloy_runtime::ir::CompiledSampleTime::TempoSync { source_bpm, .. } => {
                     ("tempo_sync", None, Some(source_bpm))
                 }
             };
@@ -1750,36 +1752,36 @@ fn inspect_sample_zones(
     (zones, unique_sources.len())
 }
 
-fn output_mode_name(mode: sonalloy_core::compiler::GeneratorOutputMode) -> &'static str {
+fn output_mode_name(mode: sonalloy_runtime::ir::GeneratorOutputMode) -> &'static str {
     match mode {
-        sonalloy_core::compiler::GeneratorOutputMode::Mono => "mono",
-        sonalloy_core::compiler::GeneratorOutputMode::Stereo => "stereo",
+        sonalloy_runtime::ir::GeneratorOutputMode::Mono => "mono",
+        sonalloy_runtime::ir::GeneratorOutputMode::Stereo => "stereo",
     }
 }
 
 #[allow(clippy::too_many_lines)]
 fn inspect_generator(
     compiled: &CompiledInstrument,
-    generator: &sonalloy_core::compiler::CompiledGenerator,
+    generator: &sonalloy_runtime::ir::CompiledGenerator,
 ) -> (InspectGenerator, &'static str) {
     match generator {
-        sonalloy_core::compiler::CompiledGenerator::Oscillator(oscillator) => {
+        sonalloy_runtime::ir::CompiledGenerator::Oscillator(oscillator) => {
             inspect_oscillator_generator(compiled, generator, oscillator)
         }
-        sonalloy_core::compiler::CompiledGenerator::Noise(noise) => (
+        sonalloy_runtime::ir::CompiledGenerator::Noise(noise) => (
             InspectGenerator::Noise {
                 output_mode: output_mode_name(generator.output_mode()),
                 noise_color: match noise.color {
-                    sonalloy_core::NoiseColor::White => "white",
-                    sonalloy_core::NoiseColor::Pink => "pink",
-                    sonalloy_core::NoiseColor::Brown => "brown",
+                    sonalloy_schema::definition::NoiseColor::White => "white",
+                    sonalloy_schema::definition::NoiseColor::Pink => "pink",
+                    sonalloy_schema::definition::NoiseColor::Brown => "brown",
                 },
                 noise_seed: noise.seed,
                 noise_correlation_parameter: parameter_descriptor_id(compiled, noise.correlation),
             },
             "not_applicable (noise)",
         ),
-        sonalloy_core::compiler::CompiledGenerator::PhysicalString(string) => (
+        sonalloy_runtime::ir::CompiledGenerator::PhysicalString(string) => (
             InspectGenerator::PhysicalString {
                 output_mode: output_mode_name(generator.output_mode()),
                 exciter: inspect_physical_exciter(string.exciter),
@@ -1796,7 +1798,7 @@ fn inspect_generator(
             },
             "ready",
         ),
-        sonalloy_core::compiler::CompiledGenerator::Modal(modal) => (
+        sonalloy_runtime::ir::CompiledGenerator::Modal(modal) => (
             InspectGenerator::Modal {
                 output_mode: output_mode_name(generator.output_mode()),
                 exciter: inspect_physical_exciter(modal.exciter),
@@ -1814,13 +1816,13 @@ fn inspect_generator(
             },
             "ready",
         ),
-        sonalloy_core::compiler::CompiledGenerator::Additive(additive) => {
+        sonalloy_runtime::ir::CompiledGenerator::Additive(additive) => {
             inspect_additive_generator(compiled, generator, additive)
         }
-        sonalloy_core::compiler::CompiledGenerator::Formant(formant) => {
+        sonalloy_runtime::ir::CompiledGenerator::Formant(formant) => {
             inspect_formant_generator(compiled, generator, formant)
         }
-        sonalloy_core::compiler::CompiledGenerator::Sample(sample) => {
+        sonalloy_runtime::ir::CompiledGenerator::Sample(sample) => {
             let (sample_zones, sample_asset_count) = inspect_sample_zones(sample);
             let sample_zone_count = sample.zones.len();
             let sample_enabled_zone_count =
@@ -1830,8 +1832,8 @@ fn inspect_generator(
                     output_mode: output_mode_name(generator.output_mode()),
                     interpolation: "cubic",
                     note_off_behavior: match sample.note_off_behavior {
-                        sonalloy_core::SampleNoteOffBehavior::Release => "release",
-                        sonalloy_core::SampleNoteOffBehavior::Ignore => "ignore",
+                        sonalloy_schema::definition::SampleNoteOffBehavior::Release => "release",
+                        sonalloy_schema::definition::SampleNoteOffBehavior::Ignore => "ignore",
                     },
                     normalize: sample.normalize.clone(),
                     sample_zone_count,
@@ -1847,36 +1849,36 @@ fn inspect_generator(
                 },
             )
         }
-        sonalloy_core::compiler::CompiledGenerator::Granular(granular) => {
+        sonalloy_runtime::ir::CompiledGenerator::Granular(granular) => {
             inspect_granular_generator(compiled, generator, granular)
         }
-        sonalloy_core::compiler::CompiledGenerator::WaveSequence(sequence) => {
+        sonalloy_runtime::ir::CompiledGenerator::WaveSequence(sequence) => {
             inspect_wave_sequence_generator(generator, sequence)
         }
-        sonalloy_core::compiler::CompiledGenerator::Wavetable(wavetable) => {
+        sonalloy_runtime::ir::CompiledGenerator::Wavetable(wavetable) => {
             inspect_wavetable_generator(compiled, generator, wavetable)
         }
-        sonalloy_core::compiler::CompiledGenerator::Spectral(spectral) => {
+        sonalloy_runtime::ir::CompiledGenerator::Spectral(spectral) => {
             inspect_spectral_generator(compiled, generator, spectral)
         }
-        sonalloy_core::compiler::CompiledGenerator::OperatorModulation(operator) => {
+        sonalloy_runtime::ir::CompiledGenerator::OperatorModulation(operator) => {
             inspect_operator_generator(compiled, generator, operator)
         }
     }
 }
 
 fn inspect_physical_exciter(
-    exciter: sonalloy_core::compiler::CompiledPhysicalExciter,
+    exciter: sonalloy_runtime::ir::CompiledPhysicalExciter,
 ) -> InspectPhysicalExciter {
     match exciter {
-        sonalloy_core::compiler::CompiledPhysicalExciter::Impulse => InspectPhysicalExciter {
+        sonalloy_runtime::ir::CompiledPhysicalExciter::Impulse => InspectPhysicalExciter {
             kind: "impulse",
             duration_seconds: None,
             brightness: None,
             seed: None,
             asymmetry: None,
         },
-        sonalloy_core::compiler::CompiledPhysicalExciter::NoiseBurst {
+        sonalloy_runtime::ir::CompiledPhysicalExciter::NoiseBurst {
             duration_seconds,
             brightness,
             seed,
@@ -1887,7 +1889,7 @@ fn inspect_physical_exciter(
             seed: Some(seed),
             asymmetry: None,
         },
-        sonalloy_core::compiler::CompiledPhysicalExciter::Hammer {
+        sonalloy_runtime::ir::CompiledPhysicalExciter::Hammer {
             duration_seconds,
             brightness,
             asymmetry,
@@ -1903,8 +1905,8 @@ fn inspect_physical_exciter(
 
 fn inspect_additive_generator(
     compiled: &CompiledInstrument,
-    generator: &sonalloy_core::compiler::CompiledGenerator,
-    additive: &sonalloy_core::compiler::CompiledAdditive,
+    generator: &sonalloy_runtime::ir::CompiledGenerator,
+    additive: &sonalloy_runtime::ir::CompiledAdditive,
 ) -> (InspectGenerator, &'static str) {
     let partials = additive
         .partials
@@ -1938,8 +1940,8 @@ fn inspect_additive_generator(
 
 fn inspect_formant_generator(
     compiled: &CompiledInstrument,
-    generator: &sonalloy_core::compiler::CompiledGenerator,
-    formant: &sonalloy_core::compiler::CompiledFormant,
+    generator: &sonalloy_runtime::ir::CompiledGenerator,
+    formant: &sonalloy_runtime::ir::CompiledFormant,
 ) -> (InspectGenerator, &'static str) {
     let profiles = formant
         .profiles
@@ -1979,8 +1981,8 @@ fn inspect_formant_generator(
 
 fn inspect_granular_generator(
     compiled: &CompiledInstrument,
-    generator: &sonalloy_core::compiler::CompiledGenerator,
-    granular: &sonalloy_core::compiler::CompiledGranular,
+    generator: &sonalloy_runtime::ir::CompiledGenerator,
+    granular: &sonalloy_runtime::ir::CompiledGranular,
 ) -> (InspectGenerator, &'static str) {
     let metadata = granular
         .source
@@ -2021,8 +2023,8 @@ fn inspect_granular_generator(
 }
 
 fn inspect_wave_sequence_generator(
-    generator: &sonalloy_core::compiler::CompiledGenerator,
-    sequence: &sonalloy_core::compiler::CompiledWaveSequence,
+    generator: &sonalloy_runtime::ir::CompiledGenerator,
+    sequence: &sonalloy_runtime::ir::CompiledWaveSequence,
 ) -> (InspectGenerator, &'static str) {
     let steps = sequence
         .steps
@@ -2033,10 +2035,10 @@ fn inspect_wave_sequence_generator(
                 .as_ref()
                 .map(|source| &source.audio().source_metadata);
             let (duration_type, duration) = match step.duration {
-                sonalloy_core::compiler::CompiledWaveSequenceDuration::Seconds(value) => {
+                sonalloy_runtime::ir::CompiledWaveSequenceDuration::Seconds(value) => {
                     ("seconds", value)
                 }
-                sonalloy_core::compiler::CompiledWaveSequenceDuration::Beats(value) => {
+                sonalloy_runtime::ir::CompiledWaveSequenceDuration::Beats(value) => {
                     ("beats", value)
                 }
             };
@@ -2049,14 +2051,12 @@ fn inspect_wave_sequence_generator(
                 duration_type,
                 duration,
                 playback: match step.playback {
-                    sonalloy_core::compiler::CompiledWaveSequenceStepPlayback::OneShot => {
-                        "one_shot"
-                    }
-                    sonalloy_core::compiler::CompiledWaveSequenceStepPlayback::Loop => "loop",
+                    sonalloy_runtime::ir::CompiledWaveSequenceStepPlayback::OneShot => "one_shot",
+                    sonalloy_runtime::ir::CompiledWaveSequenceStepPlayback::Loop => "loop",
                 },
                 playback_direction: match step.playback_direction {
-                    sonalloy_core::compiler::CompiledSampleDirection::Forward => "forward",
-                    sonalloy_core::compiler::CompiledSampleDirection::Reverse => "reverse",
+                    sonalloy_runtime::ir::CompiledSampleDirection::Forward => "forward",
+                    sonalloy_runtime::ir::CompiledSampleDirection::Reverse => "reverse",
                 },
                 gain_db: 20.0 * step.gain.log10(),
                 gain_linear: step.gain,
@@ -2073,9 +2073,9 @@ fn inspect_wave_sequence_generator(
             step_count: steps.len(),
             enabled_step_count,
             direction: match sequence.direction {
-                sonalloy_core::WaveSequenceDirection::Forward => "forward",
-                sonalloy_core::WaveSequenceDirection::Reverse => "reverse",
-                sonalloy_core::WaveSequenceDirection::PingPong => "ping_pong",
+                sonalloy_schema::definition::WaveSequenceDirection::Forward => "forward",
+                sonalloy_schema::definition::WaveSequenceDirection::Reverse => "reverse",
+                sonalloy_schema::definition::WaveSequenceDirection::PingPong => "ping_pong",
             },
             loop_sequence: sequence.loop_sequence,
             crossfade: sequence.crossfade,
@@ -2091,15 +2091,15 @@ fn inspect_wave_sequence_generator(
 
 fn inspect_oscillator_generator(
     compiled: &CompiledInstrument,
-    generator: &sonalloy_core::compiler::CompiledGenerator,
-    oscillator: &sonalloy_core::compiler::CompiledOscillator,
+    generator: &sonalloy_runtime::ir::CompiledGenerator,
+    oscillator: &sonalloy_runtime::ir::CompiledOscillator,
 ) -> (InspectGenerator, &'static str) {
     let (backend, sync_ratio) = match oscillator.backend {
-        sonalloy_core::compiler::CompiledOscillatorBackend::Basic => ("basic", None),
-        sonalloy_core::compiler::CompiledOscillatorBackend::VariableShapeSync { sync_ratio } => {
+        sonalloy_runtime::ir::CompiledOscillatorBackend::Basic => ("basic", None),
+        sonalloy_runtime::ir::CompiledOscillatorBackend::VariableShapeSync { sync_ratio } => {
             ("variable_shape_sync", Some(sync_ratio))
         }
-        sonalloy_core::compiler::CompiledOscillatorBackend::PhaseDomain => ("phase_domain", None),
+        sonalloy_runtime::ir::CompiledOscillatorBackend::PhaseDomain => ("phase_domain", None),
     };
     (
         InspectGenerator::Oscillator {
@@ -2139,7 +2139,7 @@ fn inspect_oscillator_generator(
                 .map(|handle| parameter_descriptor_id(compiled, handle)),
             dc_blocker: oscillator.dc_blocker,
             signal_order: if oscillator.backend
-                == sonalloy_core::compiler::CompiledOscillatorBackend::PhaseDomain
+                == sonalloy_runtime::ir::CompiledOscillatorBackend::PhaseDomain
             {
                 "phase_domain -> unison_mix -> waveshaping -> wavefolder -> dc_blocker"
             } else if oscillator.parameters.wavefold.is_some() {
@@ -2159,8 +2159,8 @@ fn inspect_oscillator_generator(
                 .map(|handle| parameter_descriptor_id(compiled, handle)),
             phase_spread: oscillator.unison.phase_spread,
             nonlinear_scope: match oscillator.nonlinear_scope {
-                sonalloy_core::NonlinearScopeDefinition::PostMix => "post_mix",
-                sonalloy_core::NonlinearScopeDefinition::PerVoice => "per_voice",
+                sonalloy_schema::definition::NonlinearScopeDefinition::PostMix => "post_mix",
+                sonalloy_schema::definition::NonlinearScopeDefinition::PerVoice => "per_voice",
             },
             effective_max_frequency_hz: oscillator
                 .backend
@@ -2176,8 +2176,8 @@ fn inspect_oscillator_generator(
 
 fn inspect_wavetable_generator(
     compiled: &CompiledInstrument,
-    generator: &sonalloy_core::compiler::CompiledGenerator,
-    wavetable: &sonalloy_core::compiler::CompiledWavetable,
+    generator: &sonalloy_runtime::ir::CompiledGenerator,
+    wavetable: &sonalloy_runtime::ir::CompiledWavetable,
 ) -> (InspectGenerator, &'static str) {
     let prepared = wavetable.prepared.as_ref();
     let metadata = prepared.map(|value| &value.source_metadata);
@@ -2221,8 +2221,8 @@ fn inspect_wavetable_generator(
 
 fn inspect_spectral_generator(
     compiled: &CompiledInstrument,
-    generator: &sonalloy_core::compiler::CompiledGenerator,
-    spectral: &sonalloy_core::compiler::CompiledSpectral,
+    generator: &sonalloy_runtime::ir::CompiledGenerator,
+    spectral: &sonalloy_runtime::ir::CompiledSpectral,
 ) -> (InspectGenerator, &'static str) {
     let source = spectral.source.as_ref();
     let source_b = spectral.source_b.as_ref();
@@ -2282,8 +2282,8 @@ fn inspect_spectral_generator(
 
 fn inspect_operator_generator(
     compiled: &CompiledInstrument,
-    generator: &sonalloy_core::compiler::CompiledGenerator,
-    operator: &sonalloy_core::compiler::CompiledOperatorModulation,
+    generator: &sonalloy_runtime::ir::CompiledGenerator,
+    operator: &sonalloy_runtime::ir::CompiledOperatorModulation,
 ) -> (InspectGenerator, &'static str) {
     let operators = operator
         .operators
@@ -2355,55 +2355,61 @@ fn inspect_operator_generator(
     )
 }
 
-fn slope_db_per_oct(slope: sonalloy_core::EqSlopeDefinition) -> f32 {
+fn slope_db_per_oct(slope: sonalloy_schema::definition::EqSlopeDefinition) -> f32 {
     match slope {
-        sonalloy_core::EqSlopeDefinition::Db12 => 12.0,
-        sonalloy_core::EqSlopeDefinition::Db24 => 24.0,
+        sonalloy_schema::definition::EqSlopeDefinition::Db12 => 12.0,
+        sonalloy_schema::definition::EqSlopeDefinition::Db24 => 24.0,
     }
 }
 
-fn oversampling_name(mode: sonalloy_core::OversamplingModeDefinition) -> &'static str {
+fn oversampling_name(
+    mode: sonalloy_schema::definition::OversamplingModeDefinition,
+) -> &'static str {
     match mode {
-        sonalloy_core::OversamplingModeDefinition::None => "none",
-        sonalloy_core::OversamplingModeDefinition::X2 => "2x",
-        sonalloy_core::OversamplingModeDefinition::X4 => "4x",
+        sonalloy_schema::definition::OversamplingModeDefinition::None => "none",
+        sonalloy_schema::definition::OversamplingModeDefinition::X2 => "2x",
+        sonalloy_schema::definition::OversamplingModeDefinition::X4 => "4x",
     }
 }
 
-fn operator_mode_name(mode: sonalloy_core::OperatorModulationMode) -> &'static str {
+fn operator_mode_name(mode: sonalloy_schema::definition::OperatorModulationMode) -> &'static str {
     match mode {
-        sonalloy_core::OperatorModulationMode::Phase => "phase",
-        sonalloy_core::OperatorModulationMode::Frequency => "frequency",
-        sonalloy_core::OperatorModulationMode::Amplitude => "amplitude",
-        sonalloy_core::OperatorModulationMode::Ring => "ring",
+        sonalloy_schema::definition::OperatorModulationMode::Phase => "phase",
+        sonalloy_schema::definition::OperatorModulationMode::Frequency => "frequency",
+        sonalloy_schema::definition::OperatorModulationMode::Amplitude => "amplitude",
+        sonalloy_schema::definition::OperatorModulationMode::Ring => "ring",
     }
 }
 
-fn operator_algorithm_name(algorithm: sonalloy_core::OperatorAlgorithm) -> &'static str {
+fn operator_algorithm_name(
+    algorithm: sonalloy_schema::definition::OperatorAlgorithm,
+) -> &'static str {
     match algorithm {
-        sonalloy_core::OperatorAlgorithm::Stack4 => "stack_4",
-        sonalloy_core::OperatorAlgorithm::Stack3PlusCarrier => "stack_3_plus_carrier",
-        sonalloy_core::OperatorAlgorithm::TwoStacks => "two_stacks",
-        sonalloy_core::OperatorAlgorithm::ForkToCarrier => "fork_to_carrier",
-        sonalloy_core::OperatorAlgorithm::TwoModulatorsPlusCarrier => "two_modulators_plus_carrier",
-        sonalloy_core::OperatorAlgorithm::ThreeModulators => "three_modulators",
-        sonalloy_core::OperatorAlgorithm::SharedModulator => "shared_modulator",
-        sonalloy_core::OperatorAlgorithm::Parallel => "parallel",
+        sonalloy_schema::definition::OperatorAlgorithm::Stack4 => "stack_4",
+        sonalloy_schema::definition::OperatorAlgorithm::Stack3PlusCarrier => "stack_3_plus_carrier",
+        sonalloy_schema::definition::OperatorAlgorithm::TwoStacks => "two_stacks",
+        sonalloy_schema::definition::OperatorAlgorithm::ForkToCarrier => "fork_to_carrier",
+        sonalloy_schema::definition::OperatorAlgorithm::TwoModulatorsPlusCarrier => {
+            "two_modulators_plus_carrier"
+        }
+        sonalloy_schema::definition::OperatorAlgorithm::ThreeModulators => "three_modulators",
+        sonalloy_schema::definition::OperatorAlgorithm::SharedModulator => "shared_modulator",
+        sonalloy_schema::definition::OperatorAlgorithm::Parallel => "parallel",
     }
 }
 
 fn inspect_source_bounds(
     compiled: &CompiledInstrument,
-    source: sonalloy_core::compiler::CompiledSourceRef,
+    source: sonalloy_runtime::ir::CompiledSourceRef,
 ) -> InspectSourceBounds {
     let range = match source {
-        sonalloy_core::compiler::CompiledSourceRef::Voice(handle) => {
+        sonalloy_runtime::ir::CompiledSourceRef::Voice(handle) => {
             compiled.sources.get(handle.index()).map_or_else(
                 || inspect_source_range("unknown"),
                 |source| inspect_source(source).value_range,
             )
         }
-        sonalloy_core::compiler::CompiledSourceRef::Instrument(handle) => {
+        sonalloy_runtime::ir::CompiledSourceRef::Instrument(handle) => {
             inspect_source_range(&instrument_source_id(compiled, handle))
         }
     };
@@ -2414,15 +2420,13 @@ fn inspect_source_bounds(
 }
 
 fn inspect_route_effect(
-    descriptor: &sonalloy_core::ParameterDescriptor,
+    descriptor: &sonalloy_schema::parameter::ParameterDescriptor,
     source_range: InspectSourceBounds,
     depth: f32,
     curve: ModulationCurve,
 ) -> InspectRouteEffect {
-    let first =
-        sonalloy_core::runtime::modulation::route_domain_delta(source_range.min, depth, curve);
-    let second =
-        sonalloy_core::runtime::modulation::route_domain_delta(source_range.max, depth, curve);
+    let first = sonalloy_runtime::route_domain_delta(source_range.min, depth, curve);
+    let second = sonalloy_runtime::route_domain_delta(source_range.max, depth, curve);
     let (min, max) = if first <= second {
         (first, second)
     } else {
@@ -2465,16 +2469,10 @@ fn inspect_modulated_range(
     let mut maximum = 0.0_f32;
     for route in routes {
         let source_range = inspect_source_bounds(compiled, route.source);
-        let first = sonalloy_core::runtime::modulation::route_domain_delta(
-            source_range.min,
-            route.depth,
-            route.curve,
-        );
-        let second = sonalloy_core::runtime::modulation::route_domain_delta(
-            source_range.max,
-            route.depth,
-            route.curve,
-        );
+        let first =
+            sonalloy_runtime::route_domain_delta(source_range.min, route.depth, route.curve);
+        let second =
+            sonalloy_runtime::route_domain_delta(source_range.max, route.depth, route.curve);
         minimum += first.min(second);
         maximum += first.max(second);
     }
@@ -2507,7 +2505,7 @@ fn inspect_modulated_range(
     })
 }
 
-fn inspect_choke_groups(groups: sonalloy_core::compiler::CompiledChokeGroups) -> Vec<Vec<u8>> {
+fn inspect_choke_groups(groups: sonalloy_runtime::ir::CompiledChokeGroups) -> Vec<Vec<u8>> {
     let mut keys_by_group: Vec<Vec<u8>> = Vec::new();
     for key in 0..=127 {
         if let Some(group) = groups.group_of(key) {
@@ -2528,14 +2526,14 @@ fn make_inspect_report(
 ) -> InspectReport {
     let (mode, polyphony, voice_stealing, choke_groups, legato, portamento_seconds) =
         match compiled.performance.mode {
-            sonalloy_core::compiler::CompiledPerformanceMode::Polyphonic {
+            sonalloy_runtime::ir::CompiledPerformanceMode::Polyphonic {
                 voice_stealing,
                 choke_groups,
             } => (
                 "polyphonic",
                 Some(compiled.performance.voice_count),
                 Some(match voice_stealing {
-                    sonalloy_core::compiler::CompiledVoiceStealing::QuietestReleasingThenOldest => {
+                    sonalloy_runtime::ir::CompiledVoiceStealing::QuietestReleasingThenOldest => {
                         "quietest_releasing_then_oldest"
                     }
                 }),
@@ -2543,7 +2541,7 @@ fn make_inspect_report(
                 None,
                 None,
             ),
-            sonalloy_core::compiler::CompiledPerformanceMode::Monophonic {
+            sonalloy_runtime::ir::CompiledPerformanceMode::Monophonic {
                 legato,
                 portamento_frames,
             } => (
@@ -2570,8 +2568,8 @@ fn make_inspect_report(
                 choke_group: layer.choke_group,
                 trigger: InspectTrigger {
                     event: match layer.trigger.event {
-                        sonalloy_core::LayerTriggerEvent::NoteOn => "note_on",
-                        sonalloy_core::LayerTriggerEvent::NoteOff => "note_off",
+                        sonalloy_schema::definition::LayerTriggerEvent::NoteOn => "note_on",
+                        sonalloy_schema::definition::LayerTriggerEvent::NoteOff => "note_off",
                     },
                     key_min: layer.trigger.key_min,
                     key_max: layer.trigger.key_max,
@@ -2669,8 +2667,8 @@ fn make_inspect_report(
         reported_latency_frames: compiled.reported_latency_frames,
         external_audio: compiled.external_audio.map(|input| InspectExternalAudio {
             channels: match input.channels {
-                sonalloy_core::ExternalAudioChannels::Mono => "mono",
-                sonalloy_core::ExternalAudioChannels::Stereo => "stereo",
+                sonalloy_schema::definition::ExternalAudioChannels::Mono => "mono",
+                sonalloy_schema::definition::ExternalAudioChannels::Stereo => "stereo",
             },
             required_input_channels: compiled.required_input_channels(),
             consumers: compiled
@@ -3559,7 +3557,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{InspectGenerator, make_inspect_report};
-    use sonalloy_core::{CompileContext, InstrumentDefinition, ProcessSpec, compile_instrument};
+    use sonalloy_core::{CompileContext, compile_instrument};
+    use sonalloy_runtime::process::ProcessSpec;
+    use sonalloy_schema::definition::InstrumentDefinition;
 
     #[test]
     fn inspect_reports_sample_playback_and_trigger_event() {
@@ -3568,23 +3568,25 @@ mod tests {
         let mut definition: InstrumentDefinition =
             serde_json::from_str(&std::fs::read_to_string(path).expect("sample Definition exists"))
                 .expect("sample Definition parses");
-        definition.layers[0].trigger.event = sonalloy_core::LayerTriggerEvent::NoteOff;
-        let sonalloy_core::GeneratorDefinition::Sample(sample) =
+        definition.layers[0].trigger.event =
+            sonalloy_schema::definition::LayerTriggerEvent::NoteOff;
+        let sonalloy_schema::definition::GeneratorDefinition::Sample(sample) =
             &mut definition.layers[0].generator
         else {
             panic!("reference Definition must contain a sample generator");
         };
-        sample.zones[0].playback.direction = sonalloy_core::SamplePlaybackDirection::Reverse;
-        sample.zones[0].playback.r#loop = Some(sonalloy_core::SampleLoopDefinition {
+        sample.zones[0].playback.direction =
+            sonalloy_schema::definition::SamplePlaybackDirection::Reverse;
+        sample.zones[0].playback.r#loop = Some(sonalloy_schema::definition::SampleLoopDefinition {
             start_seconds: 0.02,
             end_seconds: 0.06,
             crossfade_seconds: 0.01,
         });
         sample.zones[0].pitch_tracking = false;
         sample.zones[0].gain_db = 3.0;
-        sample.normalize = Some(sonalloy_core::SampleNormalizationDefinition {
-            scope: sonalloy_core::SampleNormalizationScope::Zone,
-            measure: sonalloy_core::SampleNormalizationMeasure::RmsActive,
+        sample.normalize = Some(sonalloy_schema::definition::SampleNormalizationDefinition {
+            scope: sonalloy_schema::definition::SampleNormalizationScope::Zone,
+            measure: sonalloy_schema::definition::SampleNormalizationMeasure::RmsActive,
             target_db: -12.0,
             reference_zone: None,
         });

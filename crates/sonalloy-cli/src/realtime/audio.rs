@@ -6,10 +6,12 @@ use std::sync::{
 use cpal::traits::DeviceTrait;
 use cpal::{ErrorKind, FromSample, I24, SampleFormat, SizedSample, Stream, StreamConfig, U24};
 use crossbeam_queue::ArrayQueue;
-use sonalloy_core::{
-    Diagnostic, DiagnosticCode, InstrumentProcessor, InstrumentRuntime, ProcessBlock,
-    ProcessContext, ProcessEvent, ProcessEventKind, TimeSignature,
+use sonalloy_runtime::InstrumentRuntime;
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind,
+    TimeSignature,
 };
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use super::device::{DeviceError, SelectedAudioDevice, SelectedAudioInputDevice};
 use super::scheduled::ScheduledEventFeed;
@@ -418,7 +420,7 @@ impl AudioEngine {
                         bar_position: absolute_frame_as_f64(absolute_frame) * self.tempo_bpm
                             / (60.0 * self.sample_rate * self.time_signature.beats_per_bar()),
                         time_signature: self.time_signature,
-                        transport_state: sonalloy_core::TransportState::Playing,
+                        transport_state: sonalloy_runtime::process::TransportState::Playing,
                     },
                 )))
             }
@@ -469,7 +471,7 @@ impl AudioEngine {
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
-        if self.runtime.state() == sonalloy_core::RuntimeState::Active {
+        if self.runtime.state() == sonalloy_runtime::RuntimeState::Active {
             let _ = self.runtime.deactivate();
         }
     }
@@ -495,16 +497,16 @@ pub(crate) fn build_stream(
     let channels = usize::from(selected.config.channels());
     if channels < 2 {
         return Err(DeviceError {
-            diagnostic: sonalloy_core::Diagnostic::error(
-                sonalloy_core::DiagnosticCode::AudioDeviceError,
+            diagnostic: sonalloy_schema::diagnostics::Diagnostic::error(
+                sonalloy_schema::diagnostics::DiagnosticCode::AudioDeviceError,
                 "the audio output must provide at least two channels",
             ),
         });
     }
     if max_block_size == 0 {
         return Err(DeviceError {
-            diagnostic: sonalloy_core::Diagnostic::error(
-                sonalloy_core::DiagnosticCode::AudioDeviceError,
+            diagnostic: sonalloy_schema::diagnostics::Diagnostic::error(
+                sonalloy_schema::diagnostics::DiagnosticCode::AudioDeviceError,
                 "the realtime block size must be positive",
             ),
         });
@@ -547,16 +549,16 @@ pub(crate) fn build_scheduled_stream(
     let channels = usize::from(selected.config.channels());
     if channels < 2 {
         return Err(DeviceError {
-            diagnostic: sonalloy_core::Diagnostic::error(
-                sonalloy_core::DiagnosticCode::AudioDeviceError,
+            diagnostic: sonalloy_schema::diagnostics::Diagnostic::error(
+                sonalloy_schema::diagnostics::DiagnosticCode::AudioDeviceError,
                 "the audio output must provide at least two channels",
             ),
         });
     }
     if max_block_size == 0 {
         return Err(DeviceError {
-            diagnostic: sonalloy_core::Diagnostic::error(
-                sonalloy_core::DiagnosticCode::AudioDeviceError,
+            diagnostic: sonalloy_schema::diagnostics::Diagnostic::error(
+                sonalloy_schema::diagnostics::DiagnosticCode::AudioDeviceError,
                 "the realtime block size must be positive",
             ),
         });
@@ -606,16 +608,16 @@ fn build_stream_with_engine(
         SampleFormat::U64 => build_typed_stream::<u64>(&selected.device, config, engine, status),
         _ => {
             return Err(DeviceError {
-                diagnostic: sonalloy_core::Diagnostic::error(
-                    sonalloy_core::DiagnosticCode::AudioDeviceError,
+                diagnostic: sonalloy_schema::diagnostics::Diagnostic::error(
+                    sonalloy_schema::diagnostics::DiagnosticCode::AudioDeviceError,
                     "the selected audio sample format is not supported",
                 ),
             });
         }
     };
     stream.map_err(|error| DeviceError {
-        diagnostic: sonalloy_core::Diagnostic::error(
-            sonalloy_core::DiagnosticCode::AudioDeviceError,
+        diagnostic: sonalloy_schema::diagnostics::Diagnostic::error(
+            sonalloy_schema::diagnostics::DiagnosticCode::AudioDeviceError,
             "could not create the audio output stream",
         )
         .with_detail(error.to_string()),
@@ -843,10 +845,10 @@ mod tests {
     };
     use cpal::{ErrorKind, FromSample, I24, SizedSample, U24};
     use crossbeam_queue::ArrayQueue;
-    use sonalloy_core::{
-        CompileContext, DiagnosticCode, InstrumentRuntime, MusicalTimeMap, ProcessEventKind,
-        ProcessSpec, ScheduledEvent, VoiceState,
-    };
+    use sonalloy_core::{CompileContext, MusicalTimeMap};
+    use sonalloy_runtime::process::{ProcessEventKind, ProcessSpec, ScheduledEvent};
+    use sonalloy_runtime::{InstrumentRuntime, VoiceState};
+    use sonalloy_schema::diagnostics::DiagnosticCode;
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
     use std::path::PathBuf;
@@ -913,7 +915,7 @@ mod tests {
         })
     }
 
-    fn default_definition() -> sonalloy_core::InstrumentDefinition {
+    fn default_definition() -> sonalloy_schema::definition::InstrumentDefinition {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/instruments/basic-poly-synth.json");
         serde_json::from_str(
@@ -947,7 +949,7 @@ mod tests {
             256,
             48_000.0,
             120.0,
-            sonalloy_core::DEFAULT_TIME_SIGNATURE,
+            sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
             channels,
             0,
             None,
@@ -960,22 +962,25 @@ mod tests {
         Arc<RealtimeStatus>,
     ) {
         let mut definition = default_definition();
-        definition.external_audio = Some(sonalloy_core::ExternalAudioInputDefinition {
-            channels: sonalloy_core::ExternalAudioChannels::Stereo,
-        });
-        definition.global_processors = vec![sonalloy_core::ProcessorDefinition::EnvelopeTransfer(
-            sonalloy_core::EnvelopeTransferProcessorDefinition {
-                id: "transfer".to_owned(),
-                attack_ms: 2.0,
-                release_ms: 120.0,
-                input_gain_db: 0.0,
-                floor_db: -72.0,
-                mix: 1.0,
-                detection_mode: sonalloy_core::EnvelopeDetectionMode::Peak,
-                rms_window_ms: 10.0,
-                curve: 1.0,
-            },
-        )];
+        definition.external_audio =
+            Some(sonalloy_schema::definition::ExternalAudioInputDefinition {
+                channels: sonalloy_schema::definition::ExternalAudioChannels::Stereo,
+            });
+        definition.global_processors = vec![
+            sonalloy_schema::definition::ProcessorDefinition::EnvelopeTransfer(
+                sonalloy_schema::definition::EnvelopeTransferProcessorDefinition {
+                    id: "transfer".to_owned(),
+                    attack_ms: 2.0,
+                    release_ms: 120.0,
+                    input_gain_db: 0.0,
+                    floor_db: -72.0,
+                    mix: 1.0,
+                    detection_mode: sonalloy_schema::definition::EnvelopeDetectionMode::Peak,
+                    rms_window_ms: 10.0,
+                    curve: 1.0,
+                },
+            ),
+        ];
         let spec = ProcessSpec::new(48_000.0, 256, 2, 2).expect("valid process spec");
         let compiled = sonalloy_core::compile_instrument(
             &definition,
@@ -998,7 +1003,7 @@ mod tests {
             256,
             48_000.0,
             120.0,
-            sonalloy_core::DEFAULT_TIME_SIGNATURE,
+            sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
             2,
             2,
             Some(queue.clone()),

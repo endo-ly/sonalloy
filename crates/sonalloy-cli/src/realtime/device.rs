@@ -7,7 +7,7 @@ use cpal::{
 };
 use midir::{MidiInput, MidiInputPort};
 use serde::Serialize;
-use sonalloy_core::{Diagnostic, DiagnosticCode};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 #[derive(Debug)]
 pub(crate) struct DeviceError {

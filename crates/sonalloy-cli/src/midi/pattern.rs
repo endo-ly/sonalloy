@@ -4,7 +4,9 @@ use midly::{
     MidiMessage, TrackEvent, TrackEventKind,
     num::{u4, u7, u24, u28},
 };
-use sonalloy_core::{DEFAULT_TEMPO_BPM, Diagnostic, DiagnosticCode, ProcessEventKind};
+use sonalloy_core::DEFAULT_TEMPO_BPM;
+use sonalloy_runtime::process::ProcessEventKind;
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::midi::parse::{ParsedMidi, RawMidiEventKind, RawMidiTempoChange};
 use crate::midi::render::imported_time_signature_changes;

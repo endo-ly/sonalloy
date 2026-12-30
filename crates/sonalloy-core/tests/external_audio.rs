@@ -1,14 +1,18 @@
 use std::sync::Arc;
 
 use sonalloy_core::{
-    CompileContext, CompiledInstrument, CompressorProcessorDefinition, DynamicsDetectorDefinition,
-    EnvelopeTransferProcessorDefinition, ExternalAudioChannels, ExternalAudioInputDefinition,
-    FlangerProcessorDefinition, GateProcessorDefinition, InstrumentDefinition,
-    LimiterProcessorDefinition, MusicalTimeMap, OfflineRender, PreparedAudio,
-    PreparedAudioChannels, ProcessEventKind, ProcessSpec, ProcessorDefinition, RenderError,
-    RenderObservation, RenderRequest, RenderedAudio, SampleMetadata, ScheduledEvent,
-    TransientShaperProcessorDefinition, compile_instrument, render_instrument, render_offline,
+    CompileContext, MusicalTimeMap, OfflineRender, RenderError, RenderObservation, RenderRequest,
+    RenderedAudio, compile_instrument, render_instrument, render_offline,
     render_offline_with_reset,
+};
+use sonalloy_runtime::audio::{PreparedAudio, PreparedAudioChannels, SampleMetadata};
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_runtime::process::{ProcessEventKind, ProcessSpec, ScheduledEvent};
+use sonalloy_schema::definition::{
+    CompressorProcessorDefinition, DynamicsDetectorDefinition, EnvelopeTransferProcessorDefinition,
+    ExternalAudioChannels, ExternalAudioInputDefinition, FlangerProcessorDefinition,
+    GateProcessorDefinition, InstrumentDefinition, LimiterProcessorDefinition, ProcessorDefinition,
+    TransientShaperProcessorDefinition,
 };
 
 fn definition() -> InstrumentDefinition {
@@ -64,7 +68,8 @@ fn compiled_at(
         result
             .diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.severity != sonalloy_core::DiagnosticSeverity::Error),
+            .all(|diagnostic| diagnostic.severity
+                != sonalloy_schema::diagnostics::DiagnosticSeverity::Error),
         "{:?}",
         result.diagnostics
     );
@@ -176,7 +181,7 @@ fn external_input_contract_is_strict_at_compile_and_render_boundaries() {
         input_gain_db: 0.0,
         floor_db: -72.0,
         mix: 1.0,
-        detection_mode: sonalloy_core::EnvelopeDetectionMode::Peak,
+        detection_mode: sonalloy_schema::definition::EnvelopeDetectionMode::Peak,
         rms_window_ms: 10.0,
         curve: 1.0,
     });
@@ -196,7 +201,7 @@ fn external_input_contract_is_strict_at_compile_and_render_boundaries() {
     assert_eq!(
         runtime.prepare(ProcessSpec::new(48_000.0, 257, 0, 2).expect("valid process spec")),
         Err(
-            sonalloy_core::ProcessError::InputChannelRequirementMismatch {
+            sonalloy_runtime::process::ProcessError::InputChannelRequirementMismatch {
                 compiled: 2,
                 requested: 0,
             }
@@ -240,7 +245,7 @@ fn external_input_contract_is_strict_at_compile_and_render_boundaries() {
 #[test]
 fn external_cross_synthesis_processors_are_finite_and_resettable() {
     let processors = [
-        ProcessorDefinition::Vocoder(sonalloy_core::VocoderProcessorDefinition {
+        ProcessorDefinition::Vocoder(sonalloy_schema::definition::VocoderProcessorDefinition {
             id: "vocoder".to_owned(),
             attack_ms: 8.0,
             release_ms: 80.0,
@@ -249,11 +254,13 @@ fn external_cross_synthesis_processors_are_finite_and_resettable() {
             unvoiced_mix: 0.25,
             mix: 1.0,
         }),
-        ProcessorDefinition::SpectralMorph(sonalloy_core::SpectralMorphProcessorDefinition {
-            id: "morph".to_owned(),
-            morph: 0.75,
-            output_gain_db: 0.0,
-        }),
+        ProcessorDefinition::SpectralMorph(
+            sonalloy_schema::definition::SpectralMorphProcessorDefinition {
+                id: "morph".to_owned(),
+                morph: 0.75,
+                output_gain_db: 0.0,
+            },
+        ),
     ];
     let time_map = sonalloy_core::MusicalTimeMap::constant(120.0).expect("tempo map");
     for processor in processors {
@@ -284,7 +291,7 @@ fn external_cross_synthesis_processors_are_finite_and_resettable() {
 fn spectral_morph_zero_preserves_startup_latency_and_carrier_identity() {
     let carrier_definition = definition();
     let definition = external_definition(ProcessorDefinition::SpectralMorph(
-        sonalloy_core::SpectralMorphProcessorDefinition {
+        sonalloy_schema::definition::SpectralMorphProcessorDefinition {
             id: "morph".to_owned(),
             morph: 0.0,
             output_gain_db: 0.0,
@@ -340,36 +347,40 @@ fn spectral_morph_zero_preserves_startup_latency_and_carrier_identity() {
 #[test]
 fn external_consumer_alignment_follows_preceding_fixed_latency() {
     let compressor = || {
-        ProcessorDefinition::Compressor(sonalloy_core::CompressorProcessorDefinition {
-            id: "duck".to_owned(),
-            threshold_db: -60.0,
-            ratio: 20.0,
-            attack_ms: 0.1,
-            release_ms: 500.0,
-            knee_db: 0.0,
-            makeup_gain_db: 0.0,
-            mix: 1.0,
-            detector: sonalloy_core::DynamicsDetectorDefinition::ExternalAudio,
-            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
-            rms_window_ms: 10.0,
-            sidechain_hpf_hz: 0.0,
-            stereo_link: 1.0,
-            auto_release: true,
-        })
+        ProcessorDefinition::Compressor(
+            sonalloy_schema::definition::CompressorProcessorDefinition {
+                id: "duck".to_owned(),
+                threshold_db: -60.0,
+                ratio: 20.0,
+                attack_ms: 0.1,
+                release_ms: 500.0,
+                knee_db: 0.0,
+                makeup_gain_db: 0.0,
+                mix: 1.0,
+                detector: sonalloy_schema::definition::DynamicsDetectorDefinition::ExternalAudio,
+                detection_mode: sonalloy_schema::definition::CompressorDetectionMode::Peak,
+                rms_window_ms: 10.0,
+                sidechain_hpf_hz: 0.0,
+                stereo_link: 1.0,
+                auto_release: true,
+            },
+        )
     };
     let cases = [
         (
             vec![
-                ProcessorDefinition::Flanger(sonalloy_core::FlangerProcessorDefinition {
-                    id: "flange".to_owned(),
-                    delay_ms: 2.0,
-                    rate_hz: 0.1,
-                    depth: 0.0,
-                    feedback: 0.0,
-                    width: 0.0,
-                    through_zero: true,
-                    mix: 0.0,
-                }),
+                ProcessorDefinition::Flanger(
+                    sonalloy_schema::definition::FlangerProcessorDefinition {
+                        id: "flange".to_owned(),
+                        delay_ms: 2.0,
+                        rate_hz: 0.1,
+                        depth: 0.0,
+                        feedback: 0.0,
+                        width: 0.0,
+                        through_zero: true,
+                        mix: 0.0,
+                    },
+                ),
                 compressor(),
             ],
             96,
@@ -377,7 +388,7 @@ fn external_consumer_alignment_follows_preceding_fixed_latency() {
         (
             vec![
                 ProcessorDefinition::SpectralMorph(
-                    sonalloy_core::SpectralMorphProcessorDefinition {
+                    sonalloy_schema::definition::SpectralMorphProcessorDefinition {
                         id: "morph".to_owned(),
                         morph: 0.0,
                         output_gain_db: 0.0,
@@ -472,7 +483,7 @@ fn external_render_is_finite_across_sample_rates_and_block_sizes() {
             input_gain_db: 0.0,
             floor_db: -72.0,
             mix: 1.0,
-            detection_mode: sonalloy_core::EnvelopeDetectionMode::Peak,
+            detection_mode: sonalloy_schema::definition::EnvelopeDetectionMode::Peak,
             rms_window_ms: 10.0,
             curve: 1.0,
         },
@@ -561,7 +572,7 @@ fn dynamics_chain_with_external_audio_is_block_size_independent() {
             makeup_gain_db: 1.5,
             mix: 1.0,
             detector: DynamicsDetectorDefinition::SelfSignal,
-            detection_mode: sonalloy_core::CompressorDetectionMode::PeakRms,
+            detection_mode: sonalloy_schema::definition::CompressorDetectionMode::PeakRms,
             rms_window_ms: 15.0,
             sidechain_hpf_hz: 90.0,
             stereo_link: 0.75,
@@ -588,7 +599,7 @@ fn dynamics_chain_with_external_audio_is_block_size_independent() {
             makeup_gain_db: 0.0,
             mix: 1.0,
             detector: DynamicsDetectorDefinition::ExternalAudio,
-            detection_mode: sonalloy_core::CompressorDetectionMode::Rms,
+            detection_mode: sonalloy_schema::definition::CompressorDetectionMode::Rms,
             rms_window_ms: 8.0,
             sidechain_hpf_hz: 0.0,
             stereo_link: 1.0,
@@ -601,7 +612,7 @@ fn dynamics_chain_with_external_audio_is_block_size_independent() {
             input_gain_db: 6.0,
             floor_db: -24.0,
             mix: 0.5,
-            detection_mode: sonalloy_core::EnvelopeDetectionMode::Rms,
+            detection_mode: sonalloy_schema::definition::EnvelopeDetectionMode::Rms,
             rms_window_ms: 12.0,
             curve: 1.5,
         }),

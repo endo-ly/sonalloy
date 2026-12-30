@@ -2,12 +2,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use approx::assert_relative_eq;
-use sonalloy_core::{
-    AdsrDefinition, AssetReference, CompileContext, DiagnosticCode, GeneratorDefinition,
-    GranularDefinition, InstrumentDefinition, InstrumentProcessor, InstrumentRuntime,
-    ParameterUnit, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec,
-    RenderRequest, SampleRegionDefinition, ScheduledEvent, compile_instrument, render_instrument,
+use sonalloy_core::{CompileContext, RenderRequest, compile_instrument, render_instrument};
+use sonalloy_runtime::InstrumentRuntime;
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec,
+    ScheduledEvent,
 };
+use sonalloy_schema::definition::{
+    AdsrDefinition, AssetReference, GeneratorDefinition, GranularDefinition, InstrumentDefinition,
+    SampleRegionDefinition,
+};
+use sonalloy_schema::diagnostics::DiagnosticCode;
+use sonalloy_schema::parameter::ParameterUnit;
 
 fn fixture_directory() -> tempfile::TempDir {
     tempfile::tempdir().expect("fixture directory creates")
@@ -50,10 +56,10 @@ fn definition(asset_path: String) -> InstrumentDefinition {
         &std::fs::read_to_string(reference).expect("reference Definition exists"),
     )
     .expect("reference Definition parses");
-    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+    if let sonalloy_schema::definition::PerformanceDefinition::Polyphonic { headroom, .. } =
         &mut definition.performance
     {
-        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+        *headroom = sonalloy_schema::definition::PolyphonyHeadroomMode::None;
     }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
@@ -61,9 +67,9 @@ fn definition(asset_path: String) -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -83,7 +89,7 @@ fn definition(asset_path: String) -> InstrumentDefinition {
         pitch: 0.0,
         randomness: 0.0,
         pan_spread: 1.0,
-        window: sonalloy_core::GranularWindow::Hann,
+        window: sonalloy_schema::definition::GranularWindow::Hann,
         seed: 8128,
     });
     definition.modulation = None;
@@ -94,7 +100,7 @@ fn compile(
     definition: &InstrumentDefinition,
     base_dir: &Path,
     block_size: usize,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     let result = compile_instrument(
         definition,
         &CompileContext {
@@ -148,8 +154,8 @@ fn process_runtime(
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
             events,
             input: &[],
@@ -190,10 +196,9 @@ fn granular_definition_exposes_all_dynamic_parameters_with_native_units() {
     assert_relative_eq!(density.max, 100.0);
     assert_eq!(
         compiled.layers[0].generator.output_mode(),
-        sonalloy_core::GeneratorOutputMode::Stereo
+        sonalloy_runtime::ir::GeneratorOutputMode::Stereo
     );
-    let sonalloy_core::compiler::CompiledGenerator::Granular(granular) =
-        &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Granular(granular) = &compiled.layers[0].generator
     else {
         panic!("definition must compile to Granular");
     };
@@ -347,11 +352,12 @@ fn granular_voice_stealing_restarts_grain_state() {
     write_stereo_fixture(&path);
     let base_dir = directory.path();
     let mut definition = definition(path.file_name().unwrap().to_string_lossy().into_owned());
-    definition.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
+    definition.performance = sonalloy_schema::definition::PerformanceDefinition::Polyphonic {
         polyphony: 1,
-        voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
+        voice_stealing:
+            sonalloy_schema::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
-        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
+        headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
     };
     definition.layers[0].trigger.velocity_min = 2;
     let mut quiet = definition.layers[0].clone();

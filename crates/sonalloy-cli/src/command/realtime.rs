@@ -4,9 +4,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
-use sonalloy_core::{
-    DEFAULT_TEMPO_BPM, Diagnostic, DiagnosticCode, ParameterHandle, TimeSignature,
-};
+use sonalloy_core::DEFAULT_TEMPO_BPM;
+use sonalloy_runtime::process::TimeSignature;
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
+use sonalloy_schema::parameter::ParameterHandle;
 
 use crate::output::{CliFailure, finish_failure, print_warnings};
 use crate::realtime::{PlayOptions, ScheduledAuditionOptions};
@@ -202,7 +203,7 @@ fn parse_macro_cc_value(value: &str) -> Result<String, String> {
 
 fn parse_macro_cc(
     values: &[String],
-    compiled: &sonalloy_core::CompiledInstrument,
+    compiled: &sonalloy_runtime::ir::CompiledInstrument,
 ) -> Result<[Option<ParameterHandle>; 128], CliFailure> {
     let mut mapping = [None; 128];
     let mut diagnostics = Vec::new();
@@ -741,20 +742,23 @@ fn score_selection_failure(message: impl Into<String>) -> CliFailure {
 #[cfg(test)]
 mod tests {
     use super::{parse_macro_cc, parse_macro_cc_value, parse_time_signature};
-    use sonalloy_core::{CompileContext, ProcessSpec, TimeSignature, compile_instrument};
+    use sonalloy_core::{CompileContext, compile_instrument};
+    use sonalloy_runtime::process::{ProcessSpec, TimeSignature};
     use std::sync::Arc;
 
-    fn compiled_with_macro() -> Arc<sonalloy_core::CompiledInstrument> {
+    fn compiled_with_macro() -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/instruments/basic-poly-synth.json");
         let text = std::fs::read_to_string(&path).expect("fixture reads");
-        let mut definition: sonalloy_core::InstrumentDefinition =
+        let mut definition: sonalloy_schema::definition::InstrumentDefinition =
             serde_json::from_str(&text).expect("fixture parses");
-        definition.macros.push(sonalloy_core::MacroDefinition {
-            id: "motion".to_owned(),
-            name: "Motion".to_owned(),
-            default: 0.0,
-        });
+        definition
+            .macros
+            .push(sonalloy_schema::definition::MacroDefinition {
+                id: "motion".to_owned(),
+                name: "Motion".to_owned(),
+                default: 0.0,
+            });
         let result = compile_instrument(
             &definition,
             &CompileContext {

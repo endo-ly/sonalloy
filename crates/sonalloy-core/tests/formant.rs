@@ -3,12 +3,18 @@ use std::sync::Arc;
 
 use approx::assert_relative_eq;
 use sonalloy_core::{
-    CompileContext, DiagnosticCode, FormantBandDefinition, FormantDefinition,
-    FormantProfileDefinition, GeneratorDefinition, InstrumentDefinition, InstrumentProcessor,
-    ParameterOwner, ParameterScale, ParameterUnit, ProcessBlock, ProcessContext, ProcessEvent,
-    ProcessEventKind, ProcessSpec, RenderRequest, RenderedAudio, ScheduledEvent,
-    compile_instrument, render_instrument,
+    CompileContext, RenderRequest, RenderedAudio, compile_instrument, render_instrument,
 };
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec,
+    ScheduledEvent,
+};
+use sonalloy_schema::definition::{
+    FormantBandDefinition, FormantDefinition, FormantProfileDefinition, GeneratorDefinition,
+    InstrumentDefinition,
+};
+use sonalloy_schema::diagnostics::DiagnosticCode;
+use sonalloy_schema::parameter::{ParameterOwner, ParameterScale, ParameterUnit};
 
 fn base_definition() -> InstrumentDefinition {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -16,10 +22,10 @@ fn base_definition() -> InstrumentDefinition {
     let mut definition: InstrumentDefinition =
         serde_json::from_str(&std::fs::read_to_string(path).expect("reference Definition exists"))
             .expect("reference Definition parses");
-    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+    if let sonalloy_schema::definition::PerformanceDefinition::Polyphonic { headroom, .. } =
         &mut definition.performance
     {
-        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+        *headroom = sonalloy_schema::definition::PolyphonyHeadroomMode::None;
     }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].pan = 0.0;
@@ -58,7 +64,7 @@ fn profile(id: &str, first_frequency: f32) -> FormantProfileDefinition {
 fn formant_definition(profiles: Vec<FormantProfileDefinition>) -> InstrumentDefinition {
     let mut definition = base_definition();
     definition.layers[0].generator = GeneratorDefinition::Formant(FormantDefinition {
-        phase_mode: sonalloy_core::PhaseMode::Reset,
+        phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
         partial_count: 8,
         vowel_position: 0.0,
         formant_shift_cents: 0.0,
@@ -74,7 +80,7 @@ fn compile(
     definition: &InstrumentDefinition,
     sample_rate: f64,
     block_size: usize,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     let result = compile_instrument(
         definition,
         &CompileContext {
@@ -86,7 +92,8 @@ fn compile(
         result
             .diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.severity != sonalloy_core::DiagnosticSeverity::Error),
+            .all(|diagnostic| diagnostic.severity
+                != sonalloy_schema::diagnostics::DiagnosticSeverity::Error),
         "formant definition must compile: {:?}",
         result.diagnostics
     );
@@ -94,7 +101,7 @@ fn compile(
 }
 
 fn render(
-    compiled: &Arc<sonalloy_core::CompiledInstrument>,
+    compiled: &Arc<sonalloy_runtime::ir::CompiledInstrument>,
     sample_rate: f64,
     block_size: usize,
     duration_frames: u64,
@@ -132,7 +139,7 @@ fn note_off(frame: u64, note_id: u64) -> ScheduledEvent {
 }
 
 fn parameter_event(
-    compiled: &sonalloy_core::CompiledInstrument,
+    compiled: &sonalloy_runtime::ir::CompiledInstrument,
     id: &str,
     frame: u64,
     normalized: f32,
@@ -223,7 +230,7 @@ fn fundamental_frequency(samples: &[f32], sample_rate: f64) -> f32 {
 }
 
 fn process_runtime(
-    runtime: &mut sonalloy_core::InstrumentRuntime,
+    runtime: &mut sonalloy_runtime::InstrumentRuntime,
     frames: usize,
     absolute_frame: u64,
     events: &[ProcessEvent],
@@ -239,8 +246,8 @@ fn process_runtime(
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
             events,
             input: &[],
@@ -260,10 +267,9 @@ fn formant_compiles_fixed_profiles_and_parameter_contract() {
     let compiled = compile(&definition, 48_000.0, 257);
     assert_eq!(
         compiled.layers[0].generator.output_mode(),
-        sonalloy_core::GeneratorOutputMode::Mono
+        sonalloy_runtime::ir::GeneratorOutputMode::Mono
     );
-    let sonalloy_core::compiler::CompiledGenerator::Formant(formant) =
-        &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Formant(formant) = &compiled.layers[0].generator
     else {
         panic!("definition must compile to Formant");
     };
@@ -338,7 +344,7 @@ fn formant_compiles_fixed_profiles_and_parameter_contract() {
     formant.partial_count = 64;
     assert_eq!(
         match &compile(&sixty_four, 48_000.0, 257).layers[0].generator {
-            sonalloy_core::compiler::CompiledGenerator::Formant(value) => value.partial_count,
+            sonalloy_runtime::ir::CompiledGenerator::Formant(value) => value.partial_count,
             _ => 0,
         },
         64
@@ -578,11 +584,12 @@ fn formant_shift_throat_and_tilt_change_the_spectrum_without_changing_note_pitch
 #[test]
 fn formant_reset_voice_stealing_and_block_sizes_are_deterministic() {
     let mut definition = formant_definition(vec![profile("a", 250.0), profile("i", 400.0)]);
-    definition.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
+    definition.performance = sonalloy_schema::definition::PerformanceDefinition::Polyphonic {
         polyphony: 1,
-        voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
+        voice_stealing:
+            sonalloy_schema::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
-        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
+        headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
     };
     let compiled = compile(&definition, 48_000.0, 1_024);
     let spec = ProcessSpec::new(48_000.0, 1_024, 0, 2).expect("valid spec");
@@ -621,7 +628,7 @@ fn formant_reset_voice_stealing_and_block_sizes_are_deterministic() {
     assert!(output.iter().any(|sample| sample.abs() > 0.01));
     assert_eq!(
         runtime.voice_state(0),
-        Some(sonalloy_core::VoiceState::Active)
+        Some(sonalloy_runtime::VoiceState::Active)
     );
 
     let mut renders = Vec::new();

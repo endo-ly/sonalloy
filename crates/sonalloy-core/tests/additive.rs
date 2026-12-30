@@ -3,11 +3,18 @@ use std::sync::Arc;
 
 use approx::assert_relative_eq;
 use sonalloy_core::{
-    AdditiveDefinition, AdditivePartialDefinition, AdsrDefinition, CompileContext, DiagnosticCode,
-    GeneratorDefinition, InstrumentDefinition, InstrumentProcessor, ParameterOwner, ParameterScale,
-    ParameterUnit, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec,
-    RenderRequest, RenderedAudio, ScheduledEvent, compile_instrument, render_instrument,
+    CompileContext, RenderRequest, RenderedAudio, compile_instrument, render_instrument,
 };
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec,
+    ScheduledEvent,
+};
+use sonalloy_schema::definition::{
+    AdditiveDefinition, AdditivePartialDefinition, AdsrDefinition, GeneratorDefinition,
+    InstrumentDefinition,
+};
+use sonalloy_schema::diagnostics::DiagnosticCode;
+use sonalloy_schema::parameter::{ParameterOwner, ParameterScale, ParameterUnit};
 
 fn base_definition() -> InstrumentDefinition {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -15,10 +22,10 @@ fn base_definition() -> InstrumentDefinition {
     let mut definition: InstrumentDefinition =
         serde_json::from_str(&std::fs::read_to_string(path).expect("reference Definition exists"))
             .expect("reference Definition parses");
-    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+    if let sonalloy_schema::definition::PerformanceDefinition::Polyphonic { headroom, .. } =
         &mut definition.performance
     {
-        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+        *headroom = sonalloy_schema::definition::PolyphonyHeadroomMode::None;
     }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].pan = 0.0;
@@ -27,9 +34,9 @@ fn base_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.02,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -61,7 +68,7 @@ fn partial(
 fn additive_definition(partials: Vec<AdditivePartialDefinition>) -> InstrumentDefinition {
     let mut definition = base_definition();
     definition.layers[0].generator = GeneratorDefinition::Additive(AdditiveDefinition {
-        phase_mode: sonalloy_core::PhaseMode::Reset,
+        phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
         morph: 0.0,
         spectrum_tilt_db_per_octave: 0.0,
         inharmonicity: 0.0,
@@ -74,7 +81,7 @@ fn compile(
     definition: &InstrumentDefinition,
     sample_rate: f64,
     block_size: usize,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     let result = compile_instrument(
         definition,
         &CompileContext {
@@ -83,10 +90,9 @@ fn compile(
         },
     );
     assert!(
-        result
-            .diagnostics
-            .iter()
-            .all(|diagnostic| { diagnostic.severity != sonalloy_core::DiagnosticSeverity::Error }),
+        result.diagnostics.iter().all(|diagnostic| {
+            diagnostic.severity != sonalloy_schema::diagnostics::DiagnosticSeverity::Error
+        }),
         "additive definition must compile: {:?}",
         result.diagnostics
     );
@@ -94,7 +100,7 @@ fn compile(
 }
 
 fn render(
-    compiled: &Arc<sonalloy_core::CompiledInstrument>,
+    compiled: &Arc<sonalloy_runtime::ir::CompiledInstrument>,
     sample_rate: f64,
     block_size: usize,
     duration_frames: u64,
@@ -132,7 +138,7 @@ fn note_off(frame: u64, note_id: u64) -> ScheduledEvent {
 }
 
 fn parameter_event(
-    compiled: &sonalloy_core::CompiledInstrument,
+    compiled: &sonalloy_runtime::ir::CompiledInstrument,
     id: &str,
     frame: u64,
     normalized: f32,
@@ -196,7 +202,7 @@ fn diagnostic_contains(
 }
 
 fn process_runtime(
-    runtime: &mut sonalloy_core::InstrumentRuntime,
+    runtime: &mut sonalloy_runtime::InstrumentRuntime,
     frames: usize,
     absolute_frame: u64,
     events: &[ProcessEvent],
@@ -212,8 +218,8 @@ fn process_runtime(
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
             events,
             input: &[],
@@ -233,11 +239,10 @@ fn additive_compiles_partial_bank_and_parameter_contract() {
     let compiled = compile(&definition, 48_000.0, 257);
     assert_eq!(
         compiled.layers[0].generator.output_mode(),
-        sonalloy_core::GeneratorOutputMode::Mono
+        sonalloy_runtime::ir::GeneratorOutputMode::Mono
     );
 
-    let sonalloy_core::compiler::CompiledGenerator::Additive(additive) =
-        &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Additive(additive) = &compiled.layers[0].generator
     else {
         panic!("definition must compile to Additive");
     };
@@ -307,8 +312,7 @@ fn additive_compiles_partial_bank_and_parameter_contract() {
             .collect(),
     );
     let compiled = compile(&sixty_four, 48_000.0, 257);
-    let sonalloy_core::compiler::CompiledGenerator::Additive(additive) =
-        &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Additive(additive) = &compiled.layers[0].generator
     else {
         panic!("64-partial definition must compile to Additive");
     };
@@ -337,7 +341,7 @@ fn additive_validation_rejects_invalid_partial_contracts() {
     ));
 
     empty.layers[0].generator = GeneratorDefinition::Additive(AdditiveDefinition {
-        phase_mode: sonalloy_core::PhaseMode::Reset,
+        phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
         morph: 0.0,
         spectrum_tilt_db_per_octave: 0.0,
         inharmonicity: 0.0,
@@ -363,9 +367,9 @@ fn additive_validation_rejects_invalid_partial_contracts() {
             decay_seconds: 0.0,
             sustain_level: 1.0,
             release_seconds: 0.0,
-            attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-            decay_curve: sonalloy_core::AdsrCurve::Exponential,
-            release_curve: sonalloy_core::AdsrCurve::Exponential,
+            attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+            decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+            release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
             decay_depth_db: 60.0,
             declick: true,
         }),
@@ -608,9 +612,9 @@ fn additive_partial_envelopes_note_off_reset_and_voice_stealing_are_deterministi
         decay_seconds: 0.01,
         sustain_level: 0.0,
         release_seconds: 0.01,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -664,12 +668,14 @@ fn additive_partial_envelopes_note_off_reset_and_voice_stealing_are_deterministi
     );
 
     let mut stealing_definition = definition;
-    stealing_definition.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
-        polyphony: 1,
-        voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
-        choke_groups: Vec::new(),
-        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
-    };
+    stealing_definition.performance =
+        sonalloy_schema::definition::PerformanceDefinition::Polyphonic {
+            polyphony: 1,
+            voice_stealing:
+                sonalloy_schema::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
+            choke_groups: Vec::new(),
+            headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
+        };
     let stealing = compile(&stealing_definition, 48_000.0, 257);
     let mut stealing_runtime = stealing.instantiate();
     stealing_runtime
@@ -697,7 +703,7 @@ fn additive_partial_envelopes_note_off_reset_and_voice_stealing_are_deterministi
     assert!(output.iter().any(|sample| sample.abs() > 0.01));
     assert_eq!(
         stealing_runtime.voice_state(0),
-        Some(sonalloy_core::VoiceState::Active)
+        Some(sonalloy_runtime::VoiceState::Active)
     );
 }
 

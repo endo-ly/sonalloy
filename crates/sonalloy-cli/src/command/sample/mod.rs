@@ -4,10 +4,8 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use serde::Serialize;
-use sonalloy_core::{
-    AudioAnalysis, AudioAnalysisOptions, Diagnostic, DiagnosticCode, analyze_rendered_audio,
-    read_audio_file,
-};
+use sonalloy_core::{AudioAnalysis, AudioAnalysisOptions, analyze_rendered_audio, read_audio_file};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::output::{CliFailure, finish_failure};
 

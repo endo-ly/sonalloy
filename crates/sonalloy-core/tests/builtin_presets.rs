@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sonalloy_core::{InstrumentDefinition, ProcessorDefinition};
+use sonalloy_schema::definition::{InstrumentDefinition, ProcessorDefinition};
 
 fn preset_paths() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets");

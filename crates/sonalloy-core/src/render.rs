@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
-use crate::asset::{PreparedAudio, PreparedAudioChannels};
-use crate::compiler::CompiledInstrument;
-use crate::process::{
+use sonalloy_runtime::audio::{PreparedAudio, PreparedAudioChannels};
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_runtime::process::{
     DEFAULT_TIME_SIGNATURE, InstrumentProcessor, ProcessBlock, ProcessContext, ProcessError,
     ProcessEvent, ProcessSpec, ScheduledEvent, TimeSignature,
 };
-use crate::runtime::{InstrumentRuntime, SineRuntime};
-use crate::trace::{TraceCollector, TraceReport, TraceRequest};
+use sonalloy_runtime::trace::{TraceCollector, TraceError, TraceReport, TraceRequest};
+use sonalloy_runtime::{InstrumentRuntime, SineRuntime};
 
 const U64_LIMIT_AS_F64: f64 = 18_446_744_073_709_551_616.0;
 
@@ -241,7 +241,7 @@ impl PreparedMusicalTimeMap {
             bar_position: segment.bar_position
                 + beat_delta / segment.time_signature.beats_per_bar(),
             time_signature: segment.time_signature,
-            transport_state: crate::process::TransportState::Playing,
+            transport_state: sonalloy_runtime::process::TransportState::Playing,
         }
     }
 }
@@ -341,6 +341,25 @@ pub enum RenderError {
         /// Maximum allowed records.
         limit: usize,
     },
+}
+
+impl From<TraceError> for RenderError {
+    fn from(error: TraceError) -> Self {
+        match error {
+            TraceError::TraceIntervalInvalid => Self::TraceIntervalInvalid,
+            TraceError::TraceParameterInvalid { handle } => Self::TraceParameterInvalid { handle },
+            TraceError::TraceLimitExceeded { estimated, limit } => {
+                Self::TraceLimitExceeded { estimated, limit }
+            }
+            TraceError::ProcessAt {
+                error,
+                block_start_frame,
+            } => Self::ProcessAt {
+                error,
+                block_start_frame,
+            },
+        }
+    }
 }
 
 /// Convert seconds to an exact frame count using round-to-nearest.
@@ -569,7 +588,7 @@ impl RenderObserver<InstrumentRuntime> for TraceCollector {
         processor: &InstrumentRuntime,
         context: ProcessContext,
     ) -> Result<(), RenderError> {
-        self.observe(processor, context)
+        TraceCollector::observe(self, processor, context).map_err(RenderError::from)
     }
 }
 
@@ -792,8 +811,9 @@ mod tests {
         InstrumentProcessor, MusicalTimeChange, MusicalTimeMap, ProcessBlock, ProcessError,
         ProcessSpec, RenderError, RenderRequest, render_processor, render_sine, seconds_to_frames,
     };
-    use crate::diagnostics::{DiagnosticCode, DiagnosticSeverity, from_render_error};
-    use crate::process::{DEFAULT_TIME_SIGNATURE, TimeSignature};
+    use crate::diagnostics::from_render_error;
+    use sonalloy_runtime::process::{DEFAULT_TIME_SIGNATURE, TimeSignature};
+    use sonalloy_schema::diagnostics::{DiagnosticCode, DiagnosticSeverity};
 
     struct FailingProcessor {
         calls: usize,

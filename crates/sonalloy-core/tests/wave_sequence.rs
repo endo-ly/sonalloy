@@ -6,14 +6,19 @@ use std::sync::Arc;
 
 use approx::assert_relative_eq;
 use sonalloy_core::{
-    AdsrDefinition, AssetReference, CompileContext, DiagnosticCode, GeneratorDefinition,
-    InstrumentDefinition, InstrumentProcessor, MusicalTimeChange, MusicalTimeMap, OfflineRender,
-    ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec, RenderObservation,
-    RenderRequest, SamplePlaybackDirection, SampleRegionDefinition, ScheduledEvent,
-    WaveSequenceDefinition, WaveSequenceDirection, WaveSequenceDurationDefinition,
-    WaveSequenceStepDefinition, WaveSequenceStepPlayback, compile_instrument, render_instrument,
-    render_offline,
+    CompileContext, MusicalTimeChange, MusicalTimeMap, OfflineRender, RenderObservation,
+    RenderRequest, compile_instrument, render_instrument, render_offline,
 };
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec,
+    ScheduledEvent,
+};
+use sonalloy_schema::definition::{
+    AdsrDefinition, AssetReference, GeneratorDefinition, InstrumentDefinition,
+    SamplePlaybackDirection, SampleRegionDefinition, WaveSequenceDefinition, WaveSequenceDirection,
+    WaveSequenceDurationDefinition, WaveSequenceStepDefinition, WaveSequenceStepPlayback,
+};
+use sonalloy_schema::diagnostics::DiagnosticCode;
 use tempfile::TempDir;
 
 fn fixture_directory() -> TempDir {
@@ -87,10 +92,10 @@ fn base_definition(
         &std::fs::read_to_string(reference).expect("reference Definition exists"),
     )
     .expect("reference Definition parses");
-    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+    if let sonalloy_schema::definition::PerformanceDefinition::Polyphonic { headroom, .. } =
         &mut definition.performance
     {
-        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+        *headroom = sonalloy_schema::definition::PolyphonyHeadroomMode::None;
     }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
@@ -98,9 +103,9 @@ fn base_definition(
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -146,7 +151,7 @@ fn compile(
     definition: &InstrumentDefinition,
     base_dir: &Path,
     block_size: usize,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     compile_at_sample_rate(definition, base_dir, block_size, 48_000.0)
 }
 
@@ -155,7 +160,7 @@ fn compile_at_sample_rate(
     base_dir: &Path,
     block_size: usize,
     sample_rate: f64,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     let result = compile_instrument(
         definition,
         &CompileContext {
@@ -249,7 +254,7 @@ fn wave_sequence_compiles_steps_and_preserves_silent_step_timing() {
         0.0,
     );
     let compiled = compile(&definition, directory.path(), 257);
-    let sonalloy_core::compiler::CompiledGenerator::WaveSequence(sequence) =
+    let sonalloy_runtime::ir::CompiledGenerator::WaveSequence(sequence) =
         &compiled.layers[0].generator
     else {
         panic!("definition must compile to Wave Sequence");
@@ -260,7 +265,7 @@ fn wave_sequence_compiles_steps_and_preserves_silent_step_timing() {
     assert!(sequence.steps[2].source.is_some());
     assert_eq!(
         compiled.layers[0].generator.output_mode(),
-        sonalloy_core::GeneratorOutputMode::Mono
+        sonalloy_runtime::ir::GeneratorOutputMode::Mono
     );
 
     let audio = render(&definition, directory.path(), 257, 2_000);
@@ -607,12 +612,12 @@ fn wave_sequence_beats_follow_tempo_changes_without_restarting_the_step() {
         MusicalTimeChange {
             absolute_frame: 0,
             tempo_bpm: 120.0,
-            time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
+            time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
         },
         MusicalTimeChange {
             absolute_frame: 12_000,
             tempo_bpm: 60.0,
-            time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
+            time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
         },
     ])
     .expect("tempo map");
@@ -689,7 +694,7 @@ fn wave_sequence_reset_restarts_the_same_runtime_state() {
             velocity: 100,
         },
     }];
-    let render_block = |runtime: &mut sonalloy_core::InstrumentRuntime, absolute_frame| {
+    let render_block = |runtime: &mut sonalloy_runtime::InstrumentRuntime, absolute_frame| {
         let mut left = vec![0.0; 257];
         let mut right = vec![0.0; 257];
         let mut output: [&mut [f32]; 2] = [&mut left, &mut right];
@@ -701,8 +706,8 @@ fn wave_sequence_reset_restarts_the_same_runtime_state() {
                     tempo_bpm: 120.0,
                     beat_position: 0.0,
                     bar_position: 0.0,
-                    time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                    transport_state: sonalloy_core::TransportState::Playing,
+                    time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                    transport_state: sonalloy_runtime::process::TransportState::Playing,
                 },
                 events: &event,
                 input: &[],

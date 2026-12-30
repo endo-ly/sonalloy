@@ -4,7 +4,8 @@ use std::ptr;
 use std::slice;
 use std::sync::Arc;
 
-use sonalloy_core::{InstrumentProcessor, ProcessBlock, ProcessError, ProcessSpec, RuntimeState};
+use sonalloy_runtime::RuntimeState;
+use sonalloy_runtime::process::{InstrumentProcessor, ProcessBlock, ProcessError, ProcessSpec};
 
 use crate::types::{
     MAX_EVENTS_PER_BLOCK, SonalloyEvent, SonalloyProcessContext, SonalloyProcessSpec,
@@ -176,7 +177,7 @@ pub extern "C" fn sonalloy_runtime_create(
         }
         let compiled = unsafe { &*compiled };
         let runtime = Box::new(SonalloyRuntime {
-            inner: sonalloy_core::InstrumentRuntime::new(Arc::clone(&compiled.inner)),
+            inner: sonalloy_runtime::InstrumentRuntime::new(Arc::clone(&compiled.inner)),
             event_scratch: Vec::with_capacity(MAX_EVENTS_PER_BLOCK),
             last_error: SonalloyRuntimeErrorInfo {
                 code: 0,
@@ -363,7 +364,7 @@ pub extern "C" fn sonalloy_update_prepare(
         let spec = prepare_spec(spec)?;
         let compiled = unsafe { &*compiled };
         let update =
-            sonalloy_core::InstrumentRuntime::prepare_update(Arc::clone(&compiled.inner), spec)
+            sonalloy_runtime::InstrumentRuntime::prepare_update(Arc::clone(&compiled.inner), spec)
                 .map_err(|_| SonalloyResult::PrepareFailed)?;
         unsafe {
             *out_update = Box::into_raw(Box::new(SonalloyPreparedUpdate { inner: update }));
@@ -390,15 +391,17 @@ pub extern "C" fn sonalloy_runtime_publish(
                 .inner
                 .publish_prepared(&mut update.inner)
                 .map_err(|error| match error {
-                    sonalloy_core::PublishError::RequiresReactivation { .. }
-                    | sonalloy_core::PublishError::ProcessSpecMismatch => {
+                    sonalloy_runtime::PublishError::RequiresReactivation { .. }
+                    | sonalloy_runtime::PublishError::ProcessSpecMismatch => {
                         SonalloyResult::UpdateIncompatible
                     }
-                    sonalloy_core::PublishError::CapacityExceeded
-                    | sonalloy_core::PublishError::ReclaimCapacityExceeded => {
+                    sonalloy_runtime::PublishError::CapacityExceeded
+                    | sonalloy_runtime::PublishError::ReclaimCapacityExceeded => {
                         SonalloyResult::UpdateCapacityExceeded
                     }
-                    sonalloy_core::PublishError::TransitionBusy => SonalloyResult::TransitionBusy,
+                    sonalloy_runtime::PublishError::TransitionBusy => {
+                        SonalloyResult::TransitionBusy
+                    }
                     _ => SonalloyResult::InvalidState,
                 })?;
         unsafe {

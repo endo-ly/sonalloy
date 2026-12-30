@@ -1,8 +1,8 @@
-use crate::runtime::dsp::db_to_linear;
 use ebur128::{EbuR128, Mode as EbuMode};
 use realfft::RealFftPlanner;
 use rustfft::num_complex::Complex;
 use serde::{Deserialize, Serialize};
+use sonalloy_runtime::dsp::db_to_linear;
 use thiserror::Error;
 
 use crate::correlation::zero_mean_correlation;
@@ -1223,7 +1223,7 @@ fn segment_metrics(
 #[cfg(test)]
 mod tests {
     use super::{AudioAnalysisError, AudioAnalysisOptions, RenderedAudio, analyze_rendered_audio};
-    use crate::runtime::dsp::db_to_linear;
+    use sonalloy_runtime::dsp::db_to_linear;
 
     const SAMPLE_RATE: u32 = 48_000;
 

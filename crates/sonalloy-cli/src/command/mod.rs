@@ -3,10 +3,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use sonalloy_core::{
-    CompileContext, CompiledInstrument, Diagnostic, DiagnosticCode, InstrumentDefinition,
-    ProcessSpec, compile_instrument,
-};
+use sonalloy_core::{CompileContext, compile_instrument};
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_runtime::process::ProcessSpec;
+use sonalloy_schema::definition::InstrumentDefinition;
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::output::CliFailure;
 
@@ -125,7 +126,7 @@ pub(crate) fn load_with_metadata(
     (
         Arc<CompiledInstrument>,
         Vec<Diagnostic>,
-        sonalloy_core::InstrumentMetadata,
+        sonalloy_schema::definition::InstrumentMetadata,
     ),
     CliFailure,
 > {

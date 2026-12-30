@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use serde::Serialize;
-use sonalloy_core::{AudioAnalysis, AudioFileMetadata, Diagnostic};
+use sonalloy_core::{AudioAnalysis, AudioFileMetadata};
+use sonalloy_schema::diagnostics::Diagnostic;
 
 use super::index::{self, Record};
 use super::{failure, normalized, path_text};

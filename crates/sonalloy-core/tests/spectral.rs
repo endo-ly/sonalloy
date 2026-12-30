@@ -5,14 +5,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use approx::assert_relative_eq;
-use sonalloy_core::{
-    AdsrDefinition, AssetReference, CompileContext, DiagnosticCode, GeneratorDefinition,
-    GeneratorOutputMode, InstrumentDefinition, InstrumentProcessor, LfoDefinition, LfoWaveform,
-    ModulationCurve, ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition,
-    ModulationSourceDefinition, ParameterUnit, ProcessBlock, ProcessContext, ProcessEvent,
-    ProcessEventKind, ProcessSpec, RenderRequest, RenderTraceReport, ScheduledEvent,
-    SpectralDefinition, compile_instrument, render_instrument,
+use sonalloy_core::{CompileContext, RenderRequest, compile_instrument, render_instrument};
+use sonalloy_runtime::ir::GeneratorOutputMode;
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec,
+    ScheduledEvent,
 };
+use sonalloy_runtime::trace::RenderTraceReport;
+use sonalloy_schema::definition::{
+    AdsrDefinition, AssetReference, GeneratorDefinition, InstrumentDefinition, LfoDefinition,
+    LfoWaveform, ModulationCurve, ModulationDefinition, ModulationDepthDefinition,
+    ModulationRouteDefinition, ModulationSourceDefinition, SpectralDefinition,
+};
+use sonalloy_schema::diagnostics::DiagnosticCode;
+use sonalloy_schema::parameter::ParameterUnit;
 use tempfile::TempDir;
 
 #[path = "common/trace.rs"]
@@ -117,10 +123,10 @@ fn definition(asset_path: String, fft_size: u16) -> InstrumentDefinition {
         &std::fs::read_to_string(reference).expect("reference Definition exists"),
     )
     .expect("reference Definition parses");
-    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+    if let sonalloy_schema::definition::PerformanceDefinition::Polyphonic { headroom, .. } =
         &mut definition.performance
     {
-        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+        *headroom = sonalloy_schema::definition::PolyphonyHeadroomMode::None;
     }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
@@ -128,9 +134,9 @@ fn definition(asset_path: String, fft_size: u16) -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -147,7 +153,7 @@ fn definition(asset_path: String, fft_size: u16) -> InstrumentDefinition {
         blur_seconds: 0.0,
         shift_hz: 0.0,
         morph: 0.0,
-        phase_mode: sonalloy_core::PhaseMode::Reset,
+        phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
     });
     definition.voice_processors.clear();
     definition.global_processors.clear();
@@ -159,7 +165,7 @@ fn compile(
     definition: &InstrumentDefinition,
     base_dir: &Path,
     block_size: usize,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     compile_at_sample_rate(definition, base_dir, block_size, 48_000.0)
 }
 
@@ -168,7 +174,7 @@ fn compile_at_sample_rate(
     base_dir: &Path,
     block_size: usize,
     sample_rate: f64,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     let result = compile_instrument(
         definition,
         &CompileContext {
@@ -253,8 +259,7 @@ fn spectral_definition_validates_and_compiles_the_prepared_contract() {
     assert_eq!(definition.validate(), Vec::new());
 
     let compiled = compile(&definition, directory.path(), 257);
-    let sonalloy_core::compiler::CompiledGenerator::Spectral(spectral) =
-        &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Spectral(spectral) = &compiled.layers[0].generator
     else {
         panic!("definition must compile to Spectral");
     };
@@ -525,12 +530,11 @@ fn spectral_asset_cache_shares_prepared_audio_between_layers() {
     second_layer.id = "second".to_owned();
     definition.layers.push(second_layer);
     let compiled = compile(&definition, directory.path(), 257);
-    let sonalloy_core::compiler::CompiledGenerator::Spectral(first) = &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Spectral(first) = &compiled.layers[0].generator
     else {
         panic!("first layer must compile to Spectral");
     };
-    let sonalloy_core::compiler::CompiledGenerator::Spectral(second) =
-        &compiled.layers[1].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Spectral(second) = &compiled.layers[1].generator
     else {
         panic!("second layer must compile to Spectral");
     };
@@ -570,8 +574,7 @@ fn spectral_preserves_stereo_source_channels() {
         1024,
     );
     let compiled = compile(&definition, directory.path(), 257);
-    let sonalloy_core::compiler::CompiledGenerator::Spectral(spectral) =
-        &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Spectral(spectral) = &compiled.layers[0].generator
     else {
         panic!("definition must compile to Spectral");
     };
@@ -794,8 +797,7 @@ fn spectral_asset_b_is_prepared_and_required() {
     spectral.morph = 0.5;
 
     let compiled = compile(&definition, directory.path(), 257);
-    let sonalloy_core::compiler::CompiledGenerator::Spectral(spectral) =
-        &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Spectral(spectral) = &compiled.layers[0].generator
     else {
         panic!("definition must compile to Spectral");
     };
@@ -979,8 +981,7 @@ fn spectral_stereo_morph_keeps_left_and_right_independent() {
     });
     spectral.morph = 0.5;
     let compiled = compile(&definition, directory.path(), 257);
-    let sonalloy_core::compiler::CompiledGenerator::Spectral(spectral) =
-        &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Spectral(spectral) = &compiled.layers[0].generator
     else {
         panic!("definition must compile to Spectral");
     };
@@ -1036,25 +1037,25 @@ fn example_definition(name: &str) -> (InstrumentDefinition, PathBuf) {
 }
 
 fn assert_hybrid_structure(
-    compiled: &sonalloy_core::compiler::CompiledInstrument,
+    compiled: &sonalloy_runtime::ir::CompiledInstrument,
     definition: &InstrumentDefinition,
 ) {
     assert_eq!(compiled.layers.len(), 4);
     assert!(matches!(
         &compiled.layers[0].generator,
-        sonalloy_core::compiler::CompiledGenerator::Spectral(_)
+        sonalloy_runtime::ir::CompiledGenerator::Spectral(_)
     ));
     assert!(matches!(
         &compiled.layers[1].generator,
-        sonalloy_core::compiler::CompiledGenerator::Additive(_)
+        sonalloy_runtime::ir::CompiledGenerator::Additive(_)
     ));
     assert!(matches!(
         &compiled.layers[2].generator,
-        sonalloy_core::compiler::CompiledGenerator::Sample(_)
+        sonalloy_runtime::ir::CompiledGenerator::Sample(_)
     ));
     assert!(matches!(
         &compiled.layers[3].generator,
-        sonalloy_core::compiler::CompiledGenerator::Noise(_)
+        sonalloy_runtime::ir::CompiledGenerator::Noise(_)
     ));
     assert_eq!(compiled.layers[0].processors.len(), 1);
     assert_eq!(compiled.layers[1].processors.len(), 1);
@@ -1116,7 +1117,7 @@ fn assert_stereo_finite_and_non_silent(audio: &sonalloy_core::RenderedAudio) {
 }
 
 fn render_hybrid_controls(
-    compiled: &Arc<sonalloy_core::compiler::CompiledInstrument>,
+    compiled: &Arc<sonalloy_runtime::ir::CompiledInstrument>,
 ) -> sonalloy_core::RenderedAudio {
     let morph = compiled
         .parameter_handle("layer.spectral.generator.spectral_morph")
@@ -1195,7 +1196,7 @@ fn voice_stealing_events() -> [ScheduledEvent; 3] {
 }
 
 fn render_runtime_note(
-    runtime: &mut sonalloy_core::InstrumentRuntime,
+    runtime: &mut sonalloy_runtime::InstrumentRuntime,
     event: ProcessEvent,
 ) -> Vec<Vec<f32>> {
     let mut left = vec![0.0_f32; 4_096];
@@ -1209,8 +1210,8 @@ fn render_runtime_note(
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
             events: std::slice::from_ref(&event),
             input: &[],
@@ -1235,8 +1236,7 @@ fn spectral_reference_definition_exposes_stereo_ab_and_transform_controls() {
         compiled.layers[0].generator.output_mode(),
         GeneratorOutputMode::Stereo
     );
-    let sonalloy_core::compiler::CompiledGenerator::Spectral(spectral) =
-        &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Spectral(spectral) = &compiled.layers[0].generator
     else {
         panic!("reference layer must compile to Spectral");
     };
@@ -1299,12 +1299,14 @@ fn spectral_hybrid_supports_sixteen_voices_voice_stealing_and_reset_determinism(
     assert_stereo_finite_and_non_silent(&audio);
 
     let mut stealing_definition = definition.clone();
-    stealing_definition.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
-        polyphony: 1,
-        voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
-        choke_groups: Vec::new(),
-        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
-    };
+    stealing_definition.performance =
+        sonalloy_schema::definition::PerformanceDefinition::Polyphonic {
+            polyphony: 1,
+            voice_stealing:
+                sonalloy_schema::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
+            choke_groups: Vec::new(),
+            headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
+        };
     let stealing_compiled = compile(&stealing_definition, base_dir, 257);
     let stolen_audio = render_instrument(
         &stealing_compiled,
@@ -1357,9 +1359,9 @@ fn spectral_layer_latency_aligns_an_existing_generator_layer() {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -1431,19 +1433,19 @@ fn trace_lfo_modulation() -> ModulationDefinition {
         sources: vec![ModulationSourceDefinition::Lfo(LfoDefinition {
             id: "trace_lfo".to_owned(),
             waveform: LfoWaveform::Sine,
-            rate: sonalloy_core::ModulationRateDefinition {
+            rate: sonalloy_schema::definition::ModulationRateDefinition {
                 value: 2.0,
-                unit: sonalloy_core::ModulationRateUnit::PerSecond,
+                unit: sonalloy_schema::definition::ModulationRateUnit::PerSecond,
             },
             phase: 0.0,
-            phase_mode: sonalloy_core::LfoPhaseMode::Reset,
+            phase_mode: sonalloy_schema::definition::LfoPhaseMode::Reset,
         })],
         routes: vec![ModulationRouteDefinition {
             source: "trace_lfo".to_owned(),
             target: "layer.body.gain".to_owned(),
             depth: ModulationDepthDefinition {
                 value: 6.0,
-                unit: sonalloy_core::ModulationUnit::Decibels,
+                unit: sonalloy_schema::parameter::ModulationUnit::Decibels,
             },
             curve: ModulationCurve::Linear,
             depth_control: None,
@@ -1464,9 +1466,9 @@ fn zero_latency_trace_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 1.0,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -1479,7 +1481,7 @@ fn zero_latency_trace_definition() -> InstrumentDefinition {
 fn compile_trace_definition(
     definition: &InstrumentDefinition,
     base_dir: &Path,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     compile_instrument(
         definition,
         &CompileContext {
@@ -1509,8 +1511,8 @@ fn trace_events() -> [ScheduledEvent; 2] {
 }
 
 fn render_trace_report(
-    compiled: &Arc<sonalloy_core::CompiledInstrument>,
-    handle: sonalloy_core::ParameterHandle,
+    compiled: &Arc<sonalloy_runtime::ir::CompiledInstrument>,
+    handle: sonalloy_schema::parameter::ParameterHandle,
     duration_frames: u64,
     events: &[ScheduledEvent],
 ) -> RenderTraceReport {

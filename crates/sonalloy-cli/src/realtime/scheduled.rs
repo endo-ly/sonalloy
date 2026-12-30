@@ -1,8 +1,7 @@
 use std::fmt;
 
-use sonalloy_core::{
-    PreparedMusicalTimeMap, ProcessContext, ProcessEvent, ProcessEventKind, ScheduledEvent,
-};
+use sonalloy_core::PreparedMusicalTimeMap;
+use sonalloy_runtime::process::{ProcessContext, ProcessEvent, ProcessEventKind, ScheduledEvent};
 
 use crate::performance::events::{CompiledEvents, loop_note_id};
 
@@ -289,9 +288,8 @@ fn remap_loop_note_id(kind: ProcessEventKind, iteration: u32) -> ProcessEventKin
 
 #[cfg(test)]
 mod tests {
-    use sonalloy_core::{
-        MusicalTimeChange, MusicalTimeMap, ProcessEventKind, ScheduledEvent, TimeSignature,
-    };
+    use sonalloy_core::{MusicalTimeChange, MusicalTimeMap};
+    use sonalloy_runtime::process::{ProcessEventKind, ScheduledEvent, TimeSignature};
 
     use super::ScheduledEventFeed;
     use crate::performance::events::{CompiledEvents, loop_note_id};
@@ -303,12 +301,12 @@ mod tests {
                 MusicalTimeChange {
                     absolute_frame: 0,
                     tempo_bpm: 120.0,
-                    time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
+                    time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
                 },
                 MusicalTimeChange {
                     absolute_frame: length_frames / 2,
                     tempo_bpm: 90.0,
-                    time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
+                    time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
                 },
             ])
             .expect("tempo map"),
@@ -373,7 +371,7 @@ mod tests {
                     MusicalTimeChange {
                         absolute_frame: 0,
                         tempo_bpm: 120.0,
-                        time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
+                        time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
                     },
                     MusicalTimeChange {
                         absolute_frame: 48_000,

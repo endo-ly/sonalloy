@@ -10,7 +10,7 @@ publish.workspace = true
 build = "build.rs"
 
 [dependencies]
-thiserror = "2.0.19"
+thiserror.workspace = true
 
 [build-dependencies]
 cmake = "0.1.58"

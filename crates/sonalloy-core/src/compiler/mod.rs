@@ -1,44 +1,33 @@
 use std::collections::HashMap;
-use std::num::NonZeroU8;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub(crate) mod convolution;
 mod generator;
 mod modulation;
 mod processor;
-pub(crate) mod spectral;
 pub(crate) mod wavetable;
 
-pub use generator::*;
-pub use modulation::*;
-pub use processor::*;
+use sonalloy_runtime::audio::PreparedConvolutionAsset;
+use sonalloy_runtime::dsp::db_to_linear;
+use sonalloy_runtime::ir::{
+    BASIC_FREQUENCY_LIMIT_RATIO, CompiledAdsr, CompiledAnalogDrift, CompiledChokeGroups,
+    CompiledDynamicsDetector, CompiledExternalAudioInput, CompiledInstrument, CompiledLayer,
+    CompiledLayerParameters, CompiledLayerTrigger, CompiledMetadata, CompiledPerformance,
+    CompiledPerformanceMode, CompiledProcessor, CompiledProcessorKind, CompiledRoute,
+    CompiledSourceRef, CompiledVector, CompiledVoiceStealing, PHYSICAL_FREQUENCY_LIMIT_RATIO,
+    effective_max_frequency, source_id_hash,
+};
+use sonalloy_runtime::process::ProcessSpec;
+use sonalloy_schema::definition::{
+    AdsrDefinition, AnalogDriftDefinition, AssetReference, DEFAULT_DECLICK_FLOOR_SECONDS,
+    InstrumentDefinition, PolyphonyHeadroomMode, VectorDefinition, VoiceStealingDefinition,
+};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticSeverity};
+use sonalloy_schema::parameter::{ParameterCatalog, layer_parameter_id};
 
 use crate::asset::{
-    AssetError, PreparedAsset, PreparedConvolutionAsset, prepare_asset, prepare_convolution_asset,
-    resolved_asset_path,
+    AssetError, PreparedAsset, prepare_asset, prepare_convolution_asset, resolved_asset_path,
 };
-use crate::definition::{
-    AdsrDefinition, AnalogDriftDefinition, AssetReference, DEFAULT_DECLICK_FLOOR_SECONDS,
-    ExternalAudioChannels, InstrumentDefinition, LayerTriggerEvent, PolyphonyHeadroomMode,
-    VectorDefinition, VoiceStealingDefinition,
-};
-use crate::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticSeverity};
-use crate::parameter::{
-    ParameterCatalog, ParameterCatalogRevision, ParameterHandle, layer_parameter_id,
-};
-use crate::process::ProcessSpec;
-use crate::runtime::dsp::db_to_linear;
-
-pub(crate) const BASIC_FREQUENCY_LIMIT_RATIO: f64 = 0.45;
-pub(crate) const PHYSICAL_FREQUENCY_LIMIT_RATIO: f64 = BASIC_FREQUENCY_LIMIT_RATIO;
-
-pub(crate) fn effective_max_frequency(sample_rate: f64, ratio: f64) -> f32 {
-    #[allow(clippy::cast_possible_truncation)]
-    {
-        (sample_rate * ratio) as f32
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AssetCacheKey {
@@ -110,21 +99,6 @@ fn asset_cache_key(
     }
 }
 
-pub(crate) fn source_id_hash(source_id: &str) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in source_id.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-pub const VOCODER_BANDS: usize = 24;
-pub const SPECTRAL_MORPH_FFT_SIZE: usize = 1024;
-pub const SPECTRAL_MORPH_HOP_SIZE: usize = 256;
-pub const SPECTRAL_MORPH_LATENCY_FRAMES: usize = 1024;
-
-pub use spectral::PreparedSpectralAsset;
-
 /// Input required to compile a Definition for one engine configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompileContext {
@@ -141,272 +115,6 @@ pub struct CompileResult {
     pub instrument: Option<Arc<CompiledInstrument>>,
     /// Errors and warnings collected during compilation.
     pub diagnostics: Vec<Diagnostic>,
-}
-
-/// Runtime-independent instrument configuration.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CompiledInstrument {
-    /// Sample rate used to compile sample and time-dependent values.
-    pub process_sample_rate: f64,
-    /// Maximum latency used to align layer paths before voice mixing.
-    pub(crate) layer_alignment_latency_frames: usize,
-    /// Fixed latency from instrument input events to final output.
-    pub reported_latency_frames: usize,
-    /// External audio bus requirement, when present.
-    pub external_audio: Option<CompiledExternalAudioInput>,
-    /// Metadata copied from the Definition.
-    pub metadata: CompiledMetadata,
-    /// Compiled performance settings.
-    pub performance: CompiledPerformance,
-    /// Optional per-voice analog pitch and filter drift.
-    pub analog_drift: Option<CompiledAnalogDrift>,
-    /// Enabled layers in Definition order.
-    pub layers: Box<[CompiledLayer]>,
-    /// Processors applied after the layer mix for each voice.
-    pub voice_processors: Box<[CompiledProcessor]>,
-    /// Processors applied after the voice sum for the instrument.
-    pub global_processors: Box<[CompiledProcessor]>,
-    /// Dense continuous parameter catalog.
-    pub parameter_catalog: ParameterCatalog,
-    /// Product-level maximum values after processor-specific runtime limits.
-    pub(crate) effective_parameter_maxima: Box<[f32]>,
-    /// Voice-scoped source table.
-    pub sources: Box<[CompiledSource]>,
-    /// Voice sources referenced by at least one compiled route.
-    pub(crate) used_voice_sources: Box<[bool]>,
-    /// Instrument-scoped source table.
-    pub instrument_sources: Box<[CompiledInstrumentSource]>,
-    /// Compiled vector bindings.
-    pub vectors: Box<[CompiledVector]>,
-    /// Macro definitions retained for inspection metadata.
-    pub macro_definitions: Box<[crate::definition::MacroDefinition]>,
-    /// Vector definitions retained for inspection metadata.
-    pub vector_definitions: Box<[VectorDefinition]>,
-    /// Compiled routes grouped by target handle.
-    pub routes: Box<[CompiledRoute]>,
-    /// Route range for each parameter handle.
-    pub route_ranges: Box<[RouteRange]>,
-    /// Warnings retained for inspection and review output.
-    pub diagnostics: Box<[Diagnostic]>,
-}
-
-impl CompiledInstrument {
-    /// Return parameter descriptors in stable Definition order.
-    #[must_use]
-    pub fn parameters(&self) -> &[crate::parameter::ParameterDescriptor] {
-        self.parameter_catalog.parameters()
-    }
-
-    /// Return the latency used to align layer paths before voice mixing.
-    #[must_use]
-    pub fn layer_alignment_latency_frames(&self) -> usize {
-        self.layer_alignment_latency_frames
-    }
-
-    /// Return the fixed latency from instrument input events to output.
-    #[must_use]
-    pub fn reported_latency_frames(&self) -> usize {
-        self.reported_latency_frames
-    }
-
-    /// Return the deterministic revision of the parameter catalog.
-    #[must_use]
-    pub fn parameter_catalog_revision(&self) -> ParameterCatalogRevision {
-        self.parameter_catalog.revision()
-    }
-
-    /// Resolve a canonical parameter identifier for control code.
-    #[must_use]
-    pub fn parameter_handle(&self, id: &str) -> Option<ParameterHandle> {
-        self.parameter_catalog.parameter_handle(id)
-    }
-
-    /// Return one descriptor by handle.
-    #[must_use]
-    pub fn parameter_descriptor(
-        &self,
-        handle: ParameterHandle,
-    ) -> Option<&crate::parameter::ParameterDescriptor> {
-        self.parameter_catalog.descriptor(handle)
-    }
-
-    pub(crate) fn effective_parameter_maximum(&self, handle: ParameterHandle) -> Option<f32> {
-        self.effective_parameter_maxima.get(handle.index()).copied()
-    }
-
-    /// Return the route slice for one target handle.
-    #[must_use]
-    pub fn routes_for(&self, handle: ParameterHandle) -> &[CompiledRoute] {
-        self.routes_for_checked(handle).unwrap_or(&[])
-    }
-
-    pub(crate) fn routes_for_checked(&self, handle: ParameterHandle) -> Option<&[CompiledRoute]> {
-        let range = self.route_ranges.get(handle.index())?;
-        let end = range.start.checked_add(range.len)?;
-        self.routes.get(range.start..end)
-    }
-
-    /// Return the number of external input channels required by this instrument.
-    #[must_use]
-    pub fn required_input_channels(&self) -> usize {
-        self.external_audio
-            .map_or(0, |input| input.channels.channel_count())
-    }
-}
-
-/// Compiled external input channel requirement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CompiledExternalAudioInput {
-    /// Required input layout.
-    pub channels: ExternalAudioChannels,
-}
-
-/// Compiled metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompiledMetadata {
-    /// Instrument name.
-    pub name: String,
-    /// Optional author.
-    pub author: Option<String>,
-    /// Optional description.
-    pub description: Option<String>,
-}
-
-/// Compiled performance settings.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CompiledPerformance {
-    /// Performance mode and transition policy.
-    pub mode: CompiledPerformanceMode,
-    /// Number of prepared voices.
-    pub voice_count: usize,
-    /// Gain applied to the summed voices before the global processors.
-    pub polyphony_headroom_gain: f32,
-}
-
-/// Compiled deterministic analog drift settings.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CompiledAnalogDrift {
-    /// Peak pitch drift in cents.
-    pub pitch_cents: f32,
-    /// Peak filter drift in cents.
-    pub filter_cents: f32,
-    /// Drift node rate in hertz.
-    pub rate_hz: f32,
-    /// Deterministic drift seed.
-    pub seed: u64,
-}
-
-/// Compiled performance mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompiledPerformanceMode {
-    /// Polyphonic voice allocation.
-    Polyphonic {
-        /// Voice stealing policy.
-        voice_stealing: CompiledVoiceStealing,
-        /// Choke group assignment of every MIDI key.
-        choke_groups: CompiledChokeGroups,
-    },
-    /// Last-note-priority monophonic performance.
-    Monophonic {
-        /// Whether connected notes retain voice state.
-        legato: bool,
-        /// Glide duration in frames.
-        portamento_frames: Option<usize>,
-    },
-}
-
-/// Choke group index assigned to each MIDI key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CompiledChokeGroups {
-    group_by_key: [Option<NonZeroU8>; 128],
-}
-
-impl CompiledChokeGroups {
-    fn new(groups: &[crate::definition::ChokeGroupDefinition]) -> Self {
-        let mut group_by_key = [None; 128];
-        for (index, group) in groups.iter().enumerate() {
-            let tag = u8::try_from(index + 1).ok().and_then(NonZeroU8::new);
-            for key in &group.keys {
-                if let Some(slot) = group_by_key.get_mut(usize::from(*key)) {
-                    *slot = tag;
-                }
-            }
-        }
-        Self { group_by_key }
-    }
-
-    /// Return the zero-based choke group index of a MIDI key.
-    #[must_use]
-    pub fn group_of(&self, key: u8) -> Option<u8> {
-        self.group_by_key
-            .get(usize::from(key))
-            .copied()
-            .flatten()
-            .map(|tag| tag.get() - 1)
-    }
-}
-
-/// Compiled voice allocation policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompiledVoiceStealing {
-    /// Prefer quiet releasing voices, then oldest active voices.
-    QuietestReleasingThenOldest,
-}
-
-/// Parameter handles used by one compiled layer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CompiledLayerParameters {
-    /// Layer gain handle.
-    pub gain: ParameterHandle,
-    /// Layer pan handle.
-    pub pan: ParameterHandle,
-    /// Layer tuning handle.
-    pub tuning: ParameterHandle,
-}
-
-/// Compiled layer configuration.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CompiledLayer {
-    /// Original index in the Definition layer array.
-    pub definition_index: usize,
-    /// Stable layer identifier.
-    pub id: String,
-    /// Compiled trigger conditions.
-    pub trigger: CompiledLayerTrigger,
-    /// Dense choke group identity resolved during compilation.
-    pub choke_group: Option<usize>,
-    /// Runtime parameter bindings.
-    pub parameters: CompiledLayerParameters,
-    /// Sample-rate-specific envelope.
-    pub envelope: CompiledAdsr,
-    /// Compiled generator.
-    pub generator: CompiledGenerator,
-    /// Maximum latency along the layer's generator and processor path.
-    pub max_path_latency_frames: usize,
-    /// Processors applied after the generator.
-    pub processors: Box<[CompiledProcessor]>,
-}
-
-/// Compiled trigger conditions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CompiledLayerTrigger {
-    /// Event at which the layer starts.
-    pub event: LayerTriggerEvent,
-    /// Lowest accepted MIDI note.
-    pub key_min: u8,
-    /// Highest accepted MIDI note.
-    pub key_max: u8,
-    /// Lowest accepted velocity.
-    pub velocity_min: u8,
-    /// Highest accepted velocity.
-    pub velocity_max: u8,
-}
-
-impl CompiledLayerTrigger {
-    pub(crate) fn matches(self, note_number: u8, velocity: u8) -> bool {
-        (self.key_min..=self.key_max).contains(&note_number)
-            && (self.velocity_min..=self.velocity_max).contains(&velocity)
-    }
 }
 
 /// Compile a validated Definition for a process configuration.
@@ -682,11 +390,11 @@ fn assign_external_input_alignment(
 }
 
 fn compile_performance(
-    performance: &crate::definition::PerformanceDefinition,
+    performance: &sonalloy_schema::definition::PerformanceDefinition,
     sample_rate: f64,
 ) -> CompiledPerformance {
     match performance {
-        crate::definition::PerformanceDefinition::Polyphonic {
+        sonalloy_schema::definition::PerformanceDefinition::Polyphonic {
             polyphony,
             voice_stealing,
             choke_groups,
@@ -707,7 +415,7 @@ fn compile_performance(
                 PolyphonyHeadroomMode::FixedDb { db } => db_to_linear(*db),
             },
         },
-        crate::definition::PerformanceDefinition::Monophonic { legato, portamento } => {
+        sonalloy_schema::definition::PerformanceDefinition::Monophonic { legato, portamento } => {
             CompiledPerformance {
                 mode: CompiledPerformanceMode::Monophonic {
                     legato: *legato,
@@ -888,7 +596,9 @@ fn has_errors(diagnostics: &[Diagnostic]) -> bool {
         .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
 }
 
-fn compile_trigger(trigger: crate::definition::LayerTriggerDefinition) -> CompiledLayerTrigger {
+fn compile_trigger(
+    trigger: sonalloy_schema::definition::LayerTriggerDefinition,
+) -> CompiledLayerTrigger {
     CompiledLayerTrigger {
         event: trigger.event,
         key_min: trigger.key_min,
@@ -985,40 +695,97 @@ fn effective_max_cutoff(sample_rate: f64) -> f32 {
     }
 }
 
-/// Convert cents to a frequency ratio.
-#[must_use]
-pub fn cents_to_ratio(cents: f32) -> f32 {
-    2.0_f32.powf(cents / 1200.0)
-}
-
-/// Convert a MIDI note and tuning ratio to frequency in Hz.
-#[must_use]
-pub fn midi_note_frequency(note_number: u8, tuning_ratio: f32) -> f32 {
-    440.0 * 2.0_f32.powf((f32::from(note_number) - 69.0) / 12.0) * tuning_ratio
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::PathBuf;
 
-    use super::{
-        CompileContext, CompiledOscillatorBackend, CompiledProcessorKind, compile_instrument,
+    use super::{CompileContext, compile_instrument};
+    use sonalloy_runtime::ir::{CompiledOscillatorBackend, CompiledProcessorKind};
+    use sonalloy_runtime::process::ProcessSpec;
+    pub(crate) fn definition() -> InstrumentDefinition {
+        InstrumentDefinition {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            external_audio: None,
+            metadata: InstrumentMetadata {
+                name: "Test".to_owned(),
+                author: None,
+                description: None,
+                category: None,
+                tags: Vec::new(),
+                recommended_range: None,
+            },
+            performance: PerformanceDefinition::Polyphonic {
+                polyphony: 4,
+                voice_stealing: VoiceStealingDefinition::QuietestReleasingThenOldest,
+                choke_groups: Vec::new(),
+                headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
+            },
+            layers: vec![LayerDefinition {
+                id: "body".to_owned(),
+                enabled: true,
+                trigger: LayerTriggerDefinition {
+                    event: LayerTriggerEvent::NoteOn,
+                    key_min: 0,
+                    key_max: 127,
+                    velocity_min: 1,
+                    velocity_max: 127,
+                },
+                gain_db: -12.0,
+                choke_group: None,
+                pan: 0.0,
+                tuning_cents: 0.0,
+                envelope: AdsrDefinition {
+                    attack_seconds: 0.01,
+                    decay_seconds: 0.2,
+                    sustain_level: 0.7,
+                    release_seconds: 0.3,
+                    attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+                    decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+                    release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+                    decay_depth_db: 60.0,
+                    declick: true,
+                },
+                generator: GeneratorDefinition::Oscillator(OscillatorDefinition {
+                    waveform: OscillatorWaveform::Sine,
+                    phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
+                    phase: 0.0,
+                    hard_sync: None,
+                    waveshaping: None,
+                    phase_distortion: None,
+                    wavefold: None,
+                    feedback: None,
+                    unison: None,
+                    nonlinear_scope: sonalloy_schema::definition::NonlinearScopeDefinition::default(
+                    ),
+                }),
+                processors: Vec::new(),
+            }],
+            voice_processors: Vec::new(),
+            global_processors: Vec::new(),
+            modulation: None,
+            macros: Vec::new(),
+            vectors: Vec::new(),
+            analog_drift: None,
+        }
+    }
+    use sonalloy_schema::definition::{
+        AdsrDefinition, CURRENT_SCHEMA_VERSION, GeneratorDefinition, InstrumentDefinition,
+        InstrumentMetadata, LayerDefinition, LayerTriggerDefinition, LayerTriggerEvent,
+        ModulationCurve, OscillatorDefinition, OscillatorWaveform, PerformanceDefinition,
+        ProcessorDefinition, VoiceStealingDefinition,
     };
-    use crate::ProcessSpec;
-    pub(crate) use crate::definition::tests::definition;
-    use crate::definition::{ModulationCurve, ProcessorDefinition};
-    use crate::diagnostics::{DiagnosticCode, DiagnosticSeverity};
-    use crate::parameter::ParameterHandle;
+    use sonalloy_schema::diagnostics::{DiagnosticCode, DiagnosticSeverity};
+    use sonalloy_schema::parameter::ParameterHandle;
 
     fn compiled_layer_envelope(
-        definition: &crate::definition::InstrumentDefinition,
+        definition: &sonalloy_schema::definition::InstrumentDefinition,
         sample_rate: f64,
-    ) -> super::CompiledAdsr {
+    ) -> sonalloy_runtime::ir::CompiledAdsr {
         let result = compile_instrument(
             definition,
             &CompileContext {
                 definition_base_dir: ".".into(),
-                process_spec: crate::process::ProcessSpec::new(sample_rate, 64, 0, 2)
+                process_spec: sonalloy_runtime::process::ProcessSpec::new(sample_rate, 64, 0, 2)
                     .expect("valid spec"),
             },
         );
@@ -1084,9 +851,9 @@ pub(crate) mod tests {
     fn cutoff_is_clamped_with_a_warning_but_catalog_range_is_stable() {
         let mut source = definition();
         source.voice_processors.push(ProcessorDefinition::Filter(
-            crate::definition::FilterProcessorDefinition {
+            sonalloy_schema::definition::FilterProcessorDefinition {
                 id: "tone".to_owned(),
-                mode: crate::definition::FilterModeDefinition::LowPass,
+                mode: sonalloy_schema::definition::FilterModeDefinition::LowPass,
                 cutoff_hz: 20_000.0,
                 resonance: 0.1,
             },
@@ -1146,155 +913,155 @@ pub(crate) mod tests {
     #[allow(clippy::too_many_lines)]
     fn all_voice_source_kinds_compile_with_routes() {
         let mut source = definition();
-        source.modulation = Some(crate::definition::ModulationDefinition {
+        source.modulation = Some(sonalloy_schema::definition::ModulationDefinition {
             sources: vec![
-                crate::definition::ModulationSourceDefinition::Lfo(
-                    crate::definition::LfoDefinition {
+                sonalloy_schema::definition::ModulationSourceDefinition::Lfo(
+                    sonalloy_schema::definition::LfoDefinition {
                         id: "slow_lfo".to_owned(),
-                        waveform: crate::definition::LfoWaveform::Sine,
-                        rate: crate::definition::ModulationRateDefinition {
+                        waveform: sonalloy_schema::definition::LfoWaveform::Sine,
+                        rate: sonalloy_schema::definition::ModulationRateDefinition {
                             value: 2.0,
-                            unit: crate::definition::ModulationRateUnit::PerSecond,
+                            unit: sonalloy_schema::definition::ModulationRateUnit::PerSecond,
                         },
                         phase: 0.0,
-                        phase_mode: crate::definition::LfoPhaseMode::Reset,
+                        phase_mode: sonalloy_schema::definition::LfoPhaseMode::Reset,
                     },
                 ),
-                crate::definition::ModulationSourceDefinition::Envelope(
-                    crate::definition::ModEnvelopeDefinition {
+                sonalloy_schema::definition::ModulationSourceDefinition::Envelope(
+                    sonalloy_schema::definition::ModEnvelopeDefinition {
                         id: "mod_env".to_owned(),
                         attack_seconds: 0.01,
                         decay_seconds: 0.1,
                         sustain_level: 0.5,
                         release_seconds: 0.1,
-                        attack_curve: crate::definition::AdsrCurve::Logarithmic,
-                        decay_curve: crate::definition::AdsrCurve::Exponential,
-                        release_curve: crate::definition::AdsrCurve::Exponential,
+                        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+                        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+                        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
                         decay_depth_db: 60.0,
                         declick: true,
                     },
                 ),
-                crate::definition::ModulationSourceDefinition::Random(
-                    crate::definition::RandomDefinition {
+                sonalloy_schema::definition::ModulationSourceDefinition::Random(
+                    sonalloy_schema::definition::RandomDefinition {
                         id: "random".to_owned(),
                         seed: 7,
                     },
                 ),
-                crate::definition::ModulationSourceDefinition::Mseg(
-                    crate::definition::MsegDefinition {
+                sonalloy_schema::definition::ModulationSourceDefinition::Mseg(
+                    sonalloy_schema::definition::MsegDefinition {
                         id: "motion_env".to_owned(),
                         initial_value: 0.0,
-                        segments: vec![crate::definition::MsegSegmentDefinition {
-                            duration: crate::definition::ModulationDurationDefinition {
+                        segments: vec![sonalloy_schema::definition::MsegSegmentDefinition {
+                            duration: sonalloy_schema::definition::ModulationDurationDefinition {
                                 value: 0.1,
-                                unit: crate::definition::ModulationDurationUnit::Seconds,
+                                unit: sonalloy_schema::definition::ModulationDurationUnit::Seconds,
                             },
                             target: 1.0,
-                            curve: crate::definition::ModulationSegmentCurve::Linear,
+                            curve: sonalloy_schema::definition::ModulationSegmentCurve::Linear,
                         }],
                         loop_range: None,
                     },
                 ),
-                crate::definition::ModulationSourceDefinition::Step(
-                    crate::definition::StepModulatorDefinition {
+                sonalloy_schema::definition::ModulationSourceDefinition::Step(
+                    sonalloy_schema::definition::StepModulatorDefinition {
                         id: "step".to_owned(),
                         values: vec![-1.0, 1.0],
-                        rate: crate::definition::ModulationRateDefinition {
+                        rate: sonalloy_schema::definition::ModulationRateDefinition {
                             value: 2.0,
-                            unit: crate::definition::ModulationRateUnit::PerSecond,
+                            unit: sonalloy_schema::definition::ModulationRateUnit::PerSecond,
                         },
                         slew_seconds: 0.0,
                     },
                 ),
-                crate::definition::ModulationSourceDefinition::SampleHold(
-                    crate::definition::SampleHoldDefinition {
+                sonalloy_schema::definition::ModulationSourceDefinition::SampleHold(
+                    sonalloy_schema::definition::SampleHoldDefinition {
                         id: "sample_hold".to_owned(),
                         seed: 11,
-                        rate: crate::definition::ModulationRateDefinition {
+                        rate: sonalloy_schema::definition::ModulationRateDefinition {
                             value: 2.0,
-                            unit: crate::definition::ModulationRateUnit::PerSecond,
+                            unit: sonalloy_schema::definition::ModulationRateUnit::PerSecond,
                         },
                         slew_seconds: 0.0,
                     },
                 ),
-                crate::definition::ModulationSourceDefinition::SmoothRandom(
-                    crate::definition::SmoothRandomDefinition {
+                sonalloy_schema::definition::ModulationSourceDefinition::SmoothRandom(
+                    sonalloy_schema::definition::SmoothRandomDefinition {
                         id: "smooth_random".to_owned(),
                         seed: 13,
-                        rate: crate::definition::ModulationRateDefinition {
+                        rate: sonalloy_schema::definition::ModulationRateDefinition {
                             value: 2.0,
-                            unit: crate::definition::ModulationRateUnit::PerSecond,
+                            unit: sonalloy_schema::definition::ModulationRateUnit::PerSecond,
                         },
                     },
                 ),
             ],
             routes: vec![
-                crate::definition::ModulationRouteDefinition {
+                sonalloy_schema::definition::ModulationRouteDefinition {
                     source: "slow_lfo".to_owned(),
                     target: "layer.body.gain".to_owned(),
-                    depth: crate::definition::ModulationDepthDefinition {
+                    depth: sonalloy_schema::definition::ModulationDepthDefinition {
                         value: 7.2,
-                        unit: crate::parameter::ModulationUnit::Decibels,
+                        unit: sonalloy_schema::parameter::ModulationUnit::Decibels,
                     },
                     curve: ModulationCurve::Linear,
                     depth_control: None,
                 },
-                crate::definition::ModulationRouteDefinition {
+                sonalloy_schema::definition::ModulationRouteDefinition {
                     source: "mod_env".to_owned(),
                     target: "layer.body.pan".to_owned(),
-                    depth: crate::definition::ModulationDepthDefinition {
+                    depth: sonalloy_schema::definition::ModulationDepthDefinition {
                         value: 0.4,
-                        unit: crate::parameter::ModulationUnit::Pan,
+                        unit: sonalloy_schema::parameter::ModulationUnit::Pan,
                     },
                     curve: ModulationCurve::SmoothStep,
                     depth_control: None,
                 },
-                crate::definition::ModulationRouteDefinition {
+                sonalloy_schema::definition::ModulationRouteDefinition {
                     source: "random".to_owned(),
                     target: "layer.body.tuning".to_owned(),
-                    depth: crate::definition::ModulationDepthDefinition {
+                    depth: sonalloy_schema::definition::ModulationDepthDefinition {
                         value: 120.0,
-                        unit: crate::parameter::ModulationUnit::Cents,
+                        unit: sonalloy_schema::parameter::ModulationUnit::Cents,
                     },
                     curve: ModulationCurve::Linear,
                     depth_control: None,
                 },
-                crate::definition::ModulationRouteDefinition {
+                sonalloy_schema::definition::ModulationRouteDefinition {
                     source: "motion_env".to_owned(),
                     target: "layer.body.pan".to_owned(),
-                    depth: crate::definition::ModulationDepthDefinition {
+                    depth: sonalloy_schema::definition::ModulationDepthDefinition {
                         value: 0.4,
-                        unit: crate::parameter::ModulationUnit::Pan,
+                        unit: sonalloy_schema::parameter::ModulationUnit::Pan,
                     },
                     curve: ModulationCurve::Linear,
                     depth_control: None,
                 },
-                crate::definition::ModulationRouteDefinition {
+                sonalloy_schema::definition::ModulationRouteDefinition {
                     source: "step".to_owned(),
                     target: "layer.body.tuning".to_owned(),
-                    depth: crate::definition::ModulationDepthDefinition {
+                    depth: sonalloy_schema::definition::ModulationDepthDefinition {
                         value: 120.0,
-                        unit: crate::parameter::ModulationUnit::Cents,
+                        unit: sonalloy_schema::parameter::ModulationUnit::Cents,
                     },
                     curve: ModulationCurve::Linear,
                     depth_control: None,
                 },
-                crate::definition::ModulationRouteDefinition {
+                sonalloy_schema::definition::ModulationRouteDefinition {
                     source: "sample_hold".to_owned(),
                     target: "layer.body.gain".to_owned(),
-                    depth: crate::definition::ModulationDepthDefinition {
+                    depth: sonalloy_schema::definition::ModulationDepthDefinition {
                         value: 7.2,
-                        unit: crate::parameter::ModulationUnit::Decibels,
+                        unit: sonalloy_schema::parameter::ModulationUnit::Decibels,
                     },
                     curve: ModulationCurve::Linear,
                     depth_control: None,
                 },
-                crate::definition::ModulationRouteDefinition {
+                sonalloy_schema::definition::ModulationRouteDefinition {
                     source: "smooth_random".to_owned(),
                     target: "layer.body.tuning".to_owned(),
-                    depth: crate::definition::ModulationDepthDefinition {
+                    depth: sonalloy_schema::definition::ModulationDepthDefinition {
                         value: 120.0,
-                        unit: crate::parameter::ModulationUnit::Cents,
+                        unit: sonalloy_schema::parameter::ModulationUnit::Cents,
                     },
                     curve: ModulationCurve::Linear,
                     depth_control: None,

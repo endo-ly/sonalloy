@@ -77,14 +77,14 @@ mod test_hooks {
 /// Opaque compiled instrument handle.
 #[repr(C)]
 pub struct SonalloyCompiledInstrument {
-    pub(crate) inner: std::sync::Arc<sonalloy_core::CompiledInstrument>,
+    pub(crate) inner: std::sync::Arc<sonalloy_runtime::ir::CompiledInstrument>,
 }
 
 /// Opaque runtime handle.
 #[repr(C)]
 pub struct SonalloyRuntime {
-    pub(crate) inner: sonalloy_core::InstrumentRuntime,
-    pub(crate) event_scratch: Vec<sonalloy_core::ProcessEvent>,
+    pub(crate) inner: sonalloy_runtime::InstrumentRuntime,
+    pub(crate) event_scratch: Vec<sonalloy_runtime::process::ProcessEvent>,
     pub(crate) last_error: SonalloyRuntimeErrorInfo,
     pub(crate) reclaimable_slots: [SonalloyReclaimable; MAX_RECLAIMABLE_SLOTS],
     pub(crate) max_block_size: usize,
@@ -93,20 +93,20 @@ pub struct SonalloyRuntime {
 /// Opaque prepared update handle.
 #[repr(C)]
 pub struct SonalloyPreparedUpdate {
-    pub(crate) inner: sonalloy_core::PreparedInstrumentUpdate,
+    pub(crate) inner: sonalloy_runtime::PreparedInstrumentUpdate,
 }
 
 /// Opaque diagnostics handle.
 #[repr(C)]
 pub struct SonalloyDiagnostics {
-    pub(crate) entries: Vec<sonalloy_core::Diagnostic>,
+    pub(crate) entries: Vec<sonalloy_schema::diagnostics::Diagnostic>,
 }
 
 /// Opaque deferred-resource handle.
 #[repr(C)]
 pub struct SonalloyReclaimable {
     state: AtomicU8,
-    inner: UnsafeCell<Option<sonalloy_core::ReclaimableRuntimeResource>>,
+    inner: UnsafeCell<Option<sonalloy_runtime::ReclaimableRuntimeResource>>,
 }
 
 const RECLAIMABLE_FREE: u8 = 0;
@@ -134,7 +134,10 @@ impl SonalloyReclaimable {
             .is_ok()
     }
 
-    pub(crate) fn publish_from_audio(&self, resource: sonalloy_core::ReclaimableRuntimeResource) {
+    pub(crate) fn publish_from_audio(
+        &self,
+        resource: sonalloy_runtime::ReclaimableRuntimeResource,
+    ) {
         unsafe {
             *self.inner.get() = Some(resource);
         }

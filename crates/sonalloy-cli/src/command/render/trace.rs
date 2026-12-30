@@ -3,10 +3,12 @@ use std::path::PathBuf;
 
 use clap::Args;
 use serde::Serialize;
-use sonalloy_core::{
-    CompiledInstrument, Diagnostic, DiagnosticCode, SeriesVoice, TraceRequest, TraceScope,
-    TraceSeries, TraceSignal, TraceSignalDescriptor, TraceSignalError, TraceTargets,
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_runtime::trace::{
+    SeriesVoice, TraceRequest, TraceScope, TraceSeries, TraceSignal, TraceSignalDescriptor,
+    TraceSignalError, TraceTargets,
 };
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::output::{CliFailure, OutputKind, PendingOutput};
 

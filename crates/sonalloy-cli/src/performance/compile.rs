@@ -1,10 +1,10 @@
 use crate::musical_time::{
     MusicalTimeError, TempoPoint, TimeSignaturePoint, build_musical_time_map, tick_to_frame,
 };
-use sonalloy_core::{
-    CompiledInstrument, Diagnostic, DiagnosticCode, MusicalTimeMap, ProcessEventKind,
-    ScheduledEvent,
-};
+use sonalloy_core::MusicalTimeMap;
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_runtime::process::{ProcessEventKind, ScheduledEvent};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use super::validate;
 use crate::score::events::{MusicalEvent, PerformanceEvents};
@@ -484,10 +484,9 @@ pub(super) fn time_error(error: MusicalTimeError, path: impl Into<String>) -> Di
 mod tests {
     use std::path::PathBuf;
 
-    use sonalloy_core::{
-        CompileContext, InstrumentDefinition, ProcessEventKind, ProcessSpec, ScheduledEvent,
-        compile_instrument,
-    };
+    use sonalloy_core::{CompileContext, compile_instrument};
+    use sonalloy_runtime::process::{ProcessEventKind, ProcessSpec, ScheduledEvent};
+    use sonalloy_schema::definition::InstrumentDefinition;
 
     use super::compile;
     use crate::performance::events::default_pattern;

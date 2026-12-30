@@ -1,7 +1,7 @@
 //! Comparison of a completed Score WAV with the Score's loudness target.
 
 use serde::Serialize;
-use sonalloy_core::{Diagnostic, DiagnosticCode};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use super::{FfmpegError, LoudnessMeasurement, LoudnessTarget};
 

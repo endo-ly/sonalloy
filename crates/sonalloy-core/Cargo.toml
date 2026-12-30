@@ -9,21 +9,23 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-ebur128 = "0.1.10"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-serde_path_to_error = "0.1.20"
-sha2 = "0.11.0"
+ebur128.workspace = true
+realfft.workspace = true
+rubato.workspace = true
+rustfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 sonalloy-dsp-sys = { path = "../sonalloy-dsp-sys" }
-rubato = "5.1.1"
-symphonia = { version = "0.6.0", default-features = false, features = ["pcm", "wav"] }
-thiserror = "2.0.19"
-realfft = "3.5.0"
-rustfft = "6.4.1"
+sonalloy-runtime = { path = "../sonalloy-runtime" }
+sonalloy-schema = { path = "../sonalloy-schema" }
+symphonia.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
-approx = { version = "0.7.0", default-features = false, features = ["array_impl"] }
-tempfile = "3.27.0"
+approx = { workspace = true, features = ["array_impl"] }
+sonalloy-runtime = { path = "../sonalloy-runtime", features = ["internal-tests"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

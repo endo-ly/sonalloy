@@ -4,7 +4,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use sonalloy_core::{AudioAnalysis, AudioFileMetadata, Diagnostic, read_audio_file_metadata};
+use sonalloy_core::{AudioAnalysis, AudioFileMetadata, read_audio_file_metadata};
+use sonalloy_schema::diagnostics::Diagnostic;
 
 use super::{IndexArgs, analyze_file, diagnostic, failure, normalized, path_text, walk};
 use crate::output::CliFailure;

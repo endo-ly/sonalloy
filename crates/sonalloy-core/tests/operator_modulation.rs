@@ -2,13 +2,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use approx::assert_relative_eq;
-use sonalloy_core::{
-    AdsrDefinition, CompileContext, GeneratorDefinition, InstrumentDefinition, InstrumentProcessor,
-    LfoDefinition, LfoWaveform, ModulationCurve, ModulationDefinition, ModulationDepthDefinition,
-    ModulationRouteDefinition, ModulationSourceDefinition, OperatorAlgorithm, OperatorDefinition,
-    OperatorModulationDefinition, OperatorModulationMode, OversamplingModeDefinition, ProcessEvent,
-    ProcessEventKind, ProcessSpec, RenderRequest, ScheduledEvent, UnisonDefinition,
-    compile_instrument, render_instrument,
+use sonalloy_core::{CompileContext, RenderRequest, compile_instrument, render_instrument};
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessEvent, ProcessEventKind, ProcessSpec, ScheduledEvent,
+};
+use sonalloy_schema::definition::{
+    AdsrDefinition, GeneratorDefinition, InstrumentDefinition, LfoDefinition, LfoWaveform,
+    ModulationCurve, ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition,
+    ModulationSourceDefinition, OperatorAlgorithm, OperatorDefinition,
+    OperatorModulationDefinition, OperatorModulationMode, OversamplingModeDefinition,
+    UnisonDefinition,
 };
 
 fn base_definition() -> InstrumentDefinition {
@@ -17,10 +20,10 @@ fn base_definition() -> InstrumentDefinition {
     let mut definition: InstrumentDefinition =
         serde_json::from_str(&std::fs::read_to_string(path).expect("reference Definition exists"))
             .expect("reference Definition parses");
-    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+    if let sonalloy_schema::definition::PerformanceDefinition::Polyphonic { headroom, .. } =
         &mut definition.performance
     {
-        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+        *headroom = sonalloy_schema::definition::PolyphonyHeadroomMode::None;
     }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
@@ -28,9 +31,9 @@ fn base_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.05,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -65,9 +68,9 @@ fn operator_definition(
         decay_seconds: 0.15,
         sustain_level: 1.0,
         release_seconds: 0.02,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -98,7 +101,7 @@ fn operator_definition(
             mode,
             algorithm,
             operators,
-            phase_mode: sonalloy_core::PhaseMode::Reset,
+            phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
             unison,
             oversampling: OversamplingModeDefinition::X2,
         });
@@ -108,7 +111,7 @@ fn operator_definition(
 fn compile(
     definition: &InstrumentDefinition,
     block_size: usize,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     let result = compile_instrument(
         definition,
         &CompileContext {
@@ -117,10 +120,9 @@ fn compile(
         },
     );
     assert!(
-        result
-            .diagnostics
-            .iter()
-            .all(|diagnostic| { diagnostic.severity != sonalloy_core::DiagnosticSeverity::Error }),
+        result.diagnostics.iter().all(|diagnostic| {
+            diagnostic.severity != sonalloy_schema::diagnostics::DiagnosticSeverity::Error
+        }),
         "operator definition must compile: {:?}",
         result.diagnostics
     );
@@ -201,7 +203,7 @@ fn all_algorithms_compile_with_fixed_topology_and_render() {
     for algorithm in algorithms {
         let definition = operator_definition(OperatorModulationMode::Phase, algorithm, None);
         let compiled = compile(&definition, 257);
-        let sonalloy_core::compiler::CompiledGenerator::OperatorModulation(operator) =
+        let sonalloy_runtime::ir::CompiledGenerator::OperatorModulation(operator) =
             &compiled.layers[0].generator
         else {
             panic!("definition must compile to Operator Modulation");
@@ -241,7 +243,7 @@ fn modes_have_distinct_finite_audio_and_mode_specific_limits() {
     for mode in modes {
         let definition = operator_definition(mode, OperatorAlgorithm::Stack4, None);
         let compiled = compile(&definition, 257);
-        let sonalloy_core::compiler::CompiledGenerator::OperatorModulation(operator) =
+        let sonalloy_runtime::ir::CompiledGenerator::OperatorModulation(operator) =
             &compiled.layers[0].generator
         else {
             panic!("definition must compile to Operator Modulation");
@@ -384,19 +386,19 @@ fn modulation_route_reaches_operator_index_parameter() {
         sources: vec![ModulationSourceDefinition::Lfo(LfoDefinition {
             id: "index_lfo".to_owned(),
             waveform: LfoWaveform::Sine,
-            rate: sonalloy_core::ModulationRateDefinition {
+            rate: sonalloy_schema::definition::ModulationRateDefinition {
                 value: 4.0,
-                unit: sonalloy_core::ModulationRateUnit::PerSecond,
+                unit: sonalloy_schema::definition::ModulationRateUnit::PerSecond,
             },
             phase: 0.0,
-            phase_mode: sonalloy_core::LfoPhaseMode::Reset,
+            phase_mode: sonalloy_schema::definition::LfoPhaseMode::Reset,
         })],
         routes: vec![ModulationRouteDefinition {
             source: "index_lfo".to_owned(),
             target: "layer.body.generator.operator.2.modulation_amount".to_owned(),
             depth: ModulationDepthDefinition {
                 value: 2.0,
-                unit: sonalloy_core::ModulationUnit::Index,
+                unit: sonalloy_schema::parameter::ModulationUnit::Index,
             },
             curve: ModulationCurve::Linear,
             depth_control: None,
@@ -457,18 +459,19 @@ fn operator_envelope_note_off_and_voice_stealing_reset_state() {
             decay_seconds: 0.01,
             sustain_level: 0.0,
             release_seconds: 0.01,
-            attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-            decay_curve: sonalloy_core::AdsrCurve::Exponential,
-            release_curve: sonalloy_core::AdsrCurve::Exponential,
+            attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+            decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+            release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
             decay_depth_db: 60.0,
             declick: true,
         };
     }
-    definition.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
+    definition.performance = sonalloy_schema::definition::PerformanceDefinition::Polyphonic {
         polyphony: 1,
-        voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
+        voice_stealing:
+            sonalloy_schema::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
-        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
+        headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
     };
     let events = [
         note_on(),
@@ -503,20 +506,20 @@ fn operator_envelope_note_off_and_voice_stealing_reset_state() {
             velocity: 110,
         },
     }];
-    let process_once = |runtime: &mut sonalloy_core::runtime::InstrumentRuntime| {
+    let process_once = |runtime: &mut sonalloy_runtime::InstrumentRuntime| {
         let mut left = [0.0_f32; 64];
         let mut right = [0.0_f32; 64];
         let mut output: [&mut [f32]; 2] = [&mut left, &mut right];
         runtime
-            .process(sonalloy_core::ProcessBlock {
+            .process(sonalloy_runtime::process::ProcessBlock {
                 frames: 64,
-                context: sonalloy_core::ProcessContext {
+                context: sonalloy_runtime::process::ProcessContext {
                     absolute_frame: 0,
                     tempo_bpm: 120.0,
                     beat_position: 0.0,
                     bar_position: 0.0,
-                    time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                    transport_state: sonalloy_core::TransportState::Playing,
+                    time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                    transport_state: sonalloy_runtime::process::TransportState::Playing,
                 },
                 events: &reset_events,
                 input: &[],
@@ -548,7 +551,7 @@ fn unison_produces_stereo_output_and_feedback_stays_finite() {
         Some(UnisonDefinition {
             voices: 4,
             detune_cents: 18.0,
-            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
+            detune_curve: sonalloy_schema::definition::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.9,
             phase_spread: 0.5,
         }),
@@ -556,7 +559,7 @@ fn unison_produces_stereo_output_and_feedback_stays_finite() {
     let compiled = compile(&definition, 257);
     assert_eq!(
         compiled.layers[0].generator.output_mode(),
-        sonalloy_core::compiler::GeneratorOutputMode::Stereo
+        sonalloy_runtime::ir::GeneratorOutputMode::Stereo
     );
     let audio = render(&definition, 257, 2_048, &[note_on()]);
     assert_finite_and_audible(&audio);
