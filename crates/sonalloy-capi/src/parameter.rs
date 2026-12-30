@@ -72,7 +72,7 @@ fn parameter_handle(
     if compiled.is_null() {
         return Err(SonalloyResult::InvalidArgument);
     }
-    Ok(sonalloy_schema::parameter::ParameterHandle::from_index(
+    Ok(sonalloy_schema::parameter::ParameterHandle::new(
         value as usize,
     ))
 }

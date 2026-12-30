@@ -22,12 +22,6 @@ impl ParameterHandle {
         Self(index)
     }
 
-    /// Construct a handle from its dense catalog index.
-    #[must_use]
-    pub const fn from_index(index: usize) -> Self {
-        Self(index)
-    }
-
     /// Return the dense catalog index.
     #[must_use]
     pub const fn index(self) -> usize {

@@ -40,30 +40,6 @@ pub(crate) struct EventInspection {
     pub(crate) distinct_parameter_ids: Vec<String>,
     pub(crate) musical_duration_seconds: f64,
 }
-#[cfg(test)]
-pub(crate) fn default_pattern() -> PerformanceEvents {
-    PerformanceEvents {
-        name: None,
-        ticks_per_beat: 480,
-        length_ticks: 1_920,
-        tempo_changes: vec![TempoChange {
-            tick: 0,
-            bpm: 120.0,
-        }],
-        time_signature_changes: vec![MeterChange {
-            tick: 0,
-            numerator: 4,
-            denominator: 4,
-        }],
-        events: vec![MusicalEvent::Note {
-            tick: 0,
-            duration_ticks: 480,
-            note: 60,
-            velocity: 100,
-        }],
-    }
-}
-
 pub(crate) fn validate(pattern: &PerformanceEvents) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     if pattern.ticks_per_beat == 0 || pattern.ticks_per_beat > 32_767 {
@@ -677,7 +653,7 @@ fn sustained_at_cut(pattern: &PerformanceEvents, note_end: u64, start: u64) -> b
 
 #[cfg(test)]
 mod tests {
-    use super::default_pattern;
+    use crate::test_support::default_pattern;
 
     #[test]
     fn section_selection_preserves_sustain_bend_and_normalized_ramp_state() {

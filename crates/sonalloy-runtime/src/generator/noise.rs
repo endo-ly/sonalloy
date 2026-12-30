@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn colors_produce_finite_bounded_samples() {
+    fn colors_produce_finite_samples() {
         for color in [NoiseColor::White, NoiseColor::Pink, NoiseColor::Brown] {
             let mut stream = NoiseStream::new(42);
             let samples: Vec<_> = (0..4096).map(|_| stream.next(color, 0.997, 25.0)).collect();

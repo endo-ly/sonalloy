@@ -1186,7 +1186,7 @@ fn stale_revision_is_ignored_but_current_invalid_handle_is_fatal() {
             sample_offset: 0,
             kind: ProcessEventKind::ParameterChange {
                 catalog_revision: second.parameter_catalog_revision(),
-                parameter: sonalloy_schema::parameter::ParameterHandle::from_index(usize::MAX),
+                parameter: sonalloy_schema::parameter::ParameterHandle::new(usize::MAX),
                 normalized: 0.5,
             },
         }],

@@ -11,7 +11,6 @@ mod metadata;
 mod modulation;
 mod processor;
 
-pub use generator::MAX_PARTIALS;
 pub use generator::*;
 use generator::{
     validate_additive, validate_adsr, validate_formant, validate_granular, validate_modal,
@@ -23,7 +22,6 @@ use metadata::validate_metadata;
 pub use metadata::*;
 pub use modulation::*;
 use modulation::{validate_macros, validate_modulation, validate_vectors};
-pub use processor::MAX_DELAY_TAPS;
 pub use processor::*;
 use processor::{ProcessorPlacement, validate_processor_chain, validate_processor_resource_limits};
 

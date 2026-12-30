@@ -565,7 +565,7 @@ fn export_event_kind(kind: ExportEventKind, channel: u8) -> TrackEventKind<'stat
 #[cfg(test)]
 mod tests {
     use super::{MusicalEvent, PerformanceEvents, PerformanceMidiEventKind, midi_events};
-    use crate::performance::events::default_pattern;
+    use crate::test_support::default_pattern;
 
     #[test]
     fn same_tick_midi_events_use_core_priority() {

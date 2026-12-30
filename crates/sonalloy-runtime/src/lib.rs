@@ -41,8 +41,6 @@ pub mod test_internal {
     pub use crate::instrument::{QUANTUM_FRAMES, RuntimeGeneration, SUB_QUANTUM_FRAMES};
     pub use crate::modulation::ValueSpan;
     pub use crate::processor::{LimiterRuntime, ProcessorTargetSpan, ReverbRuntime};
-    pub use crate::smoothing::{ExponentialSmoother, ParameterSmoother};
-    pub use crate::voice::{PreparedLayerSelection, VoiceRuntime, VoiceState};
 }
 
 impl CompiledInstrument {

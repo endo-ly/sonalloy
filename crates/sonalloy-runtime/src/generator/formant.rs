@@ -285,7 +285,6 @@ mod tests {
         FORMANT_COUNT, FormantRuntime, alias_fade, cascade_envelope, geometric_lerp, profile_pair,
         schroeder_phases,
     };
-    use crate::dsp::db_to_linear;
     use crate::ir::{
         CompiledFormant, CompiledFormantBand, CompiledFormantParameters, CompiledFormantProfile,
         build_sine_table,
@@ -367,9 +366,8 @@ mod tests {
     }
 
     #[test]
-    fn profile_interpolation_uses_log_frequency_and_linear_gain() {
+    fn profile_frequency_interpolation_is_geometric() {
         assert!((geometric_lerp(100.0, 400.0, 0.5) - 200.0).abs() < 1.0e-4);
-        assert!(db_to_linear(-6.0).is_finite());
     }
 
     #[test]

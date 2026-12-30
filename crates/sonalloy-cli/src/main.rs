@@ -5,6 +5,8 @@ mod output;
 mod performance;
 mod realtime;
 mod score;
+#[cfg(test)]
+mod test_support;
 
 use std::process::ExitCode;
 

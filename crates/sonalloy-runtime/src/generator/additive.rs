@@ -224,6 +224,13 @@ mod tests {
 
     #[test]
     fn inharmonicity_shifts_higher_partials_only() {
-        assert!(effective_ratio(2.0, INHARMONICITY_MAX).expect("ratio is finite") > 2.0);
+        let fundamental = effective_ratio(1.0, INHARMONICITY_MAX).expect("fundamental ratio");
+        assert!((fundamental - 1.0).abs() < f32::EPSILON);
+
+        let harmonic = effective_ratio(2.0, 0.0).expect("harmonic ratio");
+        assert!((harmonic - 2.0).abs() < f32::EPSILON);
+
+        let shifted = effective_ratio(2.0, INHARMONICITY_MAX).expect("inharmonic ratio");
+        assert!(shifted > 2.0);
     }
 }

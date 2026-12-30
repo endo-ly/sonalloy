@@ -289,7 +289,7 @@ pub(super) fn compile_modulation(
     }
     unresolved_routes.sort_by_key(|(target, _)| *target);
     let mut routes = Vec::with_capacity(unresolved_routes.len());
-    let mut route_ranges = vec![RouteRange { start: 0, len: 0 }; catalog.len()];
+    let mut route_ranges = vec![RouteRange { start: 0, len: 0 }; catalog.parameters().len()];
     let mut index = 0;
     while index < unresolved_routes.len() {
         let target = unresolved_routes[index].0;

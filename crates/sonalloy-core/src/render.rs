@@ -126,29 +126,6 @@ impl MusicalTimeMap {
         }])
     }
 
-    /// Return the musical-time changes in absolute-frame order.
-    #[must_use]
-    pub fn changes(&self) -> &[MusicalTimeChange] {
-        &self.changes
-    }
-
-    #[cfg(test)]
-    fn tempo_at(&self, absolute_frame: u64) -> f64 {
-        let index = self
-            .changes
-            .partition_point(|change| change.absolute_frame <= absolute_frame)
-            .saturating_sub(1);
-        self.changes[index].tempo_bpm
-    }
-
-    #[cfg(test)]
-    fn next_change_after(&self, absolute_frame: u64) -> Option<u64> {
-        self.changes
-            .iter()
-            .find(|change| change.absolute_frame > absolute_frame)
-            .map(|change| change.absolute_frame)
-    }
-
     /// Prepare musical positions for one render sample rate.
     ///
     /// # Errors
@@ -1006,29 +983,6 @@ mod tests {
             MusicalTimeMap::constant(f64::NAN),
             Err(RenderError::InvalidTempo)
         );
-    }
-
-    #[test]
-    fn musical_time_map_exposes_the_tempo_at_each_boundary() {
-        let map = MusicalTimeMap::new(vec![
-            MusicalTimeChange {
-                absolute_frame: 0,
-                tempo_bpm: 120.0,
-                time_signature: DEFAULT_TIME_SIGNATURE,
-            },
-            MusicalTimeChange {
-                absolute_frame: 32,
-                tempo_bpm: 90.0,
-                time_signature: DEFAULT_TIME_SIGNATURE,
-            },
-        ])
-        .expect("tempo map");
-        assert_eq!(map.changes().len(), 2);
-        assert!((map.tempo_at(0) - 120.0).abs() < f64::EPSILON);
-        assert!((map.tempo_at(31) - 120.0).abs() < f64::EPSILON);
-        assert!((map.tempo_at(32) - 90.0).abs() < f64::EPSILON);
-        assert_eq!(map.next_change_after(0), Some(32));
-        assert_eq!(map.next_change_after(32), None);
     }
 
     #[test]

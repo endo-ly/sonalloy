@@ -489,7 +489,7 @@ mod tests {
     use sonalloy_schema::definition::InstrumentDefinition;
 
     use super::compile;
-    use crate::performance::events::default_pattern;
+    use crate::test_support::default_pattern;
 
     #[test]
     fn pattern_compile_preserves_musical_positions_across_sample_rates() {

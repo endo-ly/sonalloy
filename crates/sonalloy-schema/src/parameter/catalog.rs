@@ -94,18 +94,6 @@ impl ParameterCatalog {
     pub fn revision(&self) -> super::ParameterCatalogRevision {
         self.revision
     }
-
-    /// Return the number of descriptors in the catalog.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.descriptors.len()
-    }
-
-    /// Return whether the catalog contains no descriptors.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.descriptors.is_empty()
-    }
 }
 
 fn catalog_revision(descriptors: &[ParameterDescriptor]) -> super::ParameterCatalogRevision {

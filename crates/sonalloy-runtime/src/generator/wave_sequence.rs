@@ -675,9 +675,12 @@ mod tests {
 
     #[test]
     fn sequence_duration_uses_current_tempo_for_beats() {
-        let seconds =
-            duration_seconds(CompiledWaveSequenceDuration::Beats(2.0), 120.0).expect("duration");
-        assert!((seconds - 1.0).abs() < f64::EPSILON);
+        let slow = duration_seconds(CompiledWaveSequenceDuration::Beats(2.0), 60.0)
+            .expect("slow duration");
+        let fast = duration_seconds(CompiledWaveSequenceDuration::Beats(2.0), 120.0)
+            .expect("fast duration");
+        assert!((slow - 2.0).abs() < f64::EPSILON);
+        assert!((fast - 1.0).abs() < f64::EPSILON);
     }
 
     #[test]
