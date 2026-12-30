@@ -1,9 +1,9 @@
-pub mod analysis;
-pub mod asset;
-pub mod compiler;
+mod analysis;
+mod asset;
+mod compiler;
 mod correlation;
-pub mod diagnostics;
-pub mod render;
+mod diagnostics;
+mod render;
 
 pub use analysis::{
     ActivityAnalysis, AudioAnalysis, AudioAnalysisError, AudioAnalysisOptions, ContinuityAnalysis,
@@ -15,7 +15,7 @@ pub use asset::{
     read_audio_file_metadata,
 };
 pub use compiler::{CompileContext, CompileResult, compile_instrument};
-pub use diagnostics::{from_process_error, from_render_error};
+pub use diagnostics::from_render_error;
 pub use render::{
     DEFAULT_TEMPO_BPM, LayerStem, MusicalTimeChange, MusicalTimeMap, OfflineRender,
     OfflineRenderOutput, PreparedMusicalTimeMap, RenderError, RenderObservation, RenderRequest,

@@ -16,7 +16,7 @@ use crate::trace::{TraceObservation, TraceSignalKind};
 use sonalloy_schema::parameter::{ParameterCatalogRevision, ParameterHandle};
 
 /// Maximum number of live voice generations retained by one runtime.
-pub const MAX_LIVE_GENERATIONS: usize = 8;
+pub(crate) const MAX_LIVE_GENERATIONS: usize = 8;
 
 const MAX_RETIRED_GENERATIONS: usize = MAX_LIVE_GENERATIONS - 1;
 const MAX_RECLAIMABLE_RESOURCES: usize = MAX_LIVE_GENERATIONS * 2;
@@ -168,12 +168,6 @@ impl PreparedInstrumentUpdate {
             generation: Some(generation),
             spec,
         })
-    }
-
-    /// Return the candidate compiled instrument.
-    #[must_use]
-    pub fn compiled(&self) -> Option<&Arc<CompiledInstrument>> {
-        self.generation.as_ref().map(RuntimeGeneration::compiled)
     }
 
     /// Return whether the update has been consumed by a successful publish.

@@ -7,7 +7,7 @@ use crate::process::ProcessContext;
 use crate::{InstrumentRuntime, TracedVoice};
 
 /// Maximum number of values retained by one series trace.
-pub const MAX_TRACE_SERIES_VALUES: usize = 10_000_000;
+const MAX_TRACE_SERIES_VALUES: usize = 10_000_000;
 
 /// Columnar values of selected signals over a whole render.
 #[derive(Debug, Clone, PartialEq)]

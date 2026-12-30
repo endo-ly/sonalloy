@@ -3,17 +3,6 @@ use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticContext
 use crate::render::RenderError;
 use sonalloy_runtime::process::ProcessError;
 
-/// Convert a process failure to a frontend diagnostic.
-#[must_use]
-pub fn from_process_error(error: &ProcessError) -> Diagnostic {
-    let code = match error {
-        ProcessError::DspFailure { .. } => DiagnosticCode::DspError,
-        ProcessError::StretchRatioOutOfRange { .. } => DiagnosticCode::InvalidStretchRatio,
-        _ => DiagnosticCode::ProcessError,
-    };
-    Diagnostic::error(code, error.to_string())
-}
-
 /// Convert a render failure to a frontend diagnostic.
 #[must_use]
 pub fn from_render_error(error: &RenderError) -> Diagnostic {
@@ -47,16 +36,13 @@ pub fn from_render_error(error: &RenderError) -> Diagnostic {
 
 #[cfg(test)]
 mod tests {
-    use super::{from_process_error, from_render_error};
+    use super::from_render_error;
     use crate::render::RenderError;
     use sonalloy_runtime::process::ProcessError;
     use sonalloy_schema::diagnostics::DiagnosticCode;
 
     #[test]
-    fn runtime_stretch_range_errors_use_the_stretch_code() {
-        let process = from_process_error(&ProcessError::StretchRatioOutOfRange { ratio: 2.5 });
-        assert_eq!(process.code, DiagnosticCode::InvalidStretchRatio);
-
+    fn render_stretch_range_errors_use_the_stretch_code() {
         let render = from_render_error(&RenderError::ProcessAt {
             error: ProcessError::StretchRatioOutOfRange { ratio: 2.5 },
             block_start_frame: 12,

@@ -129,7 +129,7 @@ impl CompiledInstrument {
 
     /// Return the effective maximum for one parameter handle.
     #[must_use]
-    pub fn effective_parameter_maximum(&self, handle: ParameterHandle) -> Option<f32> {
+    pub(crate) fn effective_parameter_maximum(&self, handle: ParameterHandle) -> Option<f32> {
         self.effective_parameter_maxima.get(handle.index()).copied()
     }
 
@@ -141,7 +141,7 @@ impl CompiledInstrument {
 
     /// Return the route slice for one target handle when present.
     #[must_use]
-    pub fn routes_for_checked(&self, handle: ParameterHandle) -> Option<&[CompiledRoute]> {
+    pub(crate) fn routes_for_checked(&self, handle: ParameterHandle) -> Option<&[CompiledRoute]> {
         let range = self.route_ranges.get(handle.index())?;
         let end = range.start.checked_add(range.len)?;
         self.routes.get(range.start..end)
@@ -325,12 +325,12 @@ pub fn source_id_hash(source_id: &str) -> u64 {
 
 /// Convert cents to a frequency ratio.
 #[must_use]
-pub fn cents_to_ratio(cents: f32) -> f32 {
+pub(crate) fn cents_to_ratio(cents: f32) -> f32 {
     2.0_f32.powf(cents / 1200.0)
 }
 
 /// Convert a MIDI note and tuning ratio to frequency in Hz.
 #[must_use]
-pub fn midi_note_frequency(note_number: u8, tuning_ratio: f32) -> f32 {
+pub(crate) fn midi_note_frequency(note_number: u8, tuning_ratio: f32) -> f32 {
     440.0 * 2.0_f32.powf((f32::from(note_number) - 69.0) / 12.0) * tuning_ratio
 }

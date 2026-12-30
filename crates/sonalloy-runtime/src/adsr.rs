@@ -5,7 +5,7 @@ use sonalloy_schema::definition::AdsrCurve;
 
 /// Runtime state of one ADSR envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdsrState {
+pub(crate) enum AdsrState {
     /// No note is sounding.
     Idle,
     /// Rising toward full level.

@@ -33,18 +33,6 @@ impl SineRuntime {
             state: RuntimeState::Unprepared,
         })
     }
-
-    /// Return the frequency used by this runtime.
-    #[must_use]
-    pub fn frequency_hz(&self) -> f32 {
-        self.frequency_hz
-    }
-
-    /// Return the number of frames processed since preparation or reset.
-    #[must_use]
-    pub fn absolute_frame(&self) -> u64 {
-        self.absolute_frame
-    }
 }
 
 impl InstrumentProcessor for SineRuntime {
@@ -242,9 +230,9 @@ mod tests {
                 output: &mut output,
             })
             .expect("first process");
-        assert_eq!(runtime.absolute_frame(), 128);
+        assert_eq!(runtime.absolute_frame, 128);
         runtime.reset().expect("runtime reset");
-        assert_eq!(runtime.absolute_frame(), 0);
+        assert_eq!(runtime.absolute_frame, 0);
         let mut reset_output: [&mut [f32]; 2] = [&mut second_left, &mut second_right];
         runtime
             .process(ProcessBlock {
@@ -430,7 +418,7 @@ mod tests {
                 output: &mut output,
             })
             .expect("runtime process");
-        assert_eq!(runtime.absolute_frame(), 64);
+        assert_eq!(runtime.absolute_frame, 64);
         assert!((left[64] - 123.0).abs() < f32::EPSILON);
         assert!((left[65] - 124.0).abs() < f32::EPSILON);
         assert!((right[64] - 125.0).abs() < f32::EPSILON);
@@ -462,7 +450,7 @@ mod tests {
                 output: &mut output,
             })
             .expect("zero-frame process");
-        assert_eq!(runtime.absolute_frame(), 0);
+        assert_eq!(runtime.absolute_frame, 0);
         assert!(
             left.iter()
                 .all(|sample| (*sample - 1.0).abs() < f32::EPSILON)

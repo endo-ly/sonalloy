@@ -28,9 +28,6 @@ use processor::{ProcessorPlacement, validate_processor_chain, validate_processor
 /// The Definition schema accepted by the compiler.
 pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
-/// Stable identifier assigned to a layer.
-pub type LayerId = String;
-
 /// JSON source model for an instrument.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -200,7 +197,7 @@ pub enum PolyphonyHeadroomMode {
 #[serde(deny_unknown_fields)]
 pub struct LayerDefinition {
     /// Stable layer identifier.
-    pub id: LayerId,
+    pub id: String,
     /// Whether this layer participates in the compiled instrument.
     pub enabled: bool,
     /// Key and velocity trigger conditions.

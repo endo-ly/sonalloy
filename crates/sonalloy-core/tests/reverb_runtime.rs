@@ -8,7 +8,7 @@ mod reverb_tests {
     use std::path::PathBuf;
 
     use crate::support::definition;
-    use sonalloy_core::compiler::{CompileContext, compile_instrument};
+    use sonalloy_core::{CompileContext, compile_instrument};
     use sonalloy_runtime::ir::{CompiledProcessorKind, CompiledReverbProcessor};
     use sonalloy_runtime::process::ProcessSpec;
     use sonalloy_runtime::test_internal::ReverbRuntime;

@@ -9,7 +9,7 @@ use super::processor::ProcessorTargetSpan;
 
 /// How a value moves between the endpoints of a render span.
 #[derive(Debug, Clone, Copy)]
-pub enum ValueInterpolation {
+enum ValueInterpolation {
     /// Linear in the span's own units.
     Linear,
     /// Geometric in the span's own units, matching log-scaled parameters.
@@ -106,7 +106,7 @@ mod contract_tests {
 
 /// Shape one normalized source value before applying a route depth.
 #[must_use]
-pub fn curve_value(value: f32, curve: ModulationCurve) -> f32 {
+pub(crate) fn curve_value(value: f32, curve: ModulationCurve) -> f32 {
     match curve {
         ModulationCurve::Linear => value,
         ModulationCurve::SmoothStep => {

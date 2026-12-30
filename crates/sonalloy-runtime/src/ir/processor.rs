@@ -591,7 +591,7 @@ impl CompiledTptHpf {
 
     /// Return the filter coefficients.
     #[must_use]
-    pub fn coefficients(&self) -> &SvfCoefficients {
+    pub(crate) fn coefficients(&self) -> &SvfCoefficients {
         &self.coefficients
     }
 }

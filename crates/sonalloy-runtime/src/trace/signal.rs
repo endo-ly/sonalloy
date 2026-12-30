@@ -117,7 +117,7 @@ impl CompiledInstrument {
     ///
     /// Panics when the signal was resolved from another instrument.
     #[must_use]
-    pub fn trace_signal_descriptor(&self, signal: TraceSignal) -> TraceSignalDescriptor {
+    pub(crate) fn trace_signal_descriptor(&self, signal: TraceSignal) -> TraceSignalDescriptor {
         let (id, unit, scope) = match signal.0 {
             TraceSignalKind::Parameter(handle) => {
                 let descriptor = self

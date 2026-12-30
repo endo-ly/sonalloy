@@ -9,9 +9,9 @@ use thiserror::Error;
 use crate::audio::{PreparedAudio, PreparedAudioChannels, SampleMetadata};
 
 /// FFT sizes supported by the spectral generator.
-pub const SPECTRAL_FFT_SIZES: [usize; 3] = [1024, 2048, 4096];
+pub(crate) const SPECTRAL_FFT_SIZES: [usize; 3] = [1024, 2048, 4096];
 /// Maximum prepared spectral storage for one source asset.
-pub const MAX_PREPARED_SPECTRAL_BYTES_PER_ASSET: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_PREPARED_SPECTRAL_BYTES_PER_ASSET: usize = 64 * 1024 * 1024;
 
 /// Prepared STFT data shared by every voice using one spectral source.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,13 +21,13 @@ pub struct PreparedSpectralAsset {
     /// Number of source channels.
     pub channels: usize,
     /// Number of frames in the prepared source before spectral padding.
-    pub source_frames: usize,
+    pub(crate) source_frames: usize,
     /// Source metadata retained for inspection.
     pub source_metadata: SampleMetadata,
     /// FFT size used for analysis.
-    pub fft_size: usize,
+    pub(crate) fft_size: usize,
     /// Fixed synthesis hop size.
-    pub hop_size: usize,
+    pub(crate) hop_size: usize,
     /// Number of non-negative-frequency bins.
     pub bin_count: usize,
     /// Number of padded STFT frames.
@@ -41,7 +41,7 @@ pub struct PreparedSpectralAsset {
     /// Contiguous channel-major instantaneous-frequency storage.
     pub instantaneous_frequencies_hz: Arc<[f32]>,
     /// Per-frame transient onset flag (true = reset analysis phase).
-    pub transient_flags: Box<[bool]>,
+    pub(crate) transient_flags: Box<[bool]>,
     /// Bytes occupied by the prepared spectral arrays.
     pub prepared_bytes: usize,
 }
@@ -49,7 +49,7 @@ pub struct PreparedSpectralAsset {
 impl PreparedSpectralAsset {
     /// Return the flat storage index for one channel, frame, and bin.
     #[must_use]
-    pub fn index(&self, channel: usize, frame: usize, bin: usize) -> Option<usize> {
+    pub(crate) fn index(&self, channel: usize, frame: usize, bin: usize) -> Option<usize> {
         channel
             .checked_mul(self.spectral_frame_count)?
             .checked_add(frame)?
@@ -59,7 +59,7 @@ impl PreparedSpectralAsset {
 
     /// Check that the prepared arrays match the declared spectral layout.
     #[must_use]
-    pub fn check_layout(&self) -> bool {
+    pub(crate) fn check_layout(&self) -> bool {
         let Some(cell_count) = self
             .channels
             .checked_mul(self.spectral_frame_count)
@@ -134,31 +134,31 @@ impl SpectralSynthesisPlan {
 
     /// Return the FFT size.
     #[must_use]
-    pub fn fft_size(&self) -> usize {
+    pub(crate) fn fft_size(&self) -> usize {
         self.fft_size
     }
 
     /// Return the synthesis hop size.
     #[must_use]
-    pub fn hop_size(&self) -> usize {
+    pub(crate) fn hop_size(&self) -> usize {
         self.fft_size / 4
     }
 
     /// Return the number of non-negative-frequency bins.
     #[must_use]
-    pub fn bin_count(&self) -> usize {
+    pub(crate) fn bin_count(&self) -> usize {
         self.fft_size / 2 + 1
     }
 
     /// Return the required inverse FFT scratch length.
     #[must_use]
-    pub fn inverse_scratch_len(&self) -> usize {
+    pub(crate) fn inverse_scratch_len(&self) -> usize {
         self.inverse.get_scratch_len()
     }
 
     /// Return the normalized synthesis window.
     #[must_use]
-    pub fn synthesis_window(&self) -> &[f32] {
+    pub(crate) fn synthesis_window(&self) -> &[f32] {
         &self.synthesis_window
     }
 
@@ -167,7 +167,7 @@ impl SpectralSynthesisPlan {
     /// # Errors
     ///
     /// Returns an error when the FFT buffers do not match the plan.
-    pub fn inverse(
+    pub(crate) fn inverse(
         &self,
         input: &mut [Complex<f32>],
         output: &mut [f32],
@@ -196,7 +196,6 @@ pub enum SpectralPreparationError {
 
 /// Prepare one decoded and sample-rate-converted audio asset for spectral processing.
 #[allow(clippy::too_many_lines)]
-/// Prepare one decoded and sample-rate-converted audio asset for spectral processing.
 ///
 /// # Errors
 ///
@@ -498,7 +497,7 @@ pub fn spectral_hop_size(fft_size: usize) -> Result<usize, SpectralPreparationEr
 
 /// Build the periodic Hann analysis window.
 #[must_use]
-pub fn build_analysis_window(fft_size: usize) -> Vec<f32> {
+pub(crate) fn build_analysis_window(fft_size: usize) -> Vec<f32> {
     #[allow(clippy::cast_precision_loss)]
     (0..fft_size)
         .map(|index| 0.5 - 0.5 * (TAU * index as f32 / fft_size as f32).cos())
@@ -507,7 +506,7 @@ pub fn build_analysis_window(fft_size: usize) -> Vec<f32> {
 
 /// Build the normalized overlap-add synthesis window.
 #[must_use]
-pub fn build_synthesis_window(fft_size: usize, hop_size: usize) -> Vec<f32> {
+pub(crate) fn build_synthesis_window(fft_size: usize, hop_size: usize) -> Vec<f32> {
     let analysis = build_analysis_window(fft_size);
     let mut overlap_power = vec![0.0_f32; fft_size];
     for shift in (0..fft_size).step_by(hop_size) {

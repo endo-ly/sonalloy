@@ -26,9 +26,9 @@ mod stem;
 mod voice;
 pub(crate) use instrument::TracedVoice;
 pub use instrument::{
-    GenerationId, InstrumentRuntime, MAX_LIVE_GENERATIONS, PrepareUpdateError,
-    PreparedInstrumentUpdate, PublishError, PublishOutcome, ReactivationReason,
-    ReclaimableRuntimeResource, ReclaimableRuntimeResourceKind, RuntimeState,
+    GenerationId, InstrumentRuntime, PrepareUpdateError, PreparedInstrumentUpdate, PublishError,
+    PublishOutcome, ReactivationReason, ReclaimableRuntimeResource, ReclaimableRuntimeResourceKind,
+    RuntimeState,
 };
 pub use sine::SineRuntime;
 pub use voice::VoiceState;

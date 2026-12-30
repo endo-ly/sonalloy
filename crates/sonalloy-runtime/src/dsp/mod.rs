@@ -24,5 +24,4 @@ pub(crate) use scalar::{
     one_pole, smoothstep, splitmix64_finalizer, unit_f32,
 };
 pub use scalar::{db_to_linear, level_to_db};
-pub(crate) use svf::SvfFilter;
-pub use svf::{SvfCoefficients, SvfMode};
+pub(crate) use svf::{SvfCoefficients, SvfFilter, SvfMode};

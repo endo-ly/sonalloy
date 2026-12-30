@@ -6,7 +6,7 @@ pub struct GeneratorParameterSpec {
     /// Canonical parameter suffix.
     pub suffix: &'static str,
     /// Native parameter unit.
-    pub unit: ParameterUnit,
+    pub(crate) unit: ParameterUnit,
     /// Parameter scale.
     pub scale: ParameterScale,
     /// Minimum native value.
@@ -14,7 +14,7 @@ pub struct GeneratorParameterSpec {
     /// Maximum native value.
     pub max: f32,
     /// Smoothing time in seconds.
-    pub smoothing_seconds: f32,
+    pub(crate) smoothing_seconds: f32,
 }
 
 pub const ADDITIVE_MORPH: GeneratorParameterSpec = GeneratorParameterSpec {
@@ -368,8 +368,8 @@ pub const GRAIN_PAN_SPREAD: GeneratorParameterSpec = GeneratorParameterSpec {
     smoothing_seconds: 0.010,
 };
 
-pub const OPERATOR_PARAMETER_SMOOTHING_SECONDS: f32 = 0.005;
-pub const OPERATOR_PARAMETER_SUFFIXES: [&str; 5] =
+pub(crate) const OPERATOR_PARAMETER_SMOOTHING_SECONDS: f32 = 0.005;
+pub(crate) const OPERATOR_PARAMETER_SUFFIXES: [&str; 5] =
     ["ratio", "detune", "level", "modulation_amount", "feedback"];
 
 pub(crate) fn is_suffix(value: &str) -> bool {

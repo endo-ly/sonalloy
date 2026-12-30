@@ -329,7 +329,7 @@ impl ProcessBlock<'_> {
     ///
     /// Returns an error when the frame count, channel count, output lengths, or event offsets
     /// violate the process contract. Events with the same offset are applied in slice order.
-    pub fn validate_for(&self, spec: ProcessSpec) -> Result<(), ProcessError> {
+    pub(crate) fn validate_for(&self, spec: ProcessSpec) -> Result<(), ProcessError> {
         if !self.context.tempo_bpm.is_finite() || self.context.tempo_bpm <= 0.0 {
             return Err(ProcessError::InvalidTempo);
         }
@@ -708,7 +708,7 @@ pub trait InstrumentProcessor {
 }
 
 /// Clear the writable portion of all output channels.
-pub fn clear_output(output: &mut [&mut [f32]], frames: usize) {
+pub(crate) fn clear_output(output: &mut [&mut [f32]], frames: usize) {
     for channel in output {
         let writable_frames = frames.min(channel.len());
         channel[..writable_frames].fill(0.0);

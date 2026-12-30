@@ -1,6 +1,6 @@
 /// A fixed-rate scalar smoother used for pitch glide and linear parameter ramps.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Smoother {
+pub(crate) struct Smoother {
     start: f32,
     current: f32,
     target: f32,
@@ -35,7 +35,7 @@ impl Smoother {
     }
 
     /// Reset the smoother to one value.
-    pub fn reset(&mut self, value: f32) {
+    pub(crate) fn reset(&mut self, value: f32) {
         self.start = value;
         self.current = value;
         self.target = value;
@@ -57,12 +57,12 @@ impl Smoother {
 
     /// Return the current smoothed value.
     #[must_use]
-    pub fn current(&self) -> f32 {
+    pub(crate) fn current(&self) -> f32 {
         self.current
     }
 
     /// Advance the smoother and return the start and end values of the span.
-    pub fn span(&mut self, frames: usize) -> (f32, f32) {
+    pub(crate) fn span(&mut self, frames: usize) -> (f32, f32) {
         let start = self.current;
         if frames == 0 {
             return (start, start);

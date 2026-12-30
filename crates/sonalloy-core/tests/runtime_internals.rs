@@ -10,7 +10,7 @@ mod instrument_tests {
     use std::sync::Arc;
 
     use crate::support::definition;
-    use sonalloy_core::compiler::{CompileContext, compile_instrument};
+    use sonalloy_core::{CompileContext, compile_instrument};
     use sonalloy_runtime::ir::CompiledInstrument;
     use sonalloy_runtime::process::{
         InstrumentProcessor, ProcessBlock, ProcessContext, ProcessError, ProcessEvent,
@@ -3657,7 +3657,7 @@ mod event_tests {
 mod lifecycle_tests {
     use std::sync::Arc;
 
-    use sonalloy_core::compiler::{CompileContext, compile_instrument};
+    use sonalloy_core::{CompileContext, compile_instrument};
     use sonalloy_runtime::InstrumentRuntime;
     use sonalloy_runtime::process::{
         DEFAULT_TIME_SIGNATURE, InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEvent,
@@ -3838,7 +3838,7 @@ mod limiter_true_peak {
 }
 
 mod processor_compilation_tests {
-    use sonalloy_core::compiler::{CompileContext, compile_instrument};
+    use sonalloy_core::{CompileContext, compile_instrument};
     use sonalloy_runtime::process::ProcessSpec;
     use sonalloy_schema::definition::{FlangerProcessorDefinition, ProcessorDefinition};
 

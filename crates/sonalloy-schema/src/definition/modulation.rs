@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AdsrCurve, LayerDefinition, LayerId, default_adsr_attack_curve, default_adsr_decay_depth_db,
+    AdsrCurve, LayerDefinition, default_adsr_attack_curve, default_adsr_decay_depth_db,
     default_adsr_declick, default_adsr_exponential_curve, validate_finite, validate_range,
 };
 use crate::diagnostics::{Diagnostic, DiagnosticCode};
@@ -243,9 +243,9 @@ pub enum VectorDefinition {
         /// Human-readable vector name.
         name: String,
         /// Layer at position zero.
-        layer_a: LayerId,
+        layer_a: String,
         /// Layer at position one.
-        layer_b: LayerId,
+        layer_b: String,
         /// Initial position.
         position: f32,
     },
@@ -256,13 +256,13 @@ pub enum VectorDefinition {
         /// Human-readable vector name.
         name: String,
         /// Top-left layer.
-        top_left: LayerId,
+        top_left: String,
         /// Top-right layer.
-        top_right: LayerId,
+        top_right: String,
         /// Bottom-left layer.
-        bottom_left: LayerId,
+        bottom_left: String,
         /// Bottom-right layer.
-        bottom_right: LayerId,
+        bottom_right: String,
         /// Initial horizontal position.
         x: f32,
         /// Initial vertical position.

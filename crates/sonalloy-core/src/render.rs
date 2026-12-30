@@ -35,7 +35,7 @@ impl RenderRequest {
     /// # Errors
     ///
     /// Returns an error when the sample rate, block size, or total frame count is invalid.
-    pub fn total_frames(self) -> Result<u64, RenderError> {
+    pub(crate) fn total_frames(self) -> Result<u64, RenderError> {
         if !self.sample_rate.is_finite() || self.sample_rate <= 0.0 {
             return Err(RenderError::InvalidSampleRate);
         }

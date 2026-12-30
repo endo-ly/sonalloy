@@ -323,7 +323,7 @@ pub fn global_processor_parameter_id(processor_id: &str, parameter: &str) -> Str
 
 /// Check the identifier grammar used by Definition components.
 #[must_use]
-pub fn is_component_id(value: &str) -> bool {
+pub(crate) fn is_component_id(value: &str) -> bool {
     if !(1..=64).contains(&value.len()) {
         return false;
     }
@@ -334,7 +334,7 @@ pub fn is_component_id(value: &str) -> bool {
 
 /// Check the canonical parameter identifier grammar used by modulation routes.
 #[must_use]
-pub fn is_parameter_id(value: &str) -> bool {
+pub(crate) fn is_parameter_id(value: &str) -> bool {
     let parts: Vec<_> = value.split('.').collect();
     match parts.as_slice() {
         ["layer", layer_id, parameter] => {

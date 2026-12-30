@@ -7,7 +7,7 @@ const MIN_Q: f64 = 0.1;
 /// Output selected from the state-variable filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Filter response mode of the state-variable filter.
-pub enum SvfMode {
+pub(crate) enum SvfMode {
     /// Low-pass output.
     LowPass,
     /// High-pass output.
@@ -23,7 +23,7 @@ pub enum SvfMode {
 /// Coefficients shared by every channel that uses the same cutoff and resonance.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 /// Coefficients of a state-variable filter.
-pub struct SvfCoefficients {
+pub(crate) struct SvfCoefficients {
     a1: f64,
     a2: f64,
     a3: f64,
@@ -38,7 +38,13 @@ impl SvfCoefficients {
     /// `gain_db` is only used by the peaking mode.
     /// Compute filter coefficients for a mode, cutoff, resonance, and drive.
     #[must_use]
-    pub fn compute(sample_rate: f64, mode: SvfMode, cutoff_hz: f32, q: f32, gain_db: f32) -> Self {
+    pub(crate) fn compute(
+        sample_rate: f64,
+        mode: SvfMode,
+        cutoff_hz: f32,
+        q: f32,
+        gain_db: f32,
+    ) -> Self {
         let max_cutoff = MAX_CUTOFF_RATIO * sample_rate;
         let cutoff = f64::from(cutoff_hz).clamp(MIN_CUTOFF_HZ.min(max_cutoff), max_cutoff);
         let q = f64::from(q).max(MIN_Q);

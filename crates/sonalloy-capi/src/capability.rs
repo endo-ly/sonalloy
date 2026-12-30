@@ -4,21 +4,21 @@ use crate::guard;
 use crate::types::SonalloyResult;
 
 /// Capability identifiers used by `sonalloy_has_capability`.
-pub mod capability_id {
+mod capability_id {
     /// Prepared runtime updates are supported.
-    pub const REALTIME_RUNTIME_UPDATE: u32 = 1;
+    pub(super) const REALTIME_RUNTIME_UPDATE: u32 = 1;
     /// External audio input is supported.
-    pub const EXTERNAL_AUDIO_INPUT: u32 = 2;
+    pub(super) const EXTERNAL_AUDIO_INPUT: u32 = 2;
     /// Transport context is supported.
-    pub const TRANSPORT_CONTEXT: u32 = 3;
+    pub(super) const TRANSPORT_CONTEXT: u32 = 3;
     /// Parameter catalog revisions are supported.
-    pub const PARAMETER_CATALOG_REVISION: u32 = 4;
+    pub(super) const PARAMETER_CATALOG_REVISION: u32 = 4;
     /// Per-note expression is not supported by this contract.
-    pub const NOTE_EXPRESSION: u32 = 5;
+    pub(super) const NOTE_EXPRESSION: u32 = 5;
     /// Runtime state serialization is not supported by this contract.
-    pub const STATE_SERIALIZATION: u32 = 6;
+    pub(super) const STATE_SERIALIZATION: u32 = 6;
     /// Neural backends are not supported by this contract.
-    pub const NEURAL_BACKEND: u32 = 7;
+    pub(super) const NEURAL_BACKEND: u32 = 7;
 }
 
 /// Query whether one public runtime capability is supported.

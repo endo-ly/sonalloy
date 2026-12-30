@@ -109,7 +109,7 @@ impl CompiledGenerator {
 
     /// Return whether the generator has the prepared data needed to sound.
     #[must_use]
-    pub fn is_available(&self) -> bool {
+    pub(crate) fn is_available(&self) -> bool {
         match self {
             Self::Oscillator(_)
             | Self::Noise(_)
@@ -884,7 +884,7 @@ pub enum CompiledSampleTime {
 impl CompiledSampleTime {
     /// Return whether this mode uses the native stretch backend.
     #[must_use]
-    pub const fn uses_stretch(self) -> bool {
+    pub(crate) const fn uses_stretch(self) -> bool {
         !matches!(self, Self::Resample)
     }
 
@@ -917,13 +917,16 @@ pub struct CompiledStretchLatency {
 impl CompiledStretchLatency {
     /// Return the measurement for one preset, or `None` when it is unused.
     #[must_use]
-    pub fn for_preset(self, preset: SampleStretchPreset) -> Option<CompiledStretchPresetLatency> {
+    pub(crate) fn for_preset(
+        self,
+        preset: SampleStretchPreset,
+    ) -> Option<CompiledStretchPresetLatency> {
         self.presets[preset.index()]
     }
 
     /// Return the largest prepared input latency.
     #[must_use]
-    pub fn max_input_frames(self) -> usize {
+    pub(crate) fn max_input_frames(self) -> usize {
         self.presets
             .iter()
             .flatten()
@@ -932,7 +935,7 @@ impl CompiledStretchLatency {
 
     /// Return the largest prepared output latency.
     #[must_use]
-    pub fn max_output_frames(self) -> usize {
+    pub(crate) fn max_output_frames(self) -> usize {
         self.presets
             .iter()
             .flatten()

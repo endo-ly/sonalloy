@@ -211,7 +211,12 @@ pub enum PreparedLayerSelection {
 }
 
 impl NoteRequest {
-    pub fn new(note_id: NoteId, note_number: u8, velocity: u8, started_at_frame: u64) -> Self {
+    pub(crate) fn new(
+        note_id: NoteId,
+        note_number: u8,
+        velocity: u8,
+        started_at_frame: u64,
+    ) -> Self {
         Self {
             note_id,
             note_number,
@@ -551,7 +556,7 @@ impl VoiceRuntime {
     /// # Errors
     ///
     /// Returns an error when the process spec or compiled configuration is invalid.
-    pub fn new(
+    pub(crate) fn new(
         compiled: &CompiledInstrument,
         spec: ProcessSpec,
         voice_slot: usize,
@@ -627,7 +632,7 @@ impl VoiceRuntime {
 
     /// Return the frame at which the current note started.
     #[must_use]
-    pub fn started_at_frame(&self) -> u64 {
+    pub(crate) fn started_at_frame(&self) -> u64 {
         self.started_at_frame
     }
 

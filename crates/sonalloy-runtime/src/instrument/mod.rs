@@ -30,9 +30,9 @@ pub(crate) use trace::TracedVoice;
 
 pub(super) use lifecycle::GLOBAL_DC_BLOCKER_CUTOFF_HZ;
 pub use lifecycle::{
-    GenerationId, InstrumentRuntime, MAX_LIVE_GENERATIONS, PrepareUpdateError,
-    PreparedInstrumentUpdate, PublishError, PublishOutcome, ReactivationReason,
-    ReclaimableRuntimeResource, ReclaimableRuntimeResourceKind, RuntimeState,
+    GenerationId, InstrumentRuntime, PrepareUpdateError, PreparedInstrumentUpdate, PublishError,
+    PublishOutcome, ReactivationReason, ReclaimableRuntimeResource, ReclaimableRuntimeResourceKind,
+    RuntimeState,
 };
 
 pub(crate) const CONTROL_SMOOTHING_TAU_SECONDS: f64 = 0.004;

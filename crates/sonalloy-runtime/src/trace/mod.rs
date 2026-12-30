@@ -47,7 +47,7 @@ pub use breakdown::{
     TraceParameterReport, TraceRoute, TraceVoice, TraceVoiceState,
 };
 use series::SeriesCollector;
-pub use series::{MAX_TRACE_SERIES_VALUES, SeriesVoice, SignalSeries, TraceSeries};
+pub use series::{SeriesVoice, SignalSeries, TraceSeries};
 pub(crate) use signal::TraceSignalKind;
 pub use signal::{TraceScope, TraceSignal, TraceSignalDescriptor, TraceSignalError};
 

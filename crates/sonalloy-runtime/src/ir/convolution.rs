@@ -2,16 +2,16 @@ use realfft::{RealFftPlanner, num_complex::Complex};
 
 use crate::audio::{PreparedConvolutionAsset, PreparedConvolutionChannels};
 
-pub const CONVOLUTION_DIRECT_TAPS: usize = 64;
+pub(crate) const CONVOLUTION_DIRECT_TAPS: usize = 64;
 pub const CONVOLUTION_LATENCY_FRAMES: usize = 0;
-pub const MAX_IR_SECONDS: f64 = 10.0;
-pub const CONVOLUTION_BLOCK_SIZES: [usize; 4] = [64, 256, 1_024, 4_096];
-pub const CONVOLUTION_IR_OFFSETS: [usize; 4] = [64, 256, 2_048, 16_384];
-pub const CONVOLUTION_MAX_PARTITIONS: [usize; 4] = [3, 7, 14, usize::MAX];
+pub(crate) const MAX_IR_SECONDS: f64 = 10.0;
+pub(crate) const CONVOLUTION_BLOCK_SIZES: [usize; 4] = [64, 256, 1_024, 4_096];
+pub(crate) const CONVOLUTION_IR_OFFSETS: [usize; 4] = [64, 256, 2_048, 16_384];
+pub(crate) const CONVOLUTION_MAX_PARTITIONS: [usize; 4] = [3, 7, 14, usize::MAX];
 
 /// Time-domain direct-form response for the first convolution stage.
 #[derive(Debug, Clone, PartialEq)]
-pub enum PreparedConvolutionDirect {
+pub(crate) enum PreparedConvolutionDirect {
     /// One response shared by both output channels.
     Mono(Box<[f32; CONVOLUTION_DIRECT_TAPS]>),
     /// Independent left and right responses.
@@ -30,7 +30,7 @@ pub enum PreparedConvolutionDirect {
 
 /// Frequency-domain response of one Gardner stage.
 #[derive(Debug, Clone, PartialEq)]
-pub enum PreparedConvolutionStageSpectra {
+pub(crate) enum PreparedConvolutionStageSpectra {
     /// One response shared by both output channels.
     Mono(Box<[Box<[Complex<f32>]>]>),
     /// Independent left and right responses.
@@ -49,17 +49,17 @@ pub enum PreparedConvolutionStageSpectra {
 
 /// One non-uniform FFT partition stage.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PreparedConvolutionStage {
-    pub block_size: usize,
-    pub fft_size: usize,
-    pub ir_offset: usize,
-    pub spectra: PreparedConvolutionStageSpectra,
+pub(crate) struct PreparedConvolutionStage {
+    pub(crate) block_size: usize,
+    pub(crate) fft_size: usize,
+    pub(crate) ir_offset: usize,
+    pub(crate) spectra: PreparedConvolutionStageSpectra,
 }
 
 impl PreparedConvolutionStage {
     /// Return the total number of prepared FFT partitions.
     #[must_use]
-    pub fn partition_count(&self) -> usize {
+    pub(crate) fn partition_count(&self) -> usize {
         match &self.spectra {
             PreparedConvolutionStageSpectra::Mono(partitions) => partitions.len(),
             PreparedConvolutionStageSpectra::Stereo { left, .. } => left.len(),
@@ -71,12 +71,12 @@ impl PreparedConvolutionStage {
 /// Immutable, non-uniformly partitioned impulse response.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedConvolutionIr {
-    pub sample_rate: f64,
-    pub source_channels: usize,
-    pub source_frames: usize,
-    pub prepared_frames: usize,
-    pub direct: PreparedConvolutionDirect,
-    pub stages: Box<[PreparedConvolutionStage]>,
+    pub(crate) sample_rate: f64,
+    pub(crate) source_channels: usize,
+    pub(crate) source_frames: usize,
+    pub(crate) prepared_frames: usize,
+    pub(crate) direct: PreparedConvolutionDirect,
+    pub(crate) stages: Box<[PreparedConvolutionStage]>,
 }
 
 impl PreparedConvolutionIr {
@@ -93,7 +93,7 @@ impl PreparedConvolutionIr {
         }
     }
 
-    pub fn partition_count(&self) -> usize {
+    pub(crate) fn partition_count(&self) -> usize {
         self.stages
             .iter()
             .map(PreparedConvolutionStage::partition_count)
