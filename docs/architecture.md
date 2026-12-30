@@ -44,6 +44,8 @@ flowchart TD
 | `sonalloy-schema` | 音源定義Schema、正規パラメータCatalog、Diagnosticデータ型 | 音声・FFI・FFT・`sonalloy-dsp-sys` |
 | `sonalloy-dsp-sys` | 内部C ABIの宣言と、生ポインタを隠蔽するSafe Rustラッパー | — |
 
+このクレート間の依存方向と外部依存の禁止境界は `scripts/verify/crate-deps.mjs` で検証し、CIで実行します。
+
 RealtimeでもOfflineでも音声は同じ`sonalloy-runtime`の処理契約を通ります。そのためDeviceやQueueといった外部I/Oの依存を`sonalloy-cli`へ集約し、RuntimeとSchemaを環境非依存に保ちます。
 
 ## `sonalloy-cli`
