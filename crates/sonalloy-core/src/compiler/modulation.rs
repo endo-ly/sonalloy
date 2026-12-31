@@ -1,269 +1,19 @@
 use std::collections::{HashMap, HashSet};
 
-use super::{CompiledAdsr, compile_adsr, source_id_hash};
-use crate::definition::{
-    AdsrDefinition, InstrumentDefinition, LfoDefinition, LfoPhaseMode, LfoWaveform,
-    ModulationCurve, ModulationDurationUnit, ModulationRateUnit, ModulationSourceDefinition,
-    MsegDefinition,
+use sonalloy_runtime::dsp::db_to_linear;
+use sonalloy_runtime::ir::{
+    CompiledEnvelopeFollower, CompiledInstrumentSource, CompiledInstrumentSourceKind, CompiledLfo,
+    CompiledModEnvelope, CompiledMseg, CompiledMsegSegment, CompiledRandom, CompiledRoute,
+    CompiledSampleHold, CompiledSmoothRandom, CompiledSource, CompiledSourceRef, CompiledStep,
+    CompiledVoiceSource, InstrumentSourceHandle, RouteRange, SourceHandle,
 };
-use crate::diagnostics::{Diagnostic, DiagnosticCode};
-use crate::parameter::{BUILTIN_SOURCE_IDS, ParameterCatalog, ParameterHandle, ParameterOwner};
-use crate::runtime::dsp::db_to_linear;
+use sonalloy_schema::definition::{
+    AdsrDefinition, InstrumentDefinition, LfoDefinition, ModulationSourceDefinition, MsegDefinition,
+};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
+use sonalloy_schema::parameter::{BUILTIN_SOURCE_IDS, ParameterCatalog, ParameterOwner};
 
-/// Dense source handle for voice-scoped sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SourceHandle(usize);
-
-impl SourceHandle {
-    pub(crate) const fn new(index: usize) -> Self {
-        Self(index)
-    }
-
-    /// Return the dense source index.
-    #[must_use]
-    pub const fn index(self) -> usize {
-        self.0
-    }
-}
-
-/// Dense handle for an instrument-scoped source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct InstrumentSourceHandle(usize);
-
-impl InstrumentSourceHandle {
-    pub(crate) const fn new(index: usize) -> Self {
-        Self(index)
-    }
-
-    /// Return the dense source index.
-    #[must_use]
-    pub const fn index(self) -> usize {
-        self.0
-    }
-}
-
-/// Compiled voice source.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CompiledSource {
-    /// Stable source identifier.
-    pub id: String,
-    /// Compiled source behavior.
-    pub source: CompiledVoiceSource,
-}
-
-/// Compiled voice source behavior.
-#[derive(Debug, Clone, PartialEq)]
-pub enum CompiledVoiceSource {
-    /// Built-in note velocity source.
-    Velocity,
-    /// Built-in key tracking source.
-    KeyTracking,
-    /// Periodic low-frequency oscillator.
-    Lfo(CompiledLfo),
-    /// Note lifecycle envelope.
-    Envelope(CompiledModEnvelope),
-    /// Note-scoped deterministic random value.
-    Random(CompiledRandom),
-    /// Multi-segment envelope.
-    Mseg(CompiledMseg),
-    /// Held step sequence.
-    Step(CompiledStep),
-    /// Deterministic sample-and-hold source.
-    SampleHold(CompiledSampleHold),
-    /// Deterministic smooth-random source.
-    SmoothRandom(CompiledSmoothRandom),
-}
-
-/// Compiled LFO settings.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CompiledLfo {
-    /// LFO waveform.
-    pub waveform: LfoWaveform,
-    /// Rate value.
-    pub rate: f32,
-    /// Rate unit.
-    pub rate_unit: ModulationRateUnit,
-    /// Initial phase.
-    pub phase: f32,
-    /// Phase behavior at Note On.
-    pub phase_mode: LfoPhaseMode,
-    /// FNV-1a hash of the stable source identifier.
-    pub source_hash: u64,
-}
-
-/// Compiled modulation envelope settings.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CompiledModEnvelope {
-    /// Sample-rate-specific envelope.
-    pub envelope: CompiledAdsr,
-}
-
-/// Compiled deterministic random settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CompiledRandom {
-    /// Explicit source seed.
-    pub seed: u64,
-    /// FNV-1a hash of the stable source identifier, precomputed off the audio path.
-    pub source_hash: u64,
-}
-
-/// Compiled MSEG segment.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CompiledMsegSegment {
-    /// Duration value.
-    pub duration: f32,
-    /// Duration unit.
-    pub duration_unit: ModulationDurationUnit,
-    /// Segment target.
-    pub target: f32,
-    /// Segment interpolation curve.
-    pub curve: crate::definition::ModulationSegmentCurve,
-}
-
-/// Compiled MSEG source.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CompiledMseg {
-    /// Initial value.
-    pub initial_value: f32,
-    /// Compiled segments.
-    pub segments: Box<[CompiledMsegSegment]>,
-    /// Optional loop range.
-    pub loop_range: Option<(usize, usize)>,
-}
-
-/// Compiled step source.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CompiledStep {
-    /// Held values.
-    pub values: Box<[f32]>,
-    /// Step rate.
-    pub rate: f32,
-    /// Rate unit.
-    pub rate_unit: ModulationRateUnit,
-    /// Slew time applied to each step transition in seconds.
-    pub slew_seconds: f32,
-}
-
-/// Compiled sample-and-hold source.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CompiledSampleHold {
-    /// Explicit seed.
-    pub seed: u64,
-    /// Source identifier hash.
-    pub source_hash: u64,
-    /// Update rate.
-    pub rate: f32,
-    /// Rate unit.
-    pub rate_unit: ModulationRateUnit,
-    /// Slew time applied to each held transition in seconds.
-    pub slew_seconds: f32,
-}
-
-/// Compiled smooth-random source.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CompiledSmoothRandom {
-    /// Explicit seed.
-    pub seed: u64,
-    /// Source identifier hash.
-    pub source_hash: u64,
-    /// Transition rate.
-    pub rate: f32,
-    /// Rate unit.
-    pub rate_unit: ModulationRateUnit,
-}
-
-/// Compiled instrument-scoped source.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CompiledInstrumentSource {
-    /// Stable source identifier.
-    pub id: String,
-    /// Compiled source behavior.
-    pub source: CompiledInstrumentSourceKind,
-}
-
-/// Compiled instrument-scoped source behavior.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum CompiledInstrumentSourceKind {
-    /// Shared pitch bend.
-    PitchBend,
-    /// Shared modulation wheel.
-    ModWheel,
-    /// Shared channel aftertouch.
-    Aftertouch,
-    /// Macro parameter source.
-    Macro { parameter: ParameterHandle },
-    /// Transport beat phase.
-    BeatPhase,
-    /// Transport bar phase.
-    BarPhase,
-    /// Shared external amplitude envelope.
-    EnvelopeFollower(CompiledEnvelopeFollower),
-}
-
-/// Sample-rate-specific envelope follower settings.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CompiledEnvelopeFollower {
-    /// Attack coefficient.
-    pub attack_coeff: f32,
-    /// Release coefficient.
-    pub release_coeff: f32,
-    /// Input gain in linear amplitude.
-    pub input_gain_linear: f32,
-}
-
-/// A source reference in a compiled route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompiledSourceRef {
-    /// Voice-scoped source table entry.
-    Voice(SourceHandle),
-    /// Instrument-scoped source table entry.
-    Instrument(InstrumentSourceHandle),
-}
-
-/// Compiled layer-vector binding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompiledVector {
-    /// Two-way crossfade.
-    TwoWay {
-        /// Position parameter.
-        position: ParameterHandle,
-        /// Bound layer indices.
-        layers: [usize; 2],
-    },
-    /// Four-way XY mixer.
-    FourWay {
-        /// Horizontal axis parameter.
-        x: ParameterHandle,
-        /// Vertical axis parameter.
-        y: ParameterHandle,
-        /// Bound layer indices in top-left, top-right, bottom-left, bottom-right order.
-        layers: [usize; 4],
-    },
-}
-
-/// Compiled route with a fixed target and source evaluation order.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CompiledRoute {
-    /// Compiled source reference.
-    pub source: CompiledSourceRef,
-    /// Target parameter handle.
-    pub target: ParameterHandle,
-    /// Signed depth in the target descriptor's modulation domain.
-    pub depth: f32,
-    /// Source curve.
-    pub curve: ModulationCurve,
-    /// Optional instrument-scoped depth multiplier.
-    pub depth_control: Option<InstrumentSourceHandle>,
-}
-
-/// Contiguous route range for one target handle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RouteRange {
-    /// First route index.
-    pub start: usize,
-    /// Number of routes.
-    pub len: usize,
-}
+use super::{compile_adsr, source_id_hash};
 
 type CompiledModulation = (
     Box<[CompiledSource]>,
@@ -292,7 +42,7 @@ pub(super) fn compile_modulation(
     for (index, source) in sources.iter().enumerate() {
         source_lookup.insert(
             source.id.clone(),
-            CompiledSourceRef::Voice(SourceHandle(index)),
+            CompiledSourceRef::Voice(SourceHandle::new(index)),
         );
     }
     if let Some(modulation) = &definition.modulation {
@@ -361,7 +111,7 @@ pub(super) fn compile_modulation(
                 }
                 ModulationSourceDefinition::EnvelopeFollower(_) => continue,
             };
-            let handle = SourceHandle(sources.len());
+            let handle = SourceHandle::new(sources.len());
             source_lookup.insert(
                 source_id(source).to_owned(),
                 CompiledSourceRef::Voice(handle),
@@ -539,7 +289,7 @@ pub(super) fn compile_modulation(
     }
     unresolved_routes.sort_by_key(|(target, _)| *target);
     let mut routes = Vec::with_capacity(unresolved_routes.len());
-    let mut route_ranges = vec![RouteRange { start: 0, len: 0 }; catalog.len()];
+    let mut route_ranges = vec![RouteRange { start: 0, len: 0 }; catalog.parameters().len()];
     let mut index = 0;
     while index < unresolved_routes.len() {
         let target = unresolved_routes[index].0;
@@ -625,7 +375,7 @@ fn insert_instrument_source(
     sources: &mut Vec<CompiledInstrumentSource>,
     lookup: &mut HashMap<String, CompiledSourceRef>,
 ) {
-    let handle = InstrumentSourceHandle(sources.len());
+    let handle = InstrumentSourceHandle::new(sources.len());
     let previous = lookup.insert(id.to_owned(), CompiledSourceRef::Instrument(handle));
     debug_assert!(previous.is_none(), "source identifier was already compiled");
     sources.push(CompiledInstrumentSource {
@@ -637,13 +387,14 @@ fn insert_instrument_source(
 #[cfg(test)]
 mod tests {
     use super::super::tests::{context, definition};
-    use super::{CompiledInstrumentSourceKind, ModulationCurve};
-    use crate::compile_instrument;
-    use crate::definition::{
+    use crate::compiler::compile_instrument;
+    use sonalloy_runtime::ir::CompiledInstrumentSourceKind;
+    use sonalloy_schema::definition::ModulationCurve;
+    use sonalloy_schema::definition::{
         ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition,
     };
-    use crate::diagnostics::DiagnosticCode;
-    use crate::parameter::ModulationUnit;
+    use sonalloy_schema::diagnostics::DiagnosticCode;
+    use sonalloy_schema::parameter::ModulationUnit;
 
     fn routes(depths: &[(ModulationUnit, f32)]) -> Vec<ModulationRouteDefinition> {
         depths
@@ -712,39 +463,41 @@ mod tests {
         let mut bright = source.layers[0].clone();
         bright.id = "bright".to_owned();
         source.layers.push(bright);
-        source.macros.push(crate::definition::MacroDefinition {
-            id: "motion".to_owned(),
-            name: "Motion".to_owned(),
-            default: 0.25,
-        });
+        source
+            .macros
+            .push(sonalloy_schema::definition::MacroDefinition {
+                id: "motion".to_owned(),
+                name: "Motion".to_owned(),
+                default: 0.25,
+            });
         source
             .vectors
-            .push(crate::definition::VectorDefinition::TwoWay {
+            .push(sonalloy_schema::definition::VectorDefinition::TwoWay {
                 id: "tone".to_owned(),
                 name: "Tone".to_owned(),
                 layer_a: "body".to_owned(),
                 layer_b: "bright".to_owned(),
                 position: 0.25,
             });
-        source.modulation = Some(crate::definition::ModulationDefinition {
+        source.modulation = Some(sonalloy_schema::definition::ModulationDefinition {
             sources: Vec::new(),
             routes: vec![
-                crate::definition::ModulationRouteDefinition {
+                sonalloy_schema::definition::ModulationRouteDefinition {
                     source: "macro.motion".to_owned(),
                     target: "vector.tone.position".to_owned(),
-                    depth: crate::definition::ModulationDepthDefinition {
+                    depth: sonalloy_schema::definition::ModulationDepthDefinition {
                         value: 1.0,
-                        unit: crate::parameter::ModulationUnit::Normalized,
+                        unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
                     },
                     curve: ModulationCurve::Linear,
                     depth_control: None,
                 },
-                crate::definition::ModulationRouteDefinition {
+                sonalloy_schema::definition::ModulationRouteDefinition {
                     source: "transport_beat_phase".to_owned(),
                     target: "layer.body.tuning".to_owned(),
-                    depth: crate::definition::ModulationDepthDefinition {
+                    depth: sonalloy_schema::definition::ModulationDepthDefinition {
                         value: 20.0,
-                        unit: crate::parameter::ModulationUnit::Cents,
+                        unit: sonalloy_schema::parameter::ModulationUnit::Cents,
                     },
                     curve: ModulationCurve::Linear,
                     depth_control: None,
@@ -778,19 +531,21 @@ mod tests {
     #[test]
     fn macro_parameters_cannot_be_modulation_targets() {
         let mut source = definition();
-        source.macros.push(crate::definition::MacroDefinition {
-            id: "motion".to_owned(),
-            name: "Motion".to_owned(),
-            default: 0.0,
-        });
-        source.modulation = Some(crate::definition::ModulationDefinition {
+        source
+            .macros
+            .push(sonalloy_schema::definition::MacroDefinition {
+                id: "motion".to_owned(),
+                name: "Motion".to_owned(),
+                default: 0.0,
+            });
+        source.modulation = Some(sonalloy_schema::definition::ModulationDefinition {
             sources: Vec::new(),
-            routes: vec![crate::definition::ModulationRouteDefinition {
+            routes: vec![sonalloy_schema::definition::ModulationRouteDefinition {
                 source: "velocity".to_owned(),
                 target: "macro.motion".to_owned(),
-                depth: crate::definition::ModulationDepthDefinition {
+                depth: sonalloy_schema::definition::ModulationDepthDefinition {
                     value: 1.0,
-                    unit: crate::parameter::ModulationUnit::Normalized,
+                    unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
                 },
                 curve: ModulationCurve::Linear,
                 depth_control: None,
@@ -809,14 +564,14 @@ mod tests {
     #[test]
     fn unresolved_routes_are_reported_without_panicking() {
         let mut source = definition();
-        source.modulation = Some(crate::definition::ModulationDefinition {
+        source.modulation = Some(sonalloy_schema::definition::ModulationDefinition {
             sources: vec![],
-            routes: vec![crate::definition::ModulationRouteDefinition {
+            routes: vec![sonalloy_schema::definition::ModulationRouteDefinition {
                 source: "missing".to_owned(),
                 target: "layer.missing.gain".to_owned(),
-                depth: crate::definition::ModulationDepthDefinition {
+                depth: sonalloy_schema::definition::ModulationDepthDefinition {
                     value: 0.1,
-                    unit: crate::parameter::ModulationUnit::Normalized,
+                    unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
                 },
                 curve: ModulationCurve::Linear,
                 depth_control: None,

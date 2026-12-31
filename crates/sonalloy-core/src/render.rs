@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
-use crate::asset::{PreparedAudio, PreparedAudioChannels};
-use crate::compiler::CompiledInstrument;
-use crate::process::{
+use sonalloy_runtime::audio::{PreparedAudio, PreparedAudioChannels};
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_runtime::process::{
     DEFAULT_TIME_SIGNATURE, InstrumentProcessor, ProcessBlock, ProcessContext, ProcessError,
     ProcessEvent, ProcessSpec, ScheduledEvent, TimeSignature,
 };
-use crate::runtime::{InstrumentRuntime, SineRuntime};
-use crate::trace::{TraceCollector, TraceReport, TraceRequest};
+use sonalloy_runtime::trace::{TraceCollector, TraceError, TraceReport, TraceRequest};
+use sonalloy_runtime::{InstrumentRuntime, SineRuntime};
 
 const U64_LIMIT_AS_F64: f64 = 18_446_744_073_709_551_616.0;
 
@@ -35,7 +35,7 @@ impl RenderRequest {
     /// # Errors
     ///
     /// Returns an error when the sample rate, block size, or total frame count is invalid.
-    pub fn total_frames(self) -> Result<u64, RenderError> {
+    pub(crate) fn total_frames(self) -> Result<u64, RenderError> {
         if !self.sample_rate.is_finite() || self.sample_rate <= 0.0 {
             return Err(RenderError::InvalidSampleRate);
         }
@@ -124,29 +124,6 @@ impl MusicalTimeMap {
             tempo_bpm,
             time_signature: DEFAULT_TIME_SIGNATURE,
         }])
-    }
-
-    /// Return the musical-time changes in absolute-frame order.
-    #[must_use]
-    pub fn changes(&self) -> &[MusicalTimeChange] {
-        &self.changes
-    }
-
-    #[cfg(test)]
-    fn tempo_at(&self, absolute_frame: u64) -> f64 {
-        let index = self
-            .changes
-            .partition_point(|change| change.absolute_frame <= absolute_frame)
-            .saturating_sub(1);
-        self.changes[index].tempo_bpm
-    }
-
-    #[cfg(test)]
-    fn next_change_after(&self, absolute_frame: u64) -> Option<u64> {
-        self.changes
-            .iter()
-            .find(|change| change.absolute_frame > absolute_frame)
-            .map(|change| change.absolute_frame)
     }
 
     /// Prepare musical positions for one render sample rate.
@@ -241,7 +218,7 @@ impl PreparedMusicalTimeMap {
             bar_position: segment.bar_position
                 + beat_delta / segment.time_signature.beats_per_bar(),
             time_signature: segment.time_signature,
-            transport_state: crate::process::TransportState::Playing,
+            transport_state: sonalloy_runtime::process::TransportState::Playing,
         }
     }
 }
@@ -341,6 +318,25 @@ pub enum RenderError {
         /// Maximum allowed records.
         limit: usize,
     },
+}
+
+impl From<TraceError> for RenderError {
+    fn from(error: TraceError) -> Self {
+        match error {
+            TraceError::TraceIntervalInvalid => Self::TraceIntervalInvalid,
+            TraceError::TraceParameterInvalid { handle } => Self::TraceParameterInvalid { handle },
+            TraceError::TraceLimitExceeded { estimated, limit } => {
+                Self::TraceLimitExceeded { estimated, limit }
+            }
+            TraceError::ProcessAt {
+                error,
+                block_start_frame,
+            } => Self::ProcessAt {
+                error,
+                block_start_frame,
+            },
+        }
+    }
 }
 
 /// Convert seconds to an exact frame count using round-to-nearest.
@@ -569,7 +565,7 @@ impl RenderObserver<InstrumentRuntime> for TraceCollector {
         processor: &InstrumentRuntime,
         context: ProcessContext,
     ) -> Result<(), RenderError> {
-        self.observe(processor, context)
+        TraceCollector::observe(self, processor, context).map_err(RenderError::from)
     }
 }
 
@@ -792,8 +788,9 @@ mod tests {
         InstrumentProcessor, MusicalTimeChange, MusicalTimeMap, ProcessBlock, ProcessError,
         ProcessSpec, RenderError, RenderRequest, render_processor, render_sine, seconds_to_frames,
     };
-    use crate::diagnostics::{DiagnosticCode, DiagnosticSeverity, from_render_error};
-    use crate::process::{DEFAULT_TIME_SIGNATURE, TimeSignature};
+    use crate::diagnostics::from_render_error;
+    use sonalloy_runtime::process::{DEFAULT_TIME_SIGNATURE, TimeSignature};
+    use sonalloy_schema::diagnostics::{DiagnosticCode, DiagnosticSeverity};
 
     struct FailingProcessor {
         calls: usize,
@@ -986,29 +983,6 @@ mod tests {
             MusicalTimeMap::constant(f64::NAN),
             Err(RenderError::InvalidTempo)
         );
-    }
-
-    #[test]
-    fn musical_time_map_exposes_the_tempo_at_each_boundary() {
-        let map = MusicalTimeMap::new(vec![
-            MusicalTimeChange {
-                absolute_frame: 0,
-                tempo_bpm: 120.0,
-                time_signature: DEFAULT_TIME_SIGNATURE,
-            },
-            MusicalTimeChange {
-                absolute_frame: 32,
-                tempo_bpm: 90.0,
-                time_signature: DEFAULT_TIME_SIGNATURE,
-            },
-        ])
-        .expect("tempo map");
-        assert_eq!(map.changes().len(), 2);
-        assert!((map.tempo_at(0) - 120.0).abs() < f64::EPSILON);
-        assert!((map.tempo_at(31) - 120.0).abs() < f64::EPSILON);
-        assert!((map.tempo_at(32) - 90.0).abs() < f64::EPSILON);
-        assert_eq!(map.next_change_after(0), Some(32));
-        assert_eq!(map.next_change_after(32), None);
     }
 
     #[test]

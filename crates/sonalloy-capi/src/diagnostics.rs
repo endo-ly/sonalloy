@@ -2,7 +2,7 @@
 
 use std::ptr;
 
-use sonalloy_core::{Diagnostic, DiagnosticCode, DiagnosticSeverity};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticSeverity};
 
 use crate::types::{SonalloyDiagnosticView, SonalloyResult, SonalloyStringView};
 use crate::{SonalloyDiagnostics, guard};

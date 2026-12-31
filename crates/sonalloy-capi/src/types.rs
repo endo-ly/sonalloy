@@ -1,7 +1,7 @@
 use std::ffi::c_char;
 use std::slice;
 
-use sonalloy_core::{
+use sonalloy_runtime::process::{
     ProcessContext, ProcessError, ProcessEvent, ProcessEventKind, ProcessSpec, TimeSignature,
     TransportState,
 };
@@ -218,7 +218,7 @@ impl SonalloyEvent {
             }
             4 => ProcessEventKind::ParameterChange {
                 catalog_revision: self.parameter_catalog_revision,
-                parameter: sonalloy_core::ParameterHandle::from_index(
+                parameter: sonalloy_schema::parameter::ParameterHandle::new(
                     usize::try_from(self.parameter_handle)
                         .map_err(|_| SonalloyResult::InvalidArgument)?,
                 ),
@@ -229,7 +229,7 @@ impl SonalloyEvent {
             7 => ProcessEventKind::Aftertouch { value: self.value },
             8 => ProcessEventKind::ParameterRamp {
                 catalog_revision: self.parameter_catalog_revision,
-                parameter: sonalloy_core::ParameterHandle::from_index(
+                parameter: sonalloy_schema::parameter::ParameterHandle::new(
                     usize::try_from(self.parameter_handle)
                         .map_err(|_| SonalloyResult::InvalidArgument)?,
                 ),

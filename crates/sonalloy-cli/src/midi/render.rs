@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
-use sonalloy_core::{
-    DEFAULT_TEMPO_BPM, Diagnostic, DiagnosticCode, MusicalTimeMap, ProcessEventKind, ScheduledEvent,
-};
+use sonalloy_core::{DEFAULT_TEMPO_BPM, MusicalTimeMap};
+use sonalloy_runtime::process::{ProcessEventKind, ScheduledEvent};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::midi::parse::{RawMidiEventKind, RawMidiTempoChange, RawMidiTimeSignatureChange};
 use crate::midi::parse_midi;
@@ -403,7 +403,7 @@ mod tests {
         Format, Header, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind,
         num::{u4, u7, u15, u24},
     };
-    use sonalloy_core::ProcessEventKind;
+    use sonalloy_runtime::process::ProcessEventKind;
 
     use super::read_midi;
 
@@ -580,8 +580,12 @@ mod tests {
         ]);
 
         let render = read_midi(&path, 48_000.0).expect("valid MIDI");
-        assert_eq!(render.musical_time_map.changes().len(), 2);
-        assert_eq!(render.musical_time_map.changes()[1].absolute_frame, 24_000);
+        let prepared = render
+            .musical_time_map
+            .prepare(48_000.0)
+            .expect("tempo map prepares");
+        assert_eq!(prepared.next_change_after(0), Some(24_000));
+        assert_eq!(prepared.next_change_after(24_000), None);
         assert_eq!(render.events[0].absolute_frame, 0);
         assert_eq!(render.events[1].absolute_frame, 72_000);
     }

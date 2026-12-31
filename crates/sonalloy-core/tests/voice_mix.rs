@@ -3,16 +3,21 @@ use std::sync::Arc;
 
 use approx::assert_relative_eq;
 use sonalloy_core::{
-    AdsrCurve, AdsrDefinition, AnalogDriftDefinition, CompileContext, DEFAULT_TIME_SIGNATURE,
-    FilterProcessorDefinition, GeneratorDefinition, HardSyncDefinition, InstrumentDefinition,
-    LfoDefinition, LfoPhaseMode, LfoWaveform, ModEnvelopeDefinition, ModulationCurve,
-    ModulationDefinition, ModulationDepthDefinition, ModulationRateDefinition, ModulationRateUnit,
-    ModulationRouteDefinition, ModulationSourceDefinition, ModulationUnit, MusicalTimeChange,
-    MusicalTimeMap, OfflineRender, OscillatorWaveform, PerformanceDefinition, PhaseMode,
-    PolyphonyHeadroomMode, ProcessorDefinition, RenderObservation, RenderRequest, ScheduledEvent,
-    TraceReport, TraceRequest, TraceTargets, VoiceStealingDefinition, compile_instrument,
-    render_instrument, render_offline,
+    CompileContext, MusicalTimeChange, MusicalTimeMap, OfflineRender, RenderObservation,
+    RenderRequest, compile_instrument, render_instrument, render_offline,
 };
+use sonalloy_runtime::process::{DEFAULT_TIME_SIGNATURE, ScheduledEvent};
+use sonalloy_runtime::trace::{TraceReport, TraceRequest, TraceTargets};
+use sonalloy_schema::definition::{
+    AdsrCurve, AdsrDefinition, AnalogDriftDefinition, FilterProcessorDefinition,
+    GeneratorDefinition, HardSyncDefinition, InstrumentDefinition, LfoDefinition, LfoPhaseMode,
+    LfoWaveform, ModEnvelopeDefinition, ModulationCurve, ModulationDefinition,
+    ModulationDepthDefinition, ModulationRateDefinition, ModulationRateUnit,
+    ModulationRouteDefinition, ModulationSourceDefinition, OscillatorWaveform,
+    PerformanceDefinition, PhaseMode, PolyphonyHeadroomMode, ProcessorDefinition,
+    VoiceStealingDefinition,
+};
+use sonalloy_schema::parameter::ModulationUnit;
 
 #[path = "common/trace.rs"]
 mod trace;
@@ -61,12 +66,12 @@ fn polyphonic(polyphony: u16) -> PerformanceDefinition {
 fn compile(
     definition: &InstrumentDefinition,
     block_size: usize,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     let result = compile_instrument(
         definition,
         &CompileContext {
             definition_base_dir: PathBuf::from("."),
-            process_spec: sonalloy_core::ProcessSpec::new(48_000.0, block_size, 0, 2)
+            process_spec: sonalloy_runtime::process::ProcessSpec::new(48_000.0, block_size, 0, 2)
                 .expect("valid spec"),
         },
     );
@@ -74,7 +79,8 @@ fn compile(
         result
             .diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.severity != sonalloy_core::DiagnosticSeverity::Error),
+            .all(|diagnostic| diagnostic.severity
+                != sonalloy_schema::diagnostics::DiagnosticSeverity::Error),
         "compile diagnostics: {:?}",
         result.diagnostics
     );
@@ -103,7 +109,7 @@ fn render(
 fn note_on(frame: u64, note_id: u64, note_number: u8, velocity: u8) -> ScheduledEvent {
     ScheduledEvent {
         absolute_frame: frame,
-        kind: sonalloy_core::ProcessEventKind::NoteOn {
+        kind: sonalloy_runtime::process::ProcessEventKind::NoteOn {
             note_id,
             note_number,
             velocity,
@@ -161,7 +167,7 @@ fn monophonic_retrigger_preserves_filter_state_without_click() {
     };
     definition.voice_processors = vec![ProcessorDefinition::Filter(FilterProcessorDefinition {
         id: "tone".to_owned(),
-        mode: sonalloy_core::FilterModeDefinition::LowPass,
+        mode: sonalloy_schema::definition::FilterModeDefinition::LowPass,
         cutoff_hz: 800.0,
         resonance: 0.9,
     })];
@@ -491,7 +497,7 @@ fn curved_envelope_source_is_block_size_independent() {
         note_on(5, 1, 60, 100),
         ScheduledEvent {
             absolute_frame: 1_237,
-            kind: sonalloy_core::ProcessEventKind::NoteOff { note_id: 1 },
+            kind: sonalloy_runtime::process::ProcessEventKind::NoteOff { note_id: 1 },
         },
     ];
 

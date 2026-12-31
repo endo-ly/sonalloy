@@ -3,17 +3,19 @@ name = "sonalloy-capi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Public C ABI for the Sonalloy instrument runtime"
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Public C ABI for the Sonalloy instrument runtime"
 
 [lib]
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
-serde_json = "1"
+serde_json.workspace = true
 sonalloy-core = { path = "../sonalloy-core" }
+sonalloy-runtime = { path = "../sonalloy-runtime" }
+sonalloy-schema = { path = "../sonalloy-schema" }
 
 [lints]
 workspace = true

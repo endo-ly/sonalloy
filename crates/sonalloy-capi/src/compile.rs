@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::Arc;
 
-use sonalloy_core::{CompileContext, DiagnosticSeverity, InstrumentDefinition, compile_instrument};
+use sonalloy_core::{CompileContext, compile_instrument};
+use sonalloy_schema::definition::InstrumentDefinition;
+use sonalloy_schema::diagnostics::DiagnosticSeverity;
 
 use crate::diagnostics::boxed;
 use crate::types::{

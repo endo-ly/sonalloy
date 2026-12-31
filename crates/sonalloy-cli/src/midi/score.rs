@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use midly::{Format, Header, MetaMessage, Smf, Timing, TrackEvent, TrackEventKind, num::u15};
-use sonalloy_core::{Diagnostic, DiagnosticCode};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::midi::pattern::{build_track, conductor_events, midi_events, midi_export_events};
 use crate::performance::{PartLane, PerformancePlan};

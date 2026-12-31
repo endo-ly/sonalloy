@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde::Serialize;
-use sonalloy_core::{
-    AudioAnalysis, Diagnostic, DiagnosticCode, RenderError, RenderTraceReport, from_render_error,
-};
+use sonalloy_core::{AudioAnalysis, RenderError, from_render_error};
+use sonalloy_runtime::trace::RenderTraceReport;
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct SuccessReport {
@@ -454,7 +454,7 @@ pub(crate) fn print_failure(json: bool, failure: &CliFailure) {
 pub(crate) fn print_warnings(diagnostics: &[Diagnostic]) {
     let mut score_range_warnings = Vec::new();
     for diagnostic in diagnostics {
-        if diagnostic.severity != sonalloy_core::DiagnosticSeverity::Warning {
+        if diagnostic.severity != sonalloy_schema::diagnostics::DiagnosticSeverity::Warning {
             continue;
         }
         let detail = diagnostic
@@ -555,7 +555,9 @@ pub(crate) fn diagnostic_value(diagnostic: &Diagnostic) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::render_failure;
-    use sonalloy_core::{DiagnosticCode, DspFailureKind, ProcessError, RenderError};
+    use sonalloy_core::RenderError;
+    use sonalloy_runtime::process::{DspFailureKind, ProcessError};
+    use sonalloy_schema::diagnostics::DiagnosticCode;
 
     #[test]
     fn native_error_maps_to_process_exit_and_diagnostic() {
@@ -570,7 +572,7 @@ mod tests {
         assert_eq!(failure.diagnostics[0].code, DiagnosticCode::DspError);
         assert_eq!(
             failure.diagnostics[0].severity,
-            sonalloy_core::DiagnosticSeverity::Error
+            sonalloy_schema::diagnostics::DiagnosticSeverity::Error
         );
     }
 }

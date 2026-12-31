@@ -5,12 +5,15 @@ use std::sync::Arc;
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use sonalloy_core::{
-    AudioAnalysis, AudioAnalysisOptions, CompiledInstrument, DEFAULT_TEMPO_BPM, Diagnostic,
-    DiagnosticCode, DiagnosticContext, LayerStem, MusicalTimeMap, OfflineRender, PreparedAudio,
-    ProcessEventKind, RenderObservation, RenderRequest, RenderTraceReport, RenderedAudio,
-    ScheduledEvent, TraceReport, TraceRequest, analyze_rendered_audio, backend_info,
-    prepare_audio_file, render_offline, render_offline_with_reset, seconds_to_frames,
+    AudioAnalysis, AudioAnalysisOptions, DEFAULT_TEMPO_BPM, LayerStem, MusicalTimeMap,
+    OfflineRender, RenderObservation, RenderRequest, RenderedAudio, analyze_rendered_audio,
+    backend_info, prepare_audio_file, render_offline, render_offline_with_reset, seconds_to_frames,
 };
+use sonalloy_runtime::audio::PreparedAudio;
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_runtime::process::{ProcessEventKind, ScheduledEvent};
+use sonalloy_runtime::trace::{RenderTraceReport, TraceReport, TraceRequest};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticContext};
 
 mod layer_stems;
 mod trace;
@@ -761,7 +764,9 @@ fn release_part_audio_input(
     }
 }
 
-fn prepare_part_audio_input(audio: RenderedAudio) -> Result<sonalloy_core::PreparedAudio, String> {
+fn prepare_part_audio_input(
+    audio: RenderedAudio,
+) -> Result<sonalloy_runtime::audio::PreparedAudio, String> {
     if audio.channels.len() != 2 || audio.channels[0].len() != audio.channels[1].len() {
         return Err("external audio source must be stereo".into());
     }
@@ -773,16 +778,16 @@ fn prepare_part_audio_input(audio: RenderedAudio) -> Result<sonalloy_core::Prepa
         .next()
         .ok_or("external audio source must be stereo")?;
     let frames = left.len();
-    Ok(sonalloy_core::PreparedAudio {
+    Ok(sonalloy_runtime::audio::PreparedAudio {
         sample_rate: f64::from(audio.sample_rate),
         frames,
-        source_metadata: sonalloy_core::SampleMetadata {
+        source_metadata: sonalloy_runtime::audio::SampleMetadata {
             source_sample_rate: audio.sample_rate,
             source_channels: 2,
             bits_per_sample: Some(32),
             source_frames: frames,
         },
-        channels: sonalloy_core::PreparedAudioChannels::Stereo {
+        channels: sonalloy_runtime::audio::PreparedAudioChannels::Stereo {
             left: Arc::from(left),
             right: Arc::from(right),
         },
@@ -1328,8 +1333,8 @@ fn definition_asset_paths(definition_path: &Path) -> Result<Vec<PathBuf>, CliFai
             .with_detail(error.to_string()),
         ],
     })?;
-    let mut definition =
-        sonalloy_core::InstrumentDefinition::from_json(&text).map_err(|diagnostic| CliFailure {
+    let mut definition = sonalloy_schema::definition::InstrumentDefinition::from_json(&text)
+        .map_err(|diagnostic| CliFailure {
             code: 1,
             diagnostics: vec![diagnostic],
         })?;
@@ -2386,17 +2391,17 @@ fn prepare_render_audio_input(
         return Ok(None);
     };
     if is_silent_input(value) {
-        let source_metadata = sonalloy_core::SampleMetadata {
+        let source_metadata = sonalloy_runtime::audio::SampleMetadata {
             source_sample_rate: sample_rate,
             source_channels: required_channels,
             bits_per_sample: Some(32),
             source_frames: 1,
         };
         let channels = match required_channels {
-            1 => sonalloy_core::PreparedAudioChannels::Mono {
+            1 => sonalloy_runtime::audio::PreparedAudioChannels::Mono {
                 samples: Arc::from([0.0_f32]),
             },
-            2 => sonalloy_core::PreparedAudioChannels::Stereo {
+            2 => sonalloy_runtime::audio::PreparedAudioChannels::Stereo {
                 left: Arc::from([0.0_f32]),
                 right: Arc::from([0.0_f32]),
             },
@@ -2410,7 +2415,7 @@ fn prepare_render_audio_input(
                 });
             }
         };
-        return Ok(Some(sonalloy_core::PreparedAudio {
+        return Ok(Some(sonalloy_runtime::audio::PreparedAudio {
             sample_rate: f64::from(sample_rate),
             frames: 1,
             source_metadata,
@@ -2580,8 +2585,8 @@ mod score_tests {
 
         let block_start_frame = 110_000_u64;
         let mut failure = crate::output::render_failure(&sonalloy_core::RenderError::ProcessAt {
-            error: sonalloy_core::ProcessError::DspFailure {
-                kind: sonalloy_core::DspFailureKind::InvalidInput,
+            error: sonalloy_runtime::process::ProcessError::DspFailure {
+                kind: sonalloy_runtime::process::DspFailureKind::InvalidInput,
             },
             block_start_frame,
         });
@@ -2615,11 +2620,11 @@ mod score_tests {
             assert_eq!(input.frames, 1);
             assert_eq!(input.sample_rate, 44_100.0);
             match input.channels {
-                sonalloy_core::PreparedAudioChannels::Mono { samples } => {
+                sonalloy_runtime::audio::PreparedAudioChannels::Mono { samples } => {
                     assert_eq!(channels, 1);
                     assert_eq!(samples.as_ref(), [0.0]);
                 }
-                sonalloy_core::PreparedAudioChannels::Stereo { left, right } => {
+                sonalloy_runtime::audio::PreparedAudioChannels::Stereo { left, right } => {
                     assert_eq!(channels, 2);
                     assert_eq!(left.as_ref(), [0.0]);
                     assert_eq!(right.as_ref(), [0.0]);
@@ -2843,7 +2848,10 @@ mod score_tests {
             warning.path.as_deref(),
             Some("meta.master.max_true_peak_db")
         );
-        assert_eq!(warning.severity, sonalloy_core::DiagnosticSeverity::Warning);
+        assert_eq!(
+            warning.severity,
+            sonalloy_schema::diagnostics::DiagnosticSeverity::Warning
+        );
         assert!(
             warning.message.contains("-7.90 dBTP") && warning.message.contains("1.10 dB above"),
             "the message reports the measured value and the overshoot: {}",

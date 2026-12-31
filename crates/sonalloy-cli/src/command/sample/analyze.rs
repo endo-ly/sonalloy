@@ -3,7 +3,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use serde::Serialize;
-use sonalloy_core::{AudioAnalysis, Diagnostic};
+use sonalloy_core::AudioAnalysis;
+use sonalloy_schema::diagnostics::Diagnostic;
 
 use super::{AnalyzeArgs, analyze_file, diagnostic, emit, normalized, walk};
 

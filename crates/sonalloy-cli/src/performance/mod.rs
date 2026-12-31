@@ -2,7 +2,9 @@ use crate::output::CliFailure;
 use crate::score::events::{MusicalEvent, PerformanceEvents};
 use crate::score::{ScorePlan, gain_linear};
 use serde::Serialize;
-use sonalloy_core::{Diagnostic, DiagnosticCode, DiagnosticContext, DiagnosticSeverity};
+use sonalloy_schema::diagnostics::{
+    Diagnostic, DiagnosticCode, DiagnosticContext, DiagnosticSeverity,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -91,7 +93,7 @@ pub(crate) struct PerformancePlan {
 #[derive(Debug)]
 pub(crate) struct PartLane {
     pub(crate) definition: Part,
-    pub(crate) instrument: Arc<sonalloy_core::CompiledInstrument>,
+    pub(crate) instrument: Arc<sonalloy_runtime::ir::CompiledInstrument>,
     pub(crate) pattern: PerformanceEvents,
     pub(crate) compiled: CompiledEvents,
     pub(crate) gain_db: f64,
@@ -778,8 +780,8 @@ fn prepare_mix(score: &ScorePlan) -> Result<Mix, CliFailure> {
 fn validate_lane(
     lane: &crate::score::ScoreLane,
     definition: &Part,
-    instrument: &sonalloy_core::CompiledInstrument,
-    range: Option<sonalloy_core::InstrumentRecommendedRange>,
+    instrument: &sonalloy_runtime::ir::CompiledInstrument,
+    range: Option<sonalloy_schema::definition::InstrumentRecommendedRange>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), CliFailure> {
     if (instrument.required_input_channels() > 0) != definition.audio_input.is_some() {
@@ -884,8 +886,8 @@ fn validate_lane(
 }
 
 struct InstrumentBank {
-    instruments: HashMap<PathBuf, Arc<sonalloy_core::CompiledInstrument>>,
-    ranges: HashMap<PathBuf, Option<sonalloy_core::InstrumentRecommendedRange>>,
+    instruments: HashMap<PathBuf, Arc<sonalloy_runtime::ir::CompiledInstrument>>,
+    ranges: HashMap<PathBuf, Option<sonalloy_schema::definition::InstrumentRecommendedRange>>,
     diagnostics: Vec<Diagnostic>,
 }
 fn load_instruments(

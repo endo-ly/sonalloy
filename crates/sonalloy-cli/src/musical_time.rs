@@ -1,6 +1,7 @@
 use std::fmt;
 
-use sonalloy_core::{MusicalTimeChange, MusicalTimeMap, TimeSignature};
+use sonalloy_core::{MusicalTimeChange, MusicalTimeMap};
+use sonalloy_runtime::process::TimeSignature;
 
 const U64_LIMIT_AS_F64: f64 = 18_446_744_073_709_551_616.0;
 

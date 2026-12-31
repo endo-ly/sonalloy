@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use cpal::traits::StreamTrait;
 use crossbeam_queue::ArrayQueue;
 use midir::MidiInputConnection;
-use sonalloy_core::{Diagnostic, DiagnosticCode, ProcessSpec, seconds_to_frames};
+use sonalloy_core::seconds_to_frames;
+use sonalloy_runtime::process::ProcessSpec;
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 mod audio;
 mod device;
@@ -85,7 +87,7 @@ pub(crate) struct PlayOptions<'a> {
     pub(crate) sample_rate: Option<u32>,
     pub(crate) buffer_size: usize,
     pub(crate) tempo: f64,
-    pub(crate) time_signature: sonalloy_core::TimeSignature,
+    pub(crate) time_signature: sonalloy_runtime::process::TimeSignature,
     pub(crate) time_signature_display: &'a str,
     pub(crate) macro_cc: &'a [String],
 }
@@ -109,7 +111,7 @@ pub(crate) struct ScheduledSession {
 #[allow(clippy::too_many_lines)]
 pub(crate) fn start_scheduled_audition(
     prepare: impl FnOnce(
-        &sonalloy_core::CompiledInstrument,
+        &sonalloy_runtime::ir::CompiledInstrument,
     ) -> Result<
         (crate::score::events::PerformanceEvents, f64),
         (u8, Vec<Diagnostic>),
@@ -121,7 +123,10 @@ pub(crate) fn start_scheduled_audition(
         u32,
         usize,
     ) -> Result<
-        (Arc<sonalloy_core::CompiledInstrument>, Vec<Diagnostic>),
+        (
+            Arc<sonalloy_runtime::ir::CompiledInstrument>,
+            Vec<Diagnostic>,
+        ),
         (u8, Vec<Diagnostic>),
     >,
 ) -> Result<ScheduledSession, (u8, Vec<Diagnostic>)> {
@@ -307,14 +312,17 @@ pub(crate) fn start_play(
         u32,
         usize,
     ) -> Result<
-        (Arc<sonalloy_core::CompiledInstrument>, Vec<Diagnostic>),
+        (
+            Arc<sonalloy_runtime::ir::CompiledInstrument>,
+            Vec<Diagnostic>,
+        ),
         (u8, Vec<Diagnostic>),
     >,
     resolve_macro_cc: impl FnOnce(
         &[String],
-        &sonalloy_core::CompiledInstrument,
+        &sonalloy_runtime::ir::CompiledInstrument,
     ) -> Result<
-        [Option<sonalloy_core::ParameterHandle>; 128],
+        [Option<sonalloy_schema::parameter::ParameterHandle>; 128],
         (u8, Vec<Diagnostic>),
     >,
 ) -> Result<LiveSession, (u8, Vec<Diagnostic>)> {

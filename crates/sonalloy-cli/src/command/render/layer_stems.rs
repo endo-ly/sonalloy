@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use sonalloy_core::{CompiledInstrument, Diagnostic, DiagnosticCode, LayerStem};
+use sonalloy_core::LayerStem;
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::output::{CliFailure, LayerStemReport, OutputKind, PendingOutput, write_wav};
 use crate::performance::is_windows_reserved_device_name;

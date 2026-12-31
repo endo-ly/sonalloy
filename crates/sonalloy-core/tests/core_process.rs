@@ -3,16 +3,23 @@ use std::sync::Arc;
 
 use approx::assert_relative_eq;
 use sonalloy_core::{
-    AdsrDefinition, AssetReference, CompileContext, DiagnosticCode, DriveProcessorDefinition,
-    GeneratorDefinition, InstrumentDefinition, InstrumentProcessor, InstrumentRuntime,
-    LfoDefinition, LfoWaveform, MAX_TRACE_OBSERVATIONS, MacroDefinition, ModulationCurve,
+    CompileContext, RenderError, RenderRequest, compile_instrument, render_instrument,
+};
+use sonalloy_runtime::InstrumentRuntime;
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec,
+    ScheduledEvent,
+};
+use sonalloy_runtime::trace::MAX_TRACE_OBSERVATIONS;
+use sonalloy_schema::definition::{
+    AdsrDefinition, AssetReference, DriveProcessorDefinition, GeneratorDefinition,
+    InstrumentDefinition, LfoDefinition, LfoWaveform, MacroDefinition, ModulationCurve,
     ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition,
     ModulationSourceDefinition, NoiseColor, NoiseDefinition, OscillatorDefinition,
-    OscillatorWaveform, PerformanceDefinition, PortamentoDefinition, ProcessBlock, ProcessContext,
-    ProcessEvent, ProcessEventKind, ProcessSpec, ProcessorDefinition, RandomDefinition,
-    RenderError, RenderRequest, SampleZoneDefinition, SampleZonePlaybackDefinition, ScheduledEvent,
-    compile_instrument, render_instrument,
+    OscillatorWaveform, PerformanceDefinition, PortamentoDefinition, ProcessorDefinition,
+    RandomDefinition, SampleZoneDefinition, SampleZonePlaybackDefinition,
 };
+use sonalloy_schema::diagnostics::DiagnosticCode;
 
 #[path = "common/trace.rs"]
 mod trace;
@@ -42,8 +49,8 @@ fn process_runtime(
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
             events,
             input: &[],
@@ -122,9 +129,9 @@ fn basic_generator_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -379,7 +386,7 @@ fn pulse_definition(with_modulation: bool) -> InstrumentDefinition {
     let mut value = basic_generator_definition();
     value.layers[0].generator = GeneratorDefinition::Oscillator(OscillatorDefinition {
         waveform: OscillatorWaveform::Pulse { pulse_width: 0.25 },
-        phase_mode: sonalloy_core::PhaseMode::Reset,
+        phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
         phase: 0.0,
         hard_sync: None,
         waveshaping: None,
@@ -387,26 +394,26 @@ fn pulse_definition(with_modulation: bool) -> InstrumentDefinition {
         wavefold: None,
         feedback: None,
         unison: None,
-        nonlinear_scope: sonalloy_core::NonlinearScopeDefinition::default(),
+        nonlinear_scope: sonalloy_schema::definition::NonlinearScopeDefinition::default(),
     });
     if with_modulation {
         value.modulation = Some(ModulationDefinition {
             sources: vec![ModulationSourceDefinition::Lfo(LfoDefinition {
                 id: "pwm_lfo".to_owned(),
                 waveform: LfoWaveform::Sine,
-                rate: sonalloy_core::ModulationRateDefinition {
+                rate: sonalloy_schema::definition::ModulationRateDefinition {
                     value: 2.0,
-                    unit: sonalloy_core::ModulationRateUnit::PerSecond,
+                    unit: sonalloy_schema::definition::ModulationRateUnit::PerSecond,
                 },
                 phase: 0.0,
-                phase_mode: sonalloy_core::LfoPhaseMode::Reset,
+                phase_mode: sonalloy_schema::definition::LfoPhaseMode::Reset,
             })],
             routes: vec![ModulationRouteDefinition {
                 source: "pwm_lfo".to_owned(),
                 target: "layer.body.generator.pulse_width".to_owned(),
                 depth: ModulationDepthDefinition {
                     value: 0.45,
-                    unit: sonalloy_core::ModulationUnit::Normalized,
+                    unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
                 },
                 curve: ModulationCurve::Linear,
                 depth_control: None,
@@ -466,7 +473,7 @@ fn trace_enabled_render_matches_audio_and_reports_selected_routes() {
             target: "layer.body.gain".to_owned(),
             depth: ModulationDepthDefinition {
                 value: 6.0,
-                unit: sonalloy_core::ModulationUnit::Decibels,
+                unit: sonalloy_schema::parameter::ModulationUnit::Decibels,
             },
             curve: ModulationCurve::Linear,
             depth_control: None,
@@ -537,7 +544,7 @@ fn trace_enabled_render_matches_audio_and_reports_selected_routes() {
         .expect("active voice observation");
     assert_eq!(
         routed.routes[0].depth.unit,
-        sonalloy_core::ModulationUnit::Decibels
+        sonalloy_schema::parameter::ModulationUnit::Decibels
     );
     assert!(routed.routes[0].contribution.value > 0.0);
 }
@@ -598,7 +605,7 @@ fn macro_trace_is_instrument_scoped() {
     let observations = &report.parameters[0].observations;
     assert_ne!(
         observations.as_slice(),
-        [] as [sonalloy_core::TraceObservation; 0]
+        [] as [sonalloy_runtime::trace::TraceObservation; 0]
     );
     assert!(
         observations
@@ -654,9 +661,9 @@ fn trace_limit_is_checked_before_building_periodic_boundaries() {
 fn trace_final_matches_the_filter_effective_cutoff_limit() {
     let mut definition = basic_generator_definition();
     definition.layers[0].processors = vec![ProcessorDefinition::Filter(
-        sonalloy_core::FilterProcessorDefinition {
+        sonalloy_schema::definition::FilterProcessorDefinition {
             id: "tone".to_owned(),
-            mode: sonalloy_core::FilterModeDefinition::LowPass,
+            mode: sonalloy_schema::definition::FilterModeDefinition::LowPass,
             cutoff_hz: 1_000.0,
             resonance: 0.0,
         },
@@ -668,7 +675,7 @@ fn trace_final_matches_the_filter_effective_cutoff_limit() {
             target: "layer.body.processor.tone.cutoff".to_owned(),
             depth: ModulationDepthDefinition {
                 value: 9.0,
-                unit: sonalloy_core::ModulationUnit::Octaves,
+                unit: sonalloy_schema::parameter::ModulationUnit::Octaves,
             },
             curve: ModulationCurve::Linear,
             depth_control: None,
@@ -717,7 +724,7 @@ fn trace_final_matches_the_filter_effective_cutoff_limit() {
         .collect::<Vec<_>>();
     assert_ne!(
         active.as_slice(),
-        [] as [&sonalloy_core::TraceObservation; 0]
+        [] as [&sonalloy_runtime::trace::TraceObservation; 0]
     );
     assert!(active.iter().all(|observation| {
         observation.before_clamp > 9_000.0 && (observation.final_value - 9_000.0).abs() < 1.0e-4
@@ -763,9 +770,9 @@ fn noise_stereo_correlation_reaches_the_rendered_channels() {
 fn stereo_layer_processors_and_balance_preserve_the_generator_contract() {
     let mut definition = noise_definition(NoiseColor::White, 1.0, 0.0);
     definition.layers[0].processors = vec![
-        ProcessorDefinition::Filter(sonalloy_core::FilterProcessorDefinition {
+        ProcessorDefinition::Filter(sonalloy_schema::definition::FilterProcessorDefinition {
             id: "tone".to_owned(),
-            mode: sonalloy_core::FilterModeDefinition::LowPass,
+            mode: sonalloy_schema::definition::FilterModeDefinition::LowPass,
             cutoff_hz: 8_000.0,
             resonance: 0.1,
         }),
@@ -773,8 +780,8 @@ fn stereo_layer_processors_and_balance_preserve_the_generator_contract() {
             id: "drive".to_owned(),
             amount: 0.2,
             mix: 0.4,
-            topology: sonalloy_core::DriveTopologyDefinition::default(),
-            oversampling: sonalloy_core::OversamplingModeDefinition::default(),
+            topology: sonalloy_schema::definition::DriveTopologyDefinition::default(),
+            oversampling: sonalloy_schema::definition::OversamplingModeDefinition::default(),
             pre_high_pass_hz: 20.0,
             post_low_pass_hz: 18_000.0,
         }),
@@ -853,12 +860,9 @@ fn moving_hybrid_routes_cover_the_reference_signal_paths() {
         },
     );
     assert!(result.instrument.is_some(), "moving hybrid should compile");
-    assert!(
-        result
-            .diagnostics
-            .iter()
-            .all(|diagnostic| { diagnostic.severity != sonalloy_core::DiagnosticSeverity::Error })
-    );
+    assert!(result.diagnostics.iter().all(|diagnostic| {
+        diagnostic.severity != sonalloy_schema::diagnostics::DiagnosticSeverity::Error
+    }));
 }
 
 fn harmonic_formant_hybrid_reference() -> (InstrumentDefinition, PathBuf) {
@@ -876,19 +880,19 @@ fn assert_harmonic_formant_hybrid_structure(definition: &InstrumentDefinition) {
     assert_eq!(definition.layers.len(), 4);
     assert!(matches!(
         &definition.layers[0].generator,
-        sonalloy_core::GeneratorDefinition::Formant(_)
+        sonalloy_schema::definition::GeneratorDefinition::Formant(_)
     ));
     assert!(matches!(
         &definition.layers[1].generator,
-        sonalloy_core::GeneratorDefinition::Additive(_)
+        sonalloy_schema::definition::GeneratorDefinition::Additive(_)
     ));
     assert!(matches!(
         &definition.layers[2].generator,
-        sonalloy_core::GeneratorDefinition::Sample(_)
+        sonalloy_schema::definition::GeneratorDefinition::Sample(_)
     ));
     assert!(matches!(
         &definition.layers[3].generator,
-        sonalloy_core::GeneratorDefinition::Noise(_)
+        sonalloy_schema::definition::GeneratorDefinition::Noise(_)
     ));
     assert_eq!(definition.voice_processors.len(), 2);
     assert_eq!(definition.global_processors.len(), 2);
@@ -941,7 +945,8 @@ fn render_harmonic_formant_hybrid(
         result
             .diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.severity != sonalloy_core::DiagnosticSeverity::Error)
+            .all(|diagnostic| diagnostic.severity
+                != sonalloy_schema::diagnostics::DiagnosticSeverity::Error)
     );
     assert_eq!(instrument.layers.len(), 4);
     assert_eq!(instrument.voice_processors.len(), 2);
@@ -1019,8 +1024,8 @@ fn process_harmonic_formant_hybrid(
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
             events,
             input: &[],
@@ -1334,7 +1339,7 @@ fn deterministic_random_route_repeats_across_runtime_instances() {
             target: "layer.body.pan".to_owned(),
             depth: ModulationDepthDefinition {
                 value: 2.0,
-                unit: sonalloy_core::ModulationUnit::Pan,
+                unit: sonalloy_schema::parameter::ModulationUnit::Pan,
             },
             curve: ModulationCurve::Linear,
             depth_control: None,
@@ -1402,13 +1407,13 @@ fn sample_zone(
         velocity_max,
         round_robin_group: round_robin_group.map(str::to_owned),
         playback: SampleZonePlaybackDefinition {
-            region: sonalloy_core::SampleRegionDefinition {
+            region: sonalloy_schema::definition::SampleRegionDefinition {
                 start_seconds,
                 end_seconds: Some(end_seconds),
             },
-            direction: sonalloy_core::SamplePlaybackDirection::Forward,
+            direction: sonalloy_schema::definition::SamplePlaybackDirection::Forward,
             r#loop: None,
-            time: sonalloy_core::SampleTimeDefinition::Resample,
+            time: sonalloy_schema::definition::SampleTimeDefinition::Resample,
         },
     }
 }
@@ -1422,9 +1427,9 @@ fn sample_only_definition(zones: Vec<SampleZoneDefinition>) -> InstrumentDefinit
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -1603,7 +1608,7 @@ fn release_sample_layer_waits_for_actual_release_with_sustain() {
         0.0,
         0.08,
     )]);
-    definition.layers[0].trigger.event = sonalloy_core::LayerTriggerEvent::NoteOff;
+    definition.layers[0].trigger.event = sonalloy_schema::definition::LayerTriggerEvent::NoteOff;
     let base_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/instruments");
     let instrument = compile_instrument(
         &definition,
@@ -1631,7 +1636,7 @@ fn release_sample_layer_waits_for_actual_release_with_sustain() {
     let armed = process_runtime(&mut runtime, 128, 0, &note_on);
     assert_eq!(
         runtime.voice_state(0),
-        Some(sonalloy_core::VoiceState::Active)
+        Some(sonalloy_runtime::VoiceState::Active)
     );
     assert!(armed.iter().flatten().all(|sample| sample.abs() < 1.0e-12));
 
@@ -1648,7 +1653,7 @@ fn release_sample_layer_waits_for_actual_release_with_sustain() {
     let held = process_runtime(&mut runtime, 512, 128, &sustain_and_note_off);
     assert_eq!(
         runtime.voice_state(0),
-        Some(sonalloy_core::VoiceState::Active)
+        Some(sonalloy_runtime::VoiceState::Active)
     );
     assert!(held.iter().flatten().all(|sample| sample.abs() < 1.0e-12));
 
@@ -1659,7 +1664,7 @@ fn release_sample_layer_waits_for_actual_release_with_sustain() {
     let release = process_runtime(&mut runtime, 512, 640, &pedal_up);
     assert_eq!(
         runtime.voice_state(0),
-        Some(sonalloy_core::VoiceState::Releasing)
+        Some(sonalloy_runtime::VoiceState::Releasing)
     );
     assert!(release.iter().flatten().all(|sample| sample.is_finite()));
     assert!(release[0].iter().any(|sample| sample.abs() > 1.0e-6));
@@ -1700,8 +1705,7 @@ fn sample_zone_mapping_and_asset_cache_select_by_key_and_share_preparation() {
         },
     );
     let instrument = result.instrument.expect("mapped sample compiles");
-    let sonalloy_core::compiler::CompiledGenerator::Sample(sample) =
-        &instrument.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Sample(sample) = &instrument.layers[0].generator
     else {
         panic!("sample layer compiles as a sample generator");
     };
@@ -1710,7 +1714,7 @@ fn sample_zone_mapping_and_asset_cache_select_by_key_and_share_preparation() {
         sample
             .zones
             .iter()
-            .all(sonalloy_core::compiler::CompiledSampleZone::is_enabled)
+            .all(sonalloy_runtime::ir::CompiledSampleZone::is_enabled)
     );
     assert!(Arc::ptr_eq(
         sample.zones[0].source.as_ref().expect("low source"),
@@ -1836,10 +1840,11 @@ fn sample_pitch_tracking_note_off_and_zone_gain_follow_the_selected_zone() {
     let GeneratorDefinition::Sample(sample) = &mut fixed_stretched.layers[0].generator else {
         unreachable!();
     };
-    sample.zones[0].playback.time = sonalloy_core::SampleTimeDefinition::FixedStretch {
-        ratio: 1.0,
-        stretch: sonalloy_core::SampleStretchOptions::default(),
-    };
+    sample.zones[0].playback.time =
+        sonalloy_schema::definition::SampleTimeDefinition::FixedStretch {
+            ratio: 1.0,
+            stretch: sonalloy_schema::definition::SampleStretchOptions::default(),
+        };
     let stretched_root = render(&fixed_stretched, 60, None, 32_000);
     let stretched_octave = render(&fixed_stretched, 72, None, 32_000);
     assert!(
@@ -1894,7 +1899,7 @@ fn sample_pitch_tracking_note_off_and_zone_gain_follow_the_selected_zone() {
     let GeneratorDefinition::Sample(sample) = &mut one_shot.layers[0].generator else {
         unreachable!();
     };
-    sample.note_off_behavior = sonalloy_core::SampleNoteOffBehavior::Ignore;
+    sample.note_off_behavior = sonalloy_schema::definition::SampleNoteOffBehavior::Ignore;
     let held = render(&one_shot, 60, None, 4096);
     let short_gate = render(&one_shot, 60, Some(64), 4096);
     let release = render(&tracked, 60, Some(64), 20_000);
@@ -1914,7 +1919,7 @@ fn sample_pitch_tracking_note_off_and_zone_gain_follow_the_selected_zone() {
     let GeneratorDefinition::Sample(sample) = &mut stretched_one_shot.layers[0].generator else {
         unreachable!();
     };
-    sample.note_off_behavior = sonalloy_core::SampleNoteOffBehavior::Ignore;
+    sample.note_off_behavior = sonalloy_schema::definition::SampleNoteOffBehavior::Ignore;
     let stretched_held = render(&stretched_one_shot, 60, None, 32_000);
     let stretched_short_gate = render(&stretched_one_shot, 60, Some(64), 32_000);
     assert_eq!(stretched_held.channels, stretched_short_gate.channels);
@@ -1951,19 +1956,19 @@ fn render_monophonic_sample(
         sources: vec![ModulationSourceDefinition::Lfo(LfoDefinition {
             id: "tuning_lfo".to_owned(),
             waveform: LfoWaveform::Sine,
-            rate: sonalloy_core::ModulationRateDefinition {
+            rate: sonalloy_schema::definition::ModulationRateDefinition {
                 value: 2.0,
-                unit: sonalloy_core::ModulationRateUnit::PerSecond,
+                unit: sonalloy_schema::definition::ModulationRateUnit::PerSecond,
             },
             phase: 0.0,
-            phase_mode: sonalloy_core::LfoPhaseMode::Reset,
+            phase_mode: sonalloy_schema::definition::LfoPhaseMode::Reset,
         })],
         routes: vec![ModulationRouteDefinition {
             source: "tuning_lfo".to_owned(),
             target: format!("layer.{}.tuning", definition.layers[0].id),
             depth: ModulationDepthDefinition {
                 value: depth,
-                unit: sonalloy_core::ModulationUnit::Cents,
+                unit: sonalloy_schema::parameter::ModulationUnit::Cents,
             },
             curve: ModulationCurve::Linear,
             depth_control: None,
@@ -2070,9 +2075,9 @@ fn sample_normalization_uses_each_zone_or_one_layer_reference() {
     };
     sample.zones[0].gain_db = 2.0;
     sample.zones[1].gain_db = -3.0;
-    sample.normalize = Some(sonalloy_core::SampleNormalizationDefinition {
-        scope: sonalloy_core::SampleNormalizationScope::Zone,
-        measure: sonalloy_core::SampleNormalizationMeasure::Peak,
+    sample.normalize = Some(sonalloy_schema::definition::SampleNormalizationDefinition {
+        scope: sonalloy_schema::definition::SampleNormalizationScope::Zone,
+        measure: sonalloy_schema::definition::SampleNormalizationMeasure::Peak,
         target_db: -6.0,
         reference_zone: None,
     });
@@ -2088,7 +2093,7 @@ fn sample_normalization_uses_each_zone_or_one_layer_reference() {
     let zone_compiled = compile(&source)
         .instrument
         .expect("zone normalization compiles");
-    let sonalloy_core::compiler::CompiledGenerator::Sample(zone_sample) =
+    let sonalloy_runtime::ir::CompiledGenerator::Sample(zone_sample) =
         &zone_compiled.layers[0].generator
     else {
         unreachable!();
@@ -2096,12 +2101,12 @@ fn sample_normalization_uses_each_zone_or_one_layer_reference() {
     for zone in &zone_sample.zones {
         let prepared = zone.source.as_ref().expect("sample zone is prepared");
         let peak = match &prepared.audio().channels {
-            sonalloy_core::PreparedAudioChannels::Mono { samples } => samples
+            sonalloy_runtime::audio::PreparedAudioChannels::Mono { samples } => samples
                 [zone.playback.start_frame..zone.playback.end_frame]
                 .iter()
                 .map(|value| value.abs())
                 .fold(0.0_f32, f32::max),
-            sonalloy_core::PreparedAudioChannels::Stereo { left, right } => left
+            sonalloy_runtime::audio::PreparedAudioChannels::Stereo { left, right } => left
                 [zone.playback.start_frame..zone.playback.end_frame]
                 .iter()
                 .chain(&right[zone.playback.start_frame..zone.playback.end_frame])
@@ -2121,16 +2126,16 @@ fn sample_normalization_uses_each_zone_or_one_layer_reference() {
     let GeneratorDefinition::Sample(sample) = &mut source.layers[0].generator else {
         unreachable!();
     };
-    sample.normalize = Some(sonalloy_core::SampleNormalizationDefinition {
-        scope: sonalloy_core::SampleNormalizationScope::Layer,
-        measure: sonalloy_core::SampleNormalizationMeasure::Peak,
+    sample.normalize = Some(sonalloy_schema::definition::SampleNormalizationDefinition {
+        scope: sonalloy_schema::definition::SampleNormalizationScope::Layer,
+        measure: sonalloy_schema::definition::SampleNormalizationMeasure::Peak,
         target_db: -6.0,
         reference_zone: Some("low".to_owned()),
     });
     let layer_compiled = compile(&source)
         .instrument
         .expect("layer normalization compiles");
-    let sonalloy_core::compiler::CompiledGenerator::Sample(layer_sample) =
+    let sonalloy_runtime::ir::CompiledGenerator::Sample(layer_sample) =
         &layer_compiled.layers[0].generator
     else {
         unreachable!();
@@ -2193,9 +2198,9 @@ fn sample_normalization_rejects_silence_but_unconfigured_samples_still_compile()
     let GeneratorDefinition::Sample(sample) = &mut source.layers[0].generator else {
         unreachable!();
     };
-    sample.normalize = Some(sonalloy_core::SampleNormalizationDefinition {
-        scope: sonalloy_core::SampleNormalizationScope::Zone,
-        measure: sonalloy_core::SampleNormalizationMeasure::Peak,
+    sample.normalize = Some(sonalloy_schema::definition::SampleNormalizationDefinition {
+        scope: sonalloy_schema::definition::SampleNormalizationScope::Zone,
+        measure: sonalloy_schema::definition::SampleNormalizationMeasure::Peak,
         target_db: -6.0,
         reference_zone: None,
     });
@@ -2249,7 +2254,7 @@ fn round_robin_selection_is_definition_ordered_and_block_independent() {
             compiled_result.diagnostics
         )
     });
-    let sonalloy_core::compiler::CompiledGenerator::Sample(sample) = &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Sample(sample) = &compiled.layers[0].generator
     else {
         panic!("sample layer compiles as a sample generator");
     };
@@ -2358,11 +2363,12 @@ fn round_robin_selection_is_captured_before_voice_stealing() {
             0.16,
         ),
     ]);
-    definition.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
+    definition.performance = sonalloy_schema::definition::PerformanceDefinition::Polyphonic {
         polyphony: 1,
-        voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
+        voice_stealing:
+            sonalloy_schema::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
-        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
+        headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
     };
     let base_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/instruments");
     let compiled = compile_instrument(
@@ -2418,11 +2424,12 @@ fn round_robin_selection_is_captured_before_voice_stealing() {
         0.08,
         0.16,
     )]);
-    direct.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
+    direct.performance = sonalloy_schema::definition::PerformanceDefinition::Polyphonic {
         polyphony: 1,
-        voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
+        voice_stealing:
+            sonalloy_schema::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
-        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
+        headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
     };
     let direct = compile_instrument(
         &direct,
@@ -2542,20 +2549,20 @@ fn missing_required_sample_rejects_the_instrument() {
 fn sample_without_hash_is_enabled() {
     let mut definition = hybrid_definition();
     match &mut definition.layers[0].generator {
-        sonalloy_core::GeneratorDefinition::Sample(sample) => {
+        sonalloy_schema::definition::GeneratorDefinition::Sample(sample) => {
             sample.zones[0].asset.sha256 = None;
         }
-        sonalloy_core::GeneratorDefinition::Oscillator(_)
-        | sonalloy_core::GeneratorDefinition::Noise(_)
-        | sonalloy_core::GeneratorDefinition::PhysicalString(_)
-        | sonalloy_core::GeneratorDefinition::Modal(_)
-        | sonalloy_core::GeneratorDefinition::Additive(_)
-        | sonalloy_core::GeneratorDefinition::Formant(_)
-        | sonalloy_core::GeneratorDefinition::Granular(_)
-        | sonalloy_core::GeneratorDefinition::WaveSequence(_)
-        | sonalloy_core::GeneratorDefinition::Wavetable(_)
-        | sonalloy_core::GeneratorDefinition::Spectral(_)
-        | sonalloy_core::GeneratorDefinition::OperatorModulation(_) => {
+        sonalloy_schema::definition::GeneratorDefinition::Oscillator(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Noise(_)
+        | sonalloy_schema::definition::GeneratorDefinition::PhysicalString(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Modal(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Additive(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Formant(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Granular(_)
+        | sonalloy_schema::definition::GeneratorDefinition::WaveSequence(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Wavetable(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Spectral(_)
+        | sonalloy_schema::definition::GeneratorDefinition::OperatorModulation(_) => {
             panic!("attack layer must be a sample")
         }
     }
@@ -2569,21 +2576,21 @@ fn sample_without_hash_is_enabled() {
     );
     let instrument = result.instrument.expect("sample without hash compiles");
     match &instrument.layers[0].generator {
-        sonalloy_core::compiler::CompiledGenerator::Sample(sample) => {
+        sonalloy_runtime::ir::CompiledGenerator::Sample(sample) => {
             assert!(sample.zones[0].is_enabled());
             assert!(sample.zones[0].source.is_some());
         }
-        sonalloy_core::compiler::CompiledGenerator::Oscillator(_)
-        | sonalloy_core::compiler::CompiledGenerator::Noise(_)
-        | sonalloy_core::compiler::CompiledGenerator::PhysicalString(_)
-        | sonalloy_core::compiler::CompiledGenerator::Modal(_)
-        | sonalloy_core::compiler::CompiledGenerator::Additive(_)
-        | sonalloy_core::compiler::CompiledGenerator::Formant(_)
-        | sonalloy_core::compiler::CompiledGenerator::Granular(_)
-        | sonalloy_core::compiler::CompiledGenerator::WaveSequence(_)
-        | sonalloy_core::compiler::CompiledGenerator::Wavetable(_)
-        | sonalloy_core::compiler::CompiledGenerator::Spectral(_)
-        | sonalloy_core::compiler::CompiledGenerator::OperatorModulation(_) => {
+        sonalloy_runtime::ir::CompiledGenerator::Oscillator(_)
+        | sonalloy_runtime::ir::CompiledGenerator::Noise(_)
+        | sonalloy_runtime::ir::CompiledGenerator::PhysicalString(_)
+        | sonalloy_runtime::ir::CompiledGenerator::Modal(_)
+        | sonalloy_runtime::ir::CompiledGenerator::Additive(_)
+        | sonalloy_runtime::ir::CompiledGenerator::Formant(_)
+        | sonalloy_runtime::ir::CompiledGenerator::Granular(_)
+        | sonalloy_runtime::ir::CompiledGenerator::WaveSequence(_)
+        | sonalloy_runtime::ir::CompiledGenerator::Wavetable(_)
+        | sonalloy_runtime::ir::CompiledGenerator::Spectral(_)
+        | sonalloy_runtime::ir::CompiledGenerator::OperatorModulation(_) => {
             panic!("attack layer must be a sample")
         }
     }
@@ -2597,20 +2604,20 @@ fn absolute_sample_path_is_enabled() {
         .canonicalize()
         .expect("reference asset exists");
     match &mut definition.layers[0].generator {
-        sonalloy_core::GeneratorDefinition::Sample(sample) => {
+        sonalloy_schema::definition::GeneratorDefinition::Sample(sample) => {
             sample.zones[0].asset.path = asset_path.to_string_lossy().into_owned();
         }
-        sonalloy_core::GeneratorDefinition::Oscillator(_)
-        | sonalloy_core::GeneratorDefinition::Noise(_)
-        | sonalloy_core::GeneratorDefinition::PhysicalString(_)
-        | sonalloy_core::GeneratorDefinition::Modal(_)
-        | sonalloy_core::GeneratorDefinition::Additive(_)
-        | sonalloy_core::GeneratorDefinition::Formant(_)
-        | sonalloy_core::GeneratorDefinition::Granular(_)
-        | sonalloy_core::GeneratorDefinition::WaveSequence(_)
-        | sonalloy_core::GeneratorDefinition::Wavetable(_)
-        | sonalloy_core::GeneratorDefinition::Spectral(_)
-        | sonalloy_core::GeneratorDefinition::OperatorModulation(_) => {
+        sonalloy_schema::definition::GeneratorDefinition::Oscillator(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Noise(_)
+        | sonalloy_schema::definition::GeneratorDefinition::PhysicalString(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Modal(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Additive(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Formant(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Granular(_)
+        | sonalloy_schema::definition::GeneratorDefinition::WaveSequence(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Wavetable(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Spectral(_)
+        | sonalloy_schema::definition::GeneratorDefinition::OperatorModulation(_) => {
             panic!("attack layer must be a sample")
         }
     }
@@ -2629,20 +2636,20 @@ fn absolute_sample_path_is_enabled() {
 fn mismatched_sample_hash_rejects_the_instrument() {
     let mut definition = hybrid_definition();
     match &mut definition.layers[0].generator {
-        sonalloy_core::GeneratorDefinition::Sample(sample) => {
+        sonalloy_schema::definition::GeneratorDefinition::Sample(sample) => {
             sample.zones[0].asset.sha256 = Some("00".repeat(32));
         }
-        sonalloy_core::GeneratorDefinition::Oscillator(_)
-        | sonalloy_core::GeneratorDefinition::Noise(_)
-        | sonalloy_core::GeneratorDefinition::PhysicalString(_)
-        | sonalloy_core::GeneratorDefinition::Modal(_)
-        | sonalloy_core::GeneratorDefinition::Additive(_)
-        | sonalloy_core::GeneratorDefinition::Formant(_)
-        | sonalloy_core::GeneratorDefinition::Granular(_)
-        | sonalloy_core::GeneratorDefinition::WaveSequence(_)
-        | sonalloy_core::GeneratorDefinition::Wavetable(_)
-        | sonalloy_core::GeneratorDefinition::Spectral(_)
-        | sonalloy_core::GeneratorDefinition::OperatorModulation(_) => {
+        sonalloy_schema::definition::GeneratorDefinition::Oscillator(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Noise(_)
+        | sonalloy_schema::definition::GeneratorDefinition::PhysicalString(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Modal(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Additive(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Formant(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Granular(_)
+        | sonalloy_schema::definition::GeneratorDefinition::WaveSequence(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Wavetable(_)
+        | sonalloy_schema::definition::GeneratorDefinition::Spectral(_)
+        | sonalloy_schema::definition::GeneratorDefinition::OperatorModulation(_) => {
             panic!("attack layer must be a sample")
         }
     }

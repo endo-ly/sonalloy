@@ -4,11 +4,12 @@ use std::sync::Arc;
 use rustfft::{FftPlanner, num_complex::Complex};
 use thiserror::Error;
 
-use crate::asset::{AssetError, DownmixPhaseWarning, load_mono_audio};
-use crate::compiler::{
+use sonalloy_runtime::ir::{
     PreparedWavetable, PreparedWavetableBand, PreparedWavetableFrame, WavetableSourceMetadata,
 };
-use crate::definition::{AssetReference, MonoChannelMode, WavetableFramePhaseMode};
+use sonalloy_schema::definition::{AssetReference, MonoChannelMode, WavetableFramePhaseMode};
+
+use crate::asset::{AssetError, DownmixPhaseWarning, load_mono_audio};
 
 const MIN_FRAME_LENGTH: usize = 64;
 const MAX_FRAME_LENGTH: usize = 4096;

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::midi::{MOD_WHEEL_CONTROLLER, SUSTAIN_PEDAL_CONTROLLER};
 use midly::{MidiMessage, Smf, Timing, TrackEventKind};
-use sonalloy_core::{Diagnostic, DiagnosticCode};
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RawMidiEventKind {

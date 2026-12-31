@@ -1,15 +1,18 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sonalloy_core::{
-    AdsrDefinition, BitcrusherProcessorDefinition, ChorusProcessorDefinition, CompileContext,
+use sonalloy_core::{CompileContext, RenderRequest, compile_instrument, render_instrument};
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEventKind, ProcessSpec,
+    ScheduledEvent,
+};
+use sonalloy_schema::definition::{
+    AdsrDefinition, BitcrusherProcessorDefinition, ChorusProcessorDefinition,
     CompressorProcessorDefinition, DynamicsDetectorDefinition, EqProcessorDefinition,
     FilterModeDefinition, FlangerProcessorDefinition, GateProcessorDefinition, GeneratorDefinition,
-    InstrumentDefinition, InstrumentProcessor, LimiterProcessorDefinition, ModulationCurve,
-    ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition, OscillatorWaveform,
-    PhaserProcessorDefinition, ProcessBlock, ProcessContext, ProcessEventKind, ProcessSpec,
-    ProcessorDefinition, RenderRequest, ResonatorProcessorDefinition, ScheduledEvent,
-    compile_instrument, render_instrument,
+    InstrumentDefinition, LimiterProcessorDefinition, ModulationCurve, ModulationDefinition,
+    ModulationDepthDefinition, ModulationRouteDefinition, OscillatorWaveform,
+    PhaserProcessorDefinition, ProcessorDefinition, ResonatorProcessorDefinition,
 };
 
 fn base_definition() -> InstrumentDefinition {
@@ -24,9 +27,9 @@ fn base_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.05,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -41,7 +44,7 @@ fn compile(
     definition: &InstrumentDefinition,
     sample_rate: f64,
     block_size: usize,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     let result = compile_instrument(
         definition,
         &CompileContext {
@@ -53,7 +56,8 @@ fn compile(
         result
             .diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.severity != sonalloy_core::DiagnosticSeverity::Error),
+            .all(|diagnostic| diagnostic.severity
+                != sonalloy_schema::diagnostics::DiagnosticSeverity::Error),
         "processor definition must compile: {:?}",
         result.diagnostics
     );
@@ -183,7 +187,7 @@ fn filter_modes_are_serialized_and_produce_distinct_outputs() {
         FilterModeDefinition::Notch,
     ] {
         definition.voice_processors = vec![ProcessorDefinition::Filter(
-            sonalloy_core::FilterProcessorDefinition {
+            sonalloy_schema::definition::FilterProcessorDefinition {
                 id: "tone".to_owned(),
                 mode,
                 cutoff_hz: 1_000.0,
@@ -229,9 +233,9 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             low_q: 1.2,
             high_q: 0.8,
             high_pass_hz: Some(60.0),
-            high_pass_slope: sonalloy_core::EqSlopeDefinition::Db24,
+            high_pass_slope: sonalloy_schema::definition::EqSlopeDefinition::Db24,
             low_pass_hz: Some(15_000.0),
-            low_pass_slope: sonalloy_core::EqSlopeDefinition::Db12,
+            low_pass_slope: sonalloy_schema::definition::EqSlopeDefinition::Db12,
         }),
         ProcessorDefinition::Resonator(ResonatorProcessorDefinition {
             id: "body".to_owned(),
@@ -262,9 +266,9 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             low_q: std::f32::consts::FRAC_1_SQRT_2,
             high_q: std::f32::consts::FRAC_1_SQRT_2,
             high_pass_hz: None,
-            high_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
+            high_pass_slope: sonalloy_schema::definition::EqSlopeDefinition::default(),
             low_pass_hz: None,
-            low_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
+            low_pass_slope: sonalloy_schema::definition::EqSlopeDefinition::default(),
         }),
         ProcessorDefinition::Resonator(ResonatorProcessorDefinition {
             id: "voice_body".to_owned(),
@@ -282,8 +286,8 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             knee_db: 6.0,
             makeup_gain_db: 2.0,
             mix: 1.0,
-            detector: sonalloy_core::DynamicsDetectorDefinition::SelfSignal,
-            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            detector: sonalloy_schema::definition::DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_schema::definition::CompressorDetectionMode::Peak,
             rms_window_ms: 10.0,
             sidechain_hpf_hz: 0.0,
             stereo_link: 1.0,
@@ -312,9 +316,9 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             low_q: std::f32::consts::FRAC_1_SQRT_2,
             high_q: std::f32::consts::FRAC_1_SQRT_2,
             high_pass_hz: None,
-            high_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
+            high_pass_slope: sonalloy_schema::definition::EqSlopeDefinition::default(),
             low_pass_hz: None,
-            low_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
+            low_pass_slope: sonalloy_schema::definition::EqSlopeDefinition::default(),
         }),
         ProcessorDefinition::Chorus(ChorusProcessorDefinition {
             id: "chorus".to_owned(),
@@ -355,8 +359,8 @@ fn all_processor_scopes_compile_with_stable_parameter_ids() {
             knee_db: 6.0,
             makeup_gain_db: 2.0,
             mix: 1.0,
-            detector: sonalloy_core::DynamicsDetectorDefinition::SelfSignal,
-            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            detector: sonalloy_schema::definition::DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_schema::definition::CompressorDetectionMode::Peak,
             rms_window_ms: 10.0,
             sidechain_hpf_hz: 0.0,
             stereo_link: 1.0,
@@ -479,8 +483,8 @@ fn processor_parameter_changes_and_global_modulation_are_block_size_independent(
             knee_db: 6.0,
             makeup_gain_db: 0.0,
             mix: 1.0,
-            detector: sonalloy_core::DynamicsDetectorDefinition::SelfSignal,
-            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            detector: sonalloy_schema::definition::DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_schema::definition::CompressorDetectionMode::Peak,
             rms_window_ms: 10.0,
             sidechain_hpf_hz: 0.0,
             stereo_link: 1.0,
@@ -503,7 +507,7 @@ fn processor_parameter_changes_and_global_modulation_are_block_size_independent(
             target: "global.processor.chorus.width".to_owned(),
             depth: ModulationDepthDefinition {
                 value: 1.0,
-                unit: sonalloy_core::ModulationUnit::Normalized,
+                unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
             },
             curve: ModulationCurve::Linear,
             depth_control: None,
@@ -622,9 +626,9 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
         low_q: std::f32::consts::FRAC_1_SQRT_2,
         high_q: std::f32::consts::FRAC_1_SQRT_2,
         high_pass_hz: None,
-        high_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
+        high_pass_slope: sonalloy_schema::definition::EqSlopeDefinition::default(),
         low_pass_hz: None,
-        low_pass_slope: sonalloy_core::EqSlopeDefinition::default(),
+        low_pass_slope: sonalloy_schema::definition::EqSlopeDefinition::default(),
     })];
     definition.global_processors = vec![
         ProcessorDefinition::Chorus(ChorusProcessorDefinition {
@@ -666,8 +670,8 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
             knee_db: 6.0,
             makeup_gain_db: 2.0,
             mix: 1.0,
-            detector: sonalloy_core::DynamicsDetectorDefinition::SelfSignal,
-            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            detector: sonalloy_schema::definition::DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_schema::definition::CompressorDetectionMode::Peak,
             rms_window_ms: 10.0,
             sidechain_hpf_hz: 0.0,
             stereo_link: 1.0,
@@ -685,7 +689,7 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
     ];
     let compiled = compile(&definition, 48_000.0, 257);
     let spec = ProcessSpec::new(48_000.0, 257, 0, 2).expect("valid spec");
-    let event = [sonalloy_core::ProcessEvent {
+    let event = [sonalloy_runtime::process::ProcessEvent {
         sample_offset: 0,
         kind: ProcessEventKind::NoteOn {
             note_id: 1,
@@ -707,8 +711,8 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
             events: &event,
             input: &[],
@@ -727,8 +731,8 @@ fn processor_expansion_reset_matches_a_fresh_runtime() {
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
             events: &event,
             input: &[],
@@ -787,7 +791,7 @@ fn limiter_never_exceeds_its_ceiling() {
 
 #[test]
 fn nonlinear_processor_attributes_flow_through_compilation() {
-    use sonalloy_core::{
+    use sonalloy_schema::definition::{
         DriveProcessorDefinition, DriveTopologyDefinition, LadderFilterProcessorDefinition,
         OversamplingModeDefinition,
     };
@@ -871,9 +875,11 @@ fn limiter_reports_lookahead_and_true_peak_latency() {
 #[test]
 fn voice_gate_lookahead_reports_latency_and_drains_the_note_tail() {
     let mut baseline_definition = base_definition();
-    baseline_definition.layers[0].envelope.release_curve = sonalloy_core::AdsrCurve::Linear;
+    baseline_definition.layers[0].envelope.release_curve =
+        sonalloy_schema::definition::AdsrCurve::Linear;
     let mut gated_definition = base_definition();
-    gated_definition.layers[0].envelope.release_curve = sonalloy_core::AdsrCurve::Linear;
+    gated_definition.layers[0].envelope.release_curve =
+        sonalloy_schema::definition::AdsrCurve::Linear;
     gated_definition.voice_processors = vec![ProcessorDefinition::Gate(GateProcessorDefinition {
         id: "voice_gate".to_owned(),
         threshold_db: -80.0,

@@ -3,8 +3,8 @@ name = "sonalloy-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Command-line interface for rendering, inspecting, and performing Sonalloy instruments"
 license.workspace = true
-description.workspace = true
 repository.workspace = true
 publish.workspace = true
 
@@ -13,35 +13,37 @@ name = "sonalloy"
 path = "src/main.rs"
 
 [dependencies]
-cpal = { version = "=0.18.2", features = ["realtime"] }
-clap = { version = "4.6.4", features = ["derive"] }
-crossbeam-queue = "0.3.13"
-ebur128 = "0.1.10"
-glob = "0.3.4"
-hound = "3.5.1"
-midly = "0.5.3"
-midir = "0.11.0"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.151", features = ["preserve_order"] }
+clap.workspace = true
+cpal.workspace = true
+crossbeam-queue.workspace = true
+ebur128.workspace = true
+flate2.workspace = true
+glob.workspace = true
+hound.workspace = true
+midly.workspace = true
+midir.workspace = true
+num-bigint.workspace = true
+num-rational.workspace = true
+num-traits.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha2.workspace = true
 sonalloy-core = { path = "../sonalloy-core" }
-ureq = { version = "3", features = ["json"] }
-flate2 = "1.1.10"
-tar = "0.4.46"
-sha2 = "0.11.0"
-tempfile = "3.27.0"
-yaml-rust2 = "0.13.0"
-num-rational = "0.4.2"
-num-bigint = "0.4"
-num-traits = "0.2.19"
-thiserror = "2.0.21"
+sonalloy-runtime = { path = "../sonalloy-runtime" }
+sonalloy-schema = { path = "../sonalloy-schema" }
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+yaml-rust2.workspace = true
 
 [build-dependencies]
-serde_json = "1.0.151"
+serde_json.workspace = true
 
 [dev-dependencies]
-assert_cmd = "2.2.2"
-hound = "3.5.1"
-predicates = "3.1.4"
+assert_cmd.workspace = true
+hound.workspace = true
+predicates.workspace = true
 
 [lints]
 workspace = true

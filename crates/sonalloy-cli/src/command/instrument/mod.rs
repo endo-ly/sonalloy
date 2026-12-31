@@ -5,11 +5,12 @@ use serde::Serialize;
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
-use sonalloy_core::{
-    AdsrDefinition, Diagnostic, DiagnosticCode, InstrumentDefinition, InstrumentMetadata,
-    LayerDefinition, LayerTriggerDefinition, OscillatorDefinition, OscillatorWaveform,
-    PerformanceDefinition, ProcessorDefinition, VoiceStealingDefinition,
+use sonalloy_schema::definition::{
+    AdsrDefinition, InstrumentDefinition, InstrumentMetadata, LayerDefinition,
+    LayerTriggerDefinition, OscillatorDefinition, OscillatorWaveform, PerformanceDefinition,
+    ProcessorDefinition, VoiceStealingDefinition,
 };
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::output::{print_diagnostics, print_failure, print_warnings};
 
@@ -208,7 +209,7 @@ fn run_validate(args: &BatchDefinitionArgs) -> ExitCode {
             println!("{} {}", file.status, file.path);
             print_warnings(&file.diagnostics);
             for diagnostic in &file.diagnostics {
-                if diagnostic.severity == sonalloy_core::DiagnosticSeverity::Error {
+                if diagnostic.severity == sonalloy_schema::diagnostics::DiagnosticSeverity::Error {
                     eprintln!("  error[{:?}]: {}", diagnostic.code, diagnostic.message);
                     if let Some(path) = &diagnostic.path {
                         eprintln!("    path: {path}");
@@ -596,7 +597,7 @@ fn print_report_text(report: &InstrumentReport) {
 
 fn default_definition() -> InstrumentDefinition {
     InstrumentDefinition {
-        schema_version: sonalloy_core::CURRENT_SCHEMA_VERSION,
+        schema_version: sonalloy_schema::definition::CURRENT_SCHEMA_VERSION,
         external_audio: None,
         metadata: InstrumentMetadata {
             name: "Basic Poly Synth".to_owned(),
@@ -610,7 +611,7 @@ fn default_definition() -> InstrumentDefinition {
             polyphony: 16,
             voice_stealing: VoiceStealingDefinition::QuietestReleasingThenOldest,
             choke_groups: Vec::new(),
-            headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
+            headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
         },
         analog_drift: None,
         layers: vec![LayerDefinition {
@@ -618,7 +619,7 @@ fn default_definition() -> InstrumentDefinition {
             enabled: true,
             choke_group: None,
             trigger: LayerTriggerDefinition {
-                event: sonalloy_core::LayerTriggerEvent::NoteOn,
+                event: sonalloy_schema::definition::LayerTriggerEvent::NoteOn,
                 key_min: 0,
                 key_max: 127,
                 velocity_min: 1,
@@ -632,30 +633,33 @@ fn default_definition() -> InstrumentDefinition {
                 decay_seconds: 0.18,
                 sustain_level: 0.65,
                 release_seconds: 0.3,
-                attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-                decay_curve: sonalloy_core::AdsrCurve::Exponential,
-                release_curve: sonalloy_core::AdsrCurve::Exponential,
+                attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+                decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+                release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
                 decay_depth_db: 60.0,
                 declick: true,
             },
-            generator: sonalloy_core::GeneratorDefinition::Oscillator(OscillatorDefinition {
-                waveform: OscillatorWaveform::Saw,
-                phase_mode: sonalloy_core::PhaseMode::Reset,
-                phase: 0.0,
-                hard_sync: None,
-                waveshaping: None,
-                phase_distortion: None,
-                wavefold: None,
-                feedback: None,
-                unison: None,
-                nonlinear_scope: sonalloy_core::NonlinearScopeDefinition::default(),
-            }),
+            generator: sonalloy_schema::definition::GeneratorDefinition::Oscillator(
+                OscillatorDefinition {
+                    waveform: OscillatorWaveform::Saw,
+                    phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
+                    phase: 0.0,
+                    hard_sync: None,
+                    waveshaping: None,
+                    phase_distortion: None,
+                    wavefold: None,
+                    feedback: None,
+                    unison: None,
+                    nonlinear_scope: sonalloy_schema::definition::NonlinearScopeDefinition::default(
+                    ),
+                },
+            ),
             processors: Vec::new(),
         }],
         voice_processors: vec![ProcessorDefinition::Filter(
-            sonalloy_core::FilterProcessorDefinition {
+            sonalloy_schema::definition::FilterProcessorDefinition {
                 id: "tone".to_owned(),
-                mode: sonalloy_core::FilterModeDefinition::LowPass,
+                mode: sonalloy_schema::definition::FilterModeDefinition::LowPass,
                 cutoff_hz: 12_000.0,
                 resonance: 0.12,
             },

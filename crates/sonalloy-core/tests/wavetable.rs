@@ -2,12 +2,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use approx::assert_relative_eq;
-use sonalloy_core::{
-    AdsrDefinition, AssetReference, CompileContext, DiagnosticCode, GeneratorDefinition,
-    InstrumentDefinition, InstrumentProcessor, MonoChannelMode, ProcessBlock, ProcessContext,
-    ProcessEventKind, ProcessSpec, RenderRequest, ScheduledEvent, UnisonDefinition,
-    WavetableDefinition, compile_instrument, render_instrument,
+use sonalloy_core::{CompileContext, RenderRequest, compile_instrument, render_instrument};
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEventKind, ProcessSpec,
+    ScheduledEvent,
 };
+use sonalloy_schema::definition::{
+    AdsrDefinition, AssetReference, GeneratorDefinition, InstrumentDefinition, MonoChannelMode,
+    UnisonDefinition, WavetableDefinition,
+};
+use sonalloy_schema::diagnostics::DiagnosticCode;
 use tempfile::TempDir;
 
 fn fixture_directory() -> TempDir {
@@ -127,10 +131,10 @@ fn definition(asset_path: String, unison: Option<UnisonDefinition>) -> Instrumen
     let mut definition: InstrumentDefinition =
         serde_json::from_str(&std::fs::read_to_string(path).expect("reference Definition exists"))
             .expect("reference Definition parses");
-    if let sonalloy_core::PerformanceDefinition::Polyphonic { headroom, .. } =
+    if let sonalloy_schema::definition::PerformanceDefinition::Polyphonic { headroom, .. } =
         &mut definition.performance
     {
-        *headroom = sonalloy_core::PolyphonyHeadroomMode::None;
+        *headroom = sonalloy_schema::definition::PolyphonyHeadroomMode::None;
     }
     definition.layers[0].gain_db = 0.0;
     definition.layers[0].envelope = AdsrDefinition {
@@ -138,9 +142,9 @@ fn definition(asset_path: String, unison: Option<UnisonDefinition>) -> Instrumen
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -152,9 +156,9 @@ fn definition(asset_path: String, unison: Option<UnisonDefinition>) -> Instrumen
         frame_length: 64,
         channel_mode: MonoChannelMode::Mid,
         position: 0.0,
-        phase_mode: sonalloy_core::PhaseMode::Reset,
+        phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
         phase: 0.0,
-        frame_phase_mode: sonalloy_core::WavetableFramePhaseMode::Preserve,
+        frame_phase_mode: sonalloy_schema::definition::WavetableFramePhaseMode::Preserve,
         unison,
     });
     definition.modulation = None;
@@ -165,7 +169,7 @@ fn compile(
     definition: &InstrumentDefinition,
     base_dir: &Path,
     block_size: usize,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     let result = compile_instrument(definition, &context(base_dir, block_size));
     result.instrument.expect("Wavetable compiles")
 }
@@ -217,7 +221,7 @@ fn wavetable_compiles_band_tables_and_renders_at_the_correct_pitch() {
         },
     );
     let compiled = result.instrument.expect("Wavetable compiles");
-    let sonalloy_core::compiler::CompiledGenerator::Wavetable(wavetable) =
+    let sonalloy_runtime::ir::CompiledGenerator::Wavetable(wavetable) =
         &compiled.layers[0].generator
     else {
         panic!("definition must compile to a Wavetable");
@@ -338,7 +342,7 @@ fn wavetable_frame_phase_modes_align_an_inverted_morph() {
         }
     }
     write_pcm16_wav(&path, &samples);
-    let render_mode = |mode: sonalloy_core::WavetableFramePhaseMode| {
+    let render_mode = |mode: sonalloy_schema::definition::WavetableFramePhaseMode| {
         let mut definition = definition(
             path.file_name().unwrap().to_string_lossy().into_owned(),
             None,
@@ -355,9 +359,10 @@ fn wavetable_frame_phase_modes_align_an_inverted_morph() {
             .sum();
         energy
     };
-    let preserved = render_mode(sonalloy_core::WavetableFramePhaseMode::Preserve);
-    let aligned = render_mode(sonalloy_core::WavetableFramePhaseMode::AlignFundamental);
-    let minimum = render_mode(sonalloy_core::WavetableFramePhaseMode::MinimumPhase);
+    let preserved = render_mode(sonalloy_schema::definition::WavetableFramePhaseMode::Preserve);
+    let aligned =
+        render_mode(sonalloy_schema::definition::WavetableFramePhaseMode::AlignFundamental);
+    let minimum = render_mode(sonalloy_schema::definition::WavetableFramePhaseMode::MinimumPhase);
     assert!(
         aligned > preserved * 10.0,
         "aligned {aligned}, preserved {preserved}"
@@ -394,7 +399,7 @@ fn wavetable_position_and_unison_change_the_compiled_output_mode_and_signal() {
         Some(UnisonDefinition {
             voices: 5,
             detune_cents: 14.0,
-            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
+            detune_curve: sonalloy_schema::definition::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.8,
             phase_spread: 0.5,
         }),
@@ -402,9 +407,9 @@ fn wavetable_position_and_unison_change_the_compiled_output_mode_and_signal() {
     let compiled = compile(&stereo, base_dir, 257);
     assert_eq!(
         compiled.layers[0].generator.output_mode(),
-        sonalloy_core::compiler::GeneratorOutputMode::Stereo
+        sonalloy_runtime::ir::GeneratorOutputMode::Stereo
     );
-    let sonalloy_core::compiler::CompiledGenerator::Wavetable(wavetable) =
+    let sonalloy_runtime::ir::CompiledGenerator::Wavetable(wavetable) =
         &compiled.layers[0].generator
     else {
         panic!("definition must compile to a Wavetable");
@@ -445,7 +450,7 @@ fn wavetable_position_and_unison_change_the_compiled_output_mode_and_signal() {
         Some(UnisonDefinition {
             voices: 8,
             detune_cents: 18.0,
-            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
+            detune_curve: sonalloy_schema::definition::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.9,
             phase_spread: 0.25,
         }),
@@ -503,13 +508,11 @@ fn wavetable_preparation_is_shared_for_identical_asset_references() {
     second.id = "second".to_owned();
     definition.layers.push(second);
     let compiled = compile(&definition, base_dir, 257);
-    let sonalloy_core::compiler::CompiledGenerator::Wavetable(first) =
-        &compiled.layers[0].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Wavetable(first) = &compiled.layers[0].generator
     else {
         panic!("first layer must be a Wavetable");
     };
-    let sonalloy_core::compiler::CompiledGenerator::Wavetable(second) =
-        &compiled.layers[1].generator
+    let sonalloy_runtime::ir::CompiledGenerator::Wavetable(second) = &compiled.layers[1].generator
     else {
         panic!("second layer must be a Wavetable");
     };
@@ -641,10 +644,10 @@ fn wavetable_output_is_stable_across_block_sizes_and_reset() {
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
-            events: &[sonalloy_core::ProcessEvent {
+            events: &[sonalloy_runtime::process::ProcessEvent {
                 sample_offset: 0,
                 kind: ProcessEventKind::NoteOn {
                     note_id: 1,
@@ -668,10 +671,10 @@ fn wavetable_output_is_stable_across_block_sizes_and_reset() {
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
-            events: &[sonalloy_core::ProcessEvent {
+            events: &[sonalloy_runtime::process::ProcessEvent {
                 sample_offset: 0,
                 kind: ProcessEventKind::NoteOn {
                     note_id: 1,
@@ -696,10 +699,10 @@ fn missing_required_wavetable_asset_rejects_the_instrument() {
     let mut definition = definition(missing, None);
     let mut fallback = definition.layers[0].clone();
     fallback.id = "fallback".to_owned();
-    fallback.generator =
-        sonalloy_core::GeneratorDefinition::Oscillator(sonalloy_core::OscillatorDefinition {
-            waveform: sonalloy_core::OscillatorWaveform::Sine,
-            phase_mode: sonalloy_core::PhaseMode::Reset,
+    fallback.generator = sonalloy_schema::definition::GeneratorDefinition::Oscillator(
+        sonalloy_schema::definition::OscillatorDefinition {
+            waveform: sonalloy_schema::definition::OscillatorWaveform::Sine,
+            phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
             phase: 0.0,
             hard_sync: None,
             waveshaping: None,
@@ -707,8 +710,9 @@ fn missing_required_wavetable_asset_rejects_the_instrument() {
             wavefold: None,
             feedback: None,
             unison: None,
-            nonlinear_scope: sonalloy_core::NonlinearScopeDefinition::default(),
-        });
+            nonlinear_scope: sonalloy_schema::definition::NonlinearScopeDefinition::default(),
+        },
+    );
     definition.layers.push(fallback);
     let result = compile_instrument(
         &definition,

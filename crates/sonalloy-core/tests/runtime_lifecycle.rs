@@ -1,17 +1,27 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sonalloy_core::{
-    CompileContext, CompressorProcessorDefinition, DiagnosticCode, DriveProcessorDefinition,
-    DynamicsDetectorDefinition, ExternalAudioChannels, ExternalAudioInputDefinition,
-    FlangerProcessorDefinition, InstrumentProcessor, InstrumentRuntime, ModulationCurve,
-    ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition, ModulationUnit,
-    PerformanceDefinition, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind,
-    ProcessSpec, ProcessorDefinition, PublishError, ReclaimableRuntimeResourceKind, RuntimeState,
-    TransportState, compile_instrument,
+use sonalloy_core::{CompileContext, compile_instrument};
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec,
+    TransportState,
 };
+use sonalloy_runtime::{
+    InstrumentRuntime, PublishError, ReclaimableRuntimeResourceKind, RuntimeState,
+};
+use sonalloy_schema::definition::{
+    CompressorProcessorDefinition, DriveProcessorDefinition, DynamicsDetectorDefinition,
+    ExternalAudioChannels, ExternalAudioInputDefinition, FlangerProcessorDefinition,
+    ModulationCurve, ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition,
+    PerformanceDefinition, ProcessorDefinition,
+};
+use sonalloy_schema::diagnostics::DiagnosticCode;
+use sonalloy_schema::parameter::ModulationUnit;
 
-fn definition_json(waveform: &str, gain_db: f32) -> sonalloy_core::InstrumentDefinition {
+fn definition_json(
+    waveform: &str,
+    gain_db: f32,
+) -> sonalloy_schema::definition::InstrumentDefinition {
     let mut value: serde_json::Value = serde_json::from_str(include_str!(
         "../../../testdata/instruments/basic-poly-synth.json"
     ))
@@ -22,8 +32,8 @@ fn definition_json(waveform: &str, gain_db: f32) -> sonalloy_core::InstrumentDef
 }
 
 fn compile(
-    definition: &sonalloy_core::InstrumentDefinition,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+    definition: &sonalloy_schema::definition::InstrumentDefinition,
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     compile_with_spec(
         definition,
         ProcessSpec::new(48_000.0, 64, 0, 2).expect("valid process spec"),
@@ -31,9 +41,9 @@ fn compile(
 }
 
 fn compile_with_spec(
-    definition: &sonalloy_core::InstrumentDefinition,
+    definition: &sonalloy_schema::definition::InstrumentDefinition,
     process_spec: ProcessSpec,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     let result = compile_instrument(
         definition,
         &CompileContext {
@@ -49,7 +59,7 @@ fn compile_with_spec(
 }
 
 fn active_runtime(
-    compiled: Arc<sonalloy_core::CompiledInstrument>,
+    compiled: Arc<sonalloy_runtime::ir::CompiledInstrument>,
     spec: ProcessSpec,
 ) -> InstrumentRuntime {
     let mut runtime = InstrumentRuntime::new(compiled);
@@ -58,26 +68,32 @@ fn active_runtime(
     runtime
 }
 
-fn global_drive_definition(waveform: &str, gain_db: f32) -> sonalloy_core::InstrumentDefinition {
+fn global_drive_definition(
+    waveform: &str,
+    gain_db: f32,
+) -> sonalloy_schema::definition::InstrumentDefinition {
     let mut definition = definition_json(waveform, gain_db);
     definition.global_processors = vec![ProcessorDefinition::Drive(DriveProcessorDefinition {
         id: "drive".to_owned(),
         amount: 0.0,
         mix: 1.0,
-        topology: sonalloy_core::DriveTopologyDefinition::default(),
-        oversampling: sonalloy_core::OversamplingModeDefinition::default(),
+        topology: sonalloy_schema::definition::DriveTopologyDefinition::default(),
+        oversampling: sonalloy_schema::definition::OversamplingModeDefinition::default(),
         pre_high_pass_hz: 20.0,
         post_low_pass_hz: 18_000.0,
     })];
     definition
 }
 
-fn global_filter_definition(waveform: &str, gain_db: f32) -> sonalloy_core::InstrumentDefinition {
+fn global_filter_definition(
+    waveform: &str,
+    gain_db: f32,
+) -> sonalloy_schema::definition::InstrumentDefinition {
     let mut definition = definition_json(waveform, gain_db);
     definition.global_processors = vec![ProcessorDefinition::Filter(
-        sonalloy_core::FilterProcessorDefinition {
+        sonalloy_schema::definition::FilterProcessorDefinition {
             id: "filter".to_owned(),
-            mode: sonalloy_core::FilterModeDefinition::LowPass,
+            mode: sonalloy_schema::definition::FilterModeDefinition::LowPass,
             cutoff_hz: 1_200.0,
             resonance: 0.0,
         },
@@ -88,7 +104,7 @@ fn global_filter_definition(waveform: &str, gain_db: f32) -> sonalloy_core::Inst
 fn performance_control_definition(
     waveform: &str,
     gain_db: f32,
-) -> sonalloy_core::InstrumentDefinition {
+) -> sonalloy_schema::definition::InstrumentDefinition {
     let mut definition = definition_json(waveform, gain_db);
     definition.modulation = Some(ModulationDefinition {
         sources: Vec::new(),
@@ -110,7 +126,10 @@ fn performance_control_definition(
     definition
 }
 
-fn monophonic_definition(waveform: &str, gain_db: f32) -> sonalloy_core::InstrumentDefinition {
+fn monophonic_definition(
+    waveform: &str,
+    gain_db: f32,
+) -> sonalloy_schema::definition::InstrumentDefinition {
     let mut definition = definition_json(waveform, gain_db);
     definition.performance = PerformanceDefinition::Monophonic {
         legato: true,
@@ -133,7 +152,7 @@ fn process(runtime: &mut InstrumentRuntime, frame: u64, events: &[ProcessEvent])
                 tempo_bpm: 120.0,
                 beat_position: frame_f64 / 24_000.0,
                 bar_position: frame_f64 / 192_000.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
                 transport_state: TransportState::Playing,
             },
             events,
@@ -145,8 +164,8 @@ fn process(runtime: &mut InstrumentRuntime, frame: u64, events: &[ProcessEvent])
 }
 
 fn runtime_after_update(
-    first: &Arc<sonalloy_core::CompiledInstrument>,
-    second: &Arc<sonalloy_core::CompiledInstrument>,
+    first: &Arc<sonalloy_runtime::ir::CompiledInstrument>,
+    second: &Arc<sonalloy_runtime::ir::CompiledInstrument>,
 ) -> InstrumentRuntime {
     let spec = ProcessSpec::new(48_000.0, 64, 0, 2).expect("valid process spec");
     let mut runtime = InstrumentRuntime::new(Arc::clone(first));
@@ -211,7 +230,7 @@ fn lifecycle_update_routes_new_notes_and_reclaims_old_generation() {
     assert_eq!(runtime.state(), RuntimeState::Unprepared);
     assert_eq!(
         runtime.activate(),
-        Err(sonalloy_core::ProcessError::NotPrepared)
+        Err(sonalloy_runtime::process::ProcessError::NotPrepared)
     );
     runtime.prepare(spec).expect("runtime prepares");
     assert_eq!(runtime.state(), RuntimeState::Prepared);
@@ -1019,7 +1038,7 @@ fn publish_rejects_latency_and_external_input_changes_for_reactivation() {
     assert!(matches!(
         runtime.publish_prepared(&mut latency_update),
         Err(PublishError::RequiresReactivation {
-            reason: sonalloy_core::ReactivationReason::LatencyChanged,
+            reason: sonalloy_runtime::ReactivationReason::LatencyChanged,
             ..
         })
     ));
@@ -1048,7 +1067,7 @@ fn publish_rejects_latency_and_external_input_changes_for_reactivation() {
             makeup_gain_db: 2.0,
             mix: 1.0,
             detector: DynamicsDetectorDefinition::ExternalAudio,
-            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            detection_mode: sonalloy_schema::definition::CompressorDetectionMode::Peak,
             rms_window_ms: 10.0,
             sidechain_hpf_hz: 0.0,
             stereo_link: 1.0,
@@ -1063,7 +1082,7 @@ fn publish_rejects_latency_and_external_input_changes_for_reactivation() {
     assert!(matches!(
         runtime.publish_prepared(&mut external_update),
         Err(PublishError::RequiresReactivation {
-            reason: sonalloy_core::ReactivationReason::InputChannelsChanged,
+            reason: sonalloy_runtime::ReactivationReason::InputChannelsChanged,
             ..
         })
     ));
@@ -1160,14 +1179,14 @@ fn stale_revision_is_ignored_but_current_invalid_handle_is_fatal() {
             tempo_bpm: 120.0,
             beat_position: 0.0,
             bar_position: 0.0,
-            time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
+            time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
             transport_state: TransportState::Playing,
         },
         events: &[ProcessEvent {
             sample_offset: 0,
             kind: ProcessEventKind::ParameterChange {
                 catalog_revision: second.parameter_catalog_revision(),
-                parameter: sonalloy_core::ParameterHandle::from_index(usize::MAX),
+                parameter: sonalloy_schema::parameter::ParameterHandle::new(usize::MAX),
                 normalized: 0.5,
             },
         }],
@@ -1176,7 +1195,7 @@ fn stale_revision_is_ignored_but_current_invalid_handle_is_fatal() {
     });
     assert!(matches!(
         result,
-        Err(sonalloy_core::ProcessError::ParameterHandleOutOfRange { .. })
+        Err(sonalloy_runtime::process::ProcessError::ParameterHandleOutOfRange { .. })
     ));
     assert_eq!(runtime.state(), RuntimeState::Faulted);
     runtime.prepare(spec).expect("faulted runtime re-prepares");
@@ -1201,7 +1220,7 @@ fn lifecycle_requires_activation_and_rejects_processing_after_deactivation() {
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
                 transport_state: TransportState::Playing,
             },
             events: &[],
@@ -1209,7 +1228,10 @@ fn lifecycle_requires_activation_and_rejects_processing_after_deactivation() {
             output: &mut output,
         })
     };
-    assert_eq!(result, Err(sonalloy_core::ProcessError::NotActive));
+    assert_eq!(
+        result,
+        Err(sonalloy_runtime::process::ProcessError::NotActive)
+    );
     assert!(left.iter().all(|sample| *sample == 0.0));
     runtime.activate().expect("runtime activates");
     {
@@ -1222,7 +1244,7 @@ fn lifecycle_requires_activation_and_rejects_processing_after_deactivation() {
                     tempo_bpm: 120.0,
                     beat_position: 0.0,
                     bar_position: 0.0,
-                    time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
+                    time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
                     transport_state: TransportState::Playing,
                 },
                 events: &[],
@@ -1241,7 +1263,7 @@ fn lifecycle_requires_activation_and_rejects_processing_after_deactivation() {
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
                 transport_state: TransportState::Playing,
             },
             events: &[],
@@ -1249,6 +1271,9 @@ fn lifecycle_requires_activation_and_rejects_processing_after_deactivation() {
             output: &mut output,
         })
     };
-    assert_eq!(result, Err(sonalloy_core::ProcessError::NotActive));
+    assert_eq!(
+        result,
+        Err(sonalloy_runtime::process::ProcessError::NotActive)
+    );
     assert_eq!(runtime.state(), RuntimeState::Prepared);
 }

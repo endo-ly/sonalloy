@@ -60,6 +60,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes cmake g++ pkg-config libasound2-dev ffmpeg
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Check crate dependencies
+        run: node scripts/verify/crate-deps.mjs
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test

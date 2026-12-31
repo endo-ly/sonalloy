@@ -3,11 +3,14 @@ use std::sync::Arc;
 
 use approx::assert_relative_eq;
 use sonalloy_core::{
-    AdsrDefinition, AudioAnalysisOptions, CompileContext, GeneratorDefinition, HardSyncDefinition,
-    InstrumentDefinition, InstrumentProcessor, OscillatorDefinition, OscillatorFeedbackDefinition,
-    OscillatorWaveform, PhaseDistortionDefinition, ProcessSpec, RenderRequest, RenderedAudio,
-    ScheduledEvent, UnisonDefinition, WavefoldDefinition, WaveshapingDefinition,
-    analyze_rendered_audio, compile_instrument, render_instrument,
+    AudioAnalysisOptions, CompileContext, RenderRequest, RenderedAudio, analyze_rendered_audio,
+    compile_instrument, render_instrument,
+};
+use sonalloy_runtime::process::{InstrumentProcessor, ProcessSpec, ScheduledEvent};
+use sonalloy_schema::definition::{
+    AdsrDefinition, GeneratorDefinition, HardSyncDefinition, InstrumentDefinition,
+    OscillatorDefinition, OscillatorFeedbackDefinition, OscillatorWaveform,
+    PhaseDistortionDefinition, UnisonDefinition, WavefoldDefinition, WaveshapingDefinition,
 };
 
 fn definition() -> InstrumentDefinition {
@@ -22,9 +25,9 @@ fn definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.01,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -44,7 +47,7 @@ fn oscillator(
 ) -> OscillatorDefinition {
     OscillatorDefinition {
         waveform,
-        phase_mode: sonalloy_core::PhaseMode::Reset,
+        phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
         phase: 0.0,
         hard_sync: None,
         waveshaping: None,
@@ -52,7 +55,7 @@ fn oscillator(
         wavefold: wavefold.map(|amount| WavefoldDefinition { amount }),
         feedback: feedback.map(|amount| OscillatorFeedbackDefinition { amount }),
         unison,
-        nonlinear_scope: sonalloy_core::NonlinearScopeDefinition::default(),
+        nonlinear_scope: sonalloy_schema::definition::NonlinearScopeDefinition::default(),
     }
 }
 
@@ -90,7 +93,7 @@ fn note_on() -> ScheduledEvent {
 fn note_on_at(note_number: u8) -> ScheduledEvent {
     ScheduledEvent {
         absolute_frame: 0,
-        kind: sonalloy_core::ProcessEventKind::NoteOn {
+        kind: sonalloy_runtime::process::ProcessEventKind::NoteOn {
             note_id: 1,
             note_number,
             velocity: 100,
@@ -103,15 +106,15 @@ fn definition_validation_rejects_unsupported_phase_domain_combinations() {
     let mut value = definition();
     value.layers[0].generator = GeneratorDefinition::Oscillator(OscillatorDefinition {
         waveform: OscillatorWaveform::Saw,
-        phase_mode: sonalloy_core::PhaseMode::Reset,
+        phase_mode: sonalloy_schema::definition::PhaseMode::Reset,
         phase: 0.0,
-        hard_sync: Some(sonalloy_core::HardSyncDefinition { ratio: 2.0 }),
+        hard_sync: Some(sonalloy_schema::definition::HardSyncDefinition { ratio: 2.0 }),
         waveshaping: None,
         phase_distortion: Some(PhaseDistortionDefinition { amount: 0.5 }),
         wavefold: Some(WavefoldDefinition { amount: 0.5 }),
         feedback: Some(OscillatorFeedbackDefinition { amount: 0.5 }),
         unison: None,
-        nonlinear_scope: sonalloy_core::NonlinearScopeDefinition::default(),
+        nonlinear_scope: sonalloy_schema::definition::NonlinearScopeDefinition::default(),
     });
 
     let diagnostics = value.validate();
@@ -146,14 +149,14 @@ fn wavefold_keeps_existing_backends_and_amounts_use_the_normalized_range() {
     let GeneratorDefinition::Oscillator(basic_oscillator) = &value.layers[0].generator else {
         panic!("definition must contain an oscillator");
     };
-    let sonalloy_core::compiler::CompiledGenerator::Oscillator(compiled_basic) =
+    let sonalloy_runtime::ir::CompiledGenerator::Oscillator(compiled_basic) =
         &basic.layers[0].generator
     else {
         panic!("compiled definition must contain an oscillator");
     };
     assert_eq!(
         compiled_basic.backend,
-        sonalloy_core::compiler::CompiledOscillatorBackend::Basic
+        sonalloy_runtime::ir::CompiledOscillatorBackend::Basic
     );
     assert!(compiled_basic.dc_blocker);
     assert_eq!(
@@ -167,7 +170,7 @@ fn wavefold_keeps_existing_backends_and_amounts_use_the_normalized_range() {
 
     let mut hard_sync = value.clone();
     if let GeneratorDefinition::Oscillator(oscillator) = &mut hard_sync.layers[0].generator {
-        oscillator.hard_sync = Some(sonalloy_core::HardSyncDefinition { ratio: 2.0 });
+        oscillator.hard_sync = Some(sonalloy_schema::definition::HardSyncDefinition { ratio: 2.0 });
     }
     let compiled_hard_sync = compile_instrument(
         &hard_sync,
@@ -178,14 +181,14 @@ fn wavefold_keeps_existing_backends_and_amounts_use_the_normalized_range() {
     )
     .instrument
     .expect("hard-sync wavefold compiles");
-    let sonalloy_core::compiler::CompiledGenerator::Oscillator(compiled_hard_sync) =
+    let sonalloy_runtime::ir::CompiledGenerator::Oscillator(compiled_hard_sync) =
         &compiled_hard_sync.layers[0].generator
     else {
         panic!("compiled definition must contain an oscillator");
     };
     assert!(matches!(
         compiled_hard_sync.backend,
-        sonalloy_core::compiler::CompiledOscillatorBackend::VariableShapeSync { .. }
+        sonalloy_runtime::ir::CompiledOscillatorBackend::VariableShapeSync { .. }
     ));
 
     for (field, path) in [
@@ -234,7 +237,7 @@ fn compile_binds_complex_parameters_and_phase_domain_limits() {
         Some(UnisonDefinition {
             voices: 3,
             detune_cents: 9.0,
-            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
+            detune_curve: sonalloy_schema::definition::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.6,
             phase_spread: 0.25,
         }),
@@ -248,7 +251,7 @@ fn compile_binds_complex_parameters_and_phase_domain_limits() {
         },
     );
     let instrument = result.instrument.expect("complex oscillator compiles");
-    let sonalloy_core::compiler::CompiledGenerator::Oscillator(compiled) =
+    let sonalloy_runtime::ir::CompiledGenerator::Oscillator(compiled) =
         &instrument.layers[0].generator
     else {
         panic!("definition must compile to an oscillator");
@@ -256,7 +259,7 @@ fn compile_binds_complex_parameters_and_phase_domain_limits() {
 
     assert_eq!(
         compiled.backend,
-        sonalloy_core::compiler::CompiledOscillatorBackend::PhaseDomain
+        sonalloy_runtime::ir::CompiledOscillatorBackend::PhaseDomain
     );
     assert!(compiled.dc_blocker);
     assert_eq!(
@@ -291,7 +294,7 @@ fn complex_runtime_is_finite_stereo_and_parameter_sweeps_render() {
         Some(UnisonDefinition {
             voices: 3,
             detune_cents: 9.0,
-            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
+            detune_curve: sonalloy_schema::definition::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.6,
             phase_spread: 0.25,
         }),
@@ -312,7 +315,7 @@ fn complex_runtime_is_finite_stereo_and_parameter_sweeps_render() {
         note_on(),
         ScheduledEvent {
             absolute_frame: 512,
-            kind: sonalloy_core::ProcessEventKind::ParameterChange {
+            kind: sonalloy_runtime::process::ProcessEventKind::ParameterChange {
                 catalog_revision: compiled.parameter_catalog_revision(),
                 parameter: wavefold,
                 normalized: 0.0,
@@ -320,7 +323,7 @@ fn complex_runtime_is_finite_stereo_and_parameter_sweeps_render() {
         },
         ScheduledEvent {
             absolute_frame: 1_024,
-            kind: sonalloy_core::ProcessEventKind::ParameterChange {
+            kind: sonalloy_runtime::process::ProcessEventKind::ParameterChange {
                 catalog_revision: compiled.parameter_catalog_revision(),
                 parameter: wavefold,
                 normalized: 1.0,
@@ -391,7 +394,7 @@ fn nonlinear_amount_changes_are_continuous_across_zero_and_host_blocks() {
         .instrument
         .expect("oscillator compiles")
     };
-    let events = |compiled: &sonalloy_core::CompiledInstrument| {
+    let events = |compiled: &sonalloy_runtime::ir::CompiledInstrument| {
         let mut events = vec![note_on()];
         for id in [
             "layer.body.generator.wavefold",
@@ -405,7 +408,7 @@ fn nonlinear_amount_changes_are_continuous_across_zero_and_host_blocks() {
                 .expect("nonlinear amount descriptor");
             events.push(ScheduledEvent {
                 absolute_frame: 33,
-                kind: sonalloy_core::ProcessEventKind::ParameterRamp {
+                kind: sonalloy_runtime::process::ProcessEventKind::ParameterRamp {
                     catalog_revision: compiled.parameter_catalog_revision(),
                     parameter,
                     from_normalized: descriptor.normalize(0.0).expect("minimum normalizes"),
@@ -463,7 +466,7 @@ fn hard_sync_high_register_is_clamped_to_finite_audio() {
         Some(UnisonDefinition {
             voices: 8,
             detune_cents: 18.0,
-            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
+            detune_curve: sonalloy_schema::definition::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.8,
             phase_spread: 0.0,
         }),
@@ -585,17 +588,17 @@ fn reset_matches_a_fresh_complex_runtime() {
     let mut first_right = [0.0_f32; 257];
     let mut output: [&mut [f32]; 2] = [&mut first_left, &mut first_right];
     runtime
-        .process(sonalloy_core::ProcessBlock {
+        .process(sonalloy_runtime::process::ProcessBlock {
             frames: 257,
-            context: sonalloy_core::ProcessContext {
+            context: sonalloy_runtime::process::ProcessContext {
                 absolute_frame: 0,
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
-            events: &[sonalloy_core::ProcessEvent {
+            events: &[sonalloy_runtime::process::ProcessEvent {
                 sample_offset: 0,
                 kind: note_on().kind,
             }],
@@ -608,17 +611,17 @@ fn reset_matches_a_fresh_complex_runtime() {
     let mut reset_right = [0.0_f32; 257];
     let mut reset_output: [&mut [f32]; 2] = [&mut reset_left, &mut reset_right];
     runtime
-        .process(sonalloy_core::ProcessBlock {
+        .process(sonalloy_runtime::process::ProcessBlock {
             frames: 257,
-            context: sonalloy_core::ProcessContext {
+            context: sonalloy_runtime::process::ProcessContext {
                 absolute_frame: 0,
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
-            events: &[sonalloy_core::ProcessEvent {
+            events: &[sonalloy_runtime::process::ProcessEvent {
                 sample_offset: 0,
                 kind: note_on().kind,
             }],
@@ -646,7 +649,7 @@ fn hard_sync_accepts_initial_phase_and_phase_spread() {
         Some(UnisonDefinition {
             voices: 2,
             detune_cents: 0.0,
-            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
+            detune_curve: sonalloy_schema::definition::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.0,
             phase_spread: 0.5,
         }),
@@ -654,7 +657,10 @@ fn hard_sync_accepts_initial_phase_and_phase_spread() {
     hard_sync.phase = 0.25;
     hard_sync.hard_sync = Some(HardSyncDefinition { ratio: 2.0 });
     value.layers[0].generator = GeneratorDefinition::Oscillator(hard_sync);
-    assert_eq!(value.validate(), [] as [sonalloy_core::Diagnostic; 0]);
+    assert_eq!(
+        value.validate(),
+        [] as [sonalloy_schema::diagnostics::Diagnostic; 0]
+    );
 
     let first = render(&value, 64, 2_048, &[note_on()]);
     let GeneratorDefinition::Oscillator(oscillator) = &mut value.layers[0].generator else {
@@ -684,20 +690,20 @@ fn per_voice_nonlinear_scope_changes_the_unison_render() {
         Some(UnisonDefinition {
             voices: 3,
             detune_cents: 24.0,
-            detune_curve: sonalloy_core::UnisonDetuneCurve::SuperSaw,
+            detune_curve: sonalloy_schema::definition::UnisonDetuneCurve::SuperSaw,
             stereo_spread: 0.6,
             phase_spread: 0.2,
         }),
     );
     source.waveshaping = Some(WaveshapingDefinition { amount: 0.5 });
-    source.nonlinear_scope = sonalloy_core::NonlinearScopeDefinition::PostMix;
+    source.nonlinear_scope = sonalloy_schema::definition::NonlinearScopeDefinition::PostMix;
     post_mix.layers[0].generator = GeneratorDefinition::Oscillator(source);
 
     let mut per_voice = post_mix.clone();
     let GeneratorDefinition::Oscillator(oscillator) = &mut per_voice.layers[0].generator else {
         panic!("definition holds an oscillator");
     };
-    oscillator.nonlinear_scope = sonalloy_core::NonlinearScopeDefinition::PerVoice;
+    oscillator.nonlinear_scope = sonalloy_schema::definition::NonlinearScopeDefinition::PerVoice;
 
     let post_mix_audio = render(&post_mix, 64, 4_096, &[note_on()]);
     let per_voice_audio = render(&per_voice, 64, 4_096, &[note_on()]);

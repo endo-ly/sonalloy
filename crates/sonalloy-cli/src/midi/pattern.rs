@@ -4,7 +4,9 @@ use midly::{
     MidiMessage, TrackEvent, TrackEventKind,
     num::{u4, u7, u24, u28},
 };
-use sonalloy_core::{DEFAULT_TEMPO_BPM, Diagnostic, DiagnosticCode, ProcessEventKind};
+use sonalloy_core::DEFAULT_TEMPO_BPM;
+use sonalloy_runtime::process::ProcessEventKind;
+use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode};
 
 use crate::midi::parse::{ParsedMidi, RawMidiEventKind, RawMidiTempoChange};
 use crate::midi::render::imported_time_signature_changes;
@@ -563,7 +565,7 @@ fn export_event_kind(kind: ExportEventKind, channel: u8) -> TrackEventKind<'stat
 #[cfg(test)]
 mod tests {
     use super::{MusicalEvent, PerformanceEvents, PerformanceMidiEventKind, midi_events};
-    use crate::performance::events::default_pattern;
+    use crate::test_support::default_pattern;
 
     #[test]
     fn same_tick_midi_events_use_core_priority() {

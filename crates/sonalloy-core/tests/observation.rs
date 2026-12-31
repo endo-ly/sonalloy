@@ -4,10 +4,15 @@ use std::sync::Arc;
 use approx::assert_relative_eq;
 use serde_json::{Value, json};
 use sonalloy_core::{
-    CompileContext, CompiledInstrument, DEFAULT_TIME_SIGNATURE, MusicalTimeChange, MusicalTimeMap,
-    OfflineRender, OfflineRenderOutput, ProcessEventKind, ProcessSpec, RenderObservation,
-    RenderRequest, RenderTraceReport, ScheduledEvent, SignalSeries, TraceReport, TraceRequest,
-    TraceSeries, TraceTargets, compile_instrument, render_offline,
+    CompileContext, MusicalTimeChange, MusicalTimeMap, OfflineRender, OfflineRenderOutput,
+    RenderObservation, RenderRequest, compile_instrument, render_offline,
+};
+use sonalloy_runtime::ir::CompiledInstrument;
+use sonalloy_runtime::process::{
+    DEFAULT_TIME_SIGNATURE, ProcessEventKind, ProcessSpec, ScheduledEvent,
+};
+use sonalloy_runtime::trace::{
+    RenderTraceReport, SignalSeries, TraceReport, TraceRequest, TraceSeries, TraceTargets,
 };
 
 const SAMPLE_RATE: f64 = 48_000.0;

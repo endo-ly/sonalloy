@@ -1,19 +1,25 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sonalloy_core::compiler::CompiledGenerator;
 use sonalloy_core::{
-    AdsrDefinition, ChorusProcessorDefinition, CompileContext, CompressorProcessorDefinition,
-    DriveProcessorDefinition, FilterModeDefinition, FilterProcessorDefinition, GeneratorDefinition,
-    InstrumentDefinition, InstrumentProcessor, LayerTriggerEvent, LfoDefinition, LfoWaveform,
-    LimiterProcessorDefinition, ModEnvelopeDefinition, ModalDefinition, ModulationCurve,
-    ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition,
-    ModulationSourceDefinition, MusicalTimeMap, OfflineRender, ParameterUnit,
-    PhysicalExciterDefinition, PhysicalStringDefinition, ProcessBlock, ProcessContext,
-    ProcessEvent, ProcessEventKind, ProcessSpec, ProcessorDefinition, RenderRequest,
-    ResonatorProcessorDefinition, ReverbProcessorDefinition, ScheduledEvent, compile_instrument,
+    CompileContext, MusicalTimeMap, OfflineRender, RenderRequest, compile_instrument,
     render_instrument, render_offline_with_reset,
 };
+use sonalloy_runtime::ir::CompiledGenerator;
+use sonalloy_runtime::process::{
+    InstrumentProcessor, ProcessBlock, ProcessContext, ProcessEvent, ProcessEventKind, ProcessSpec,
+    ScheduledEvent,
+};
+use sonalloy_schema::definition::{
+    AdsrDefinition, ChorusProcessorDefinition, CompressorProcessorDefinition,
+    DriveProcessorDefinition, FilterModeDefinition, FilterProcessorDefinition, GeneratorDefinition,
+    InstrumentDefinition, LayerTriggerEvent, LfoDefinition, LfoWaveform,
+    LimiterProcessorDefinition, ModEnvelopeDefinition, ModalDefinition, ModulationCurve,
+    ModulationDefinition, ModulationDepthDefinition, ModulationRouteDefinition,
+    ModulationSourceDefinition, PhysicalExciterDefinition, PhysicalStringDefinition,
+    ProcessorDefinition, ResonatorProcessorDefinition, ReverbProcessorDefinition,
+};
+use sonalloy_schema::parameter::ParameterUnit;
 
 #[path = "common/trace.rs"]
 mod trace;
@@ -28,11 +34,12 @@ fn reference_definition() -> InstrumentDefinition {
 
 fn physical_modal_definition() -> InstrumentDefinition {
     let mut definition = reference_definition();
-    definition.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
+    definition.performance = sonalloy_schema::definition::PerformanceDefinition::Polyphonic {
         polyphony: 4,
-        voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
+        voice_stealing:
+            sonalloy_schema::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
-        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
+        headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
     };
     definition.voice_processors.clear();
     definition.modulation = None;
@@ -43,9 +50,9 @@ fn physical_modal_definition() -> InstrumentDefinition {
         decay_seconds: 0.0,
         sustain_level: 1.0,
         release_seconds: 0.05,
-        attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-        decay_curve: sonalloy_core::AdsrCurve::Exponential,
-        release_curve: sonalloy_core::AdsrCurve::Exponential,
+        attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+        decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+        release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
         decay_depth_db: 60.0,
         declick: true,
     };
@@ -82,7 +89,7 @@ fn compile(
     definition: &InstrumentDefinition,
     sample_rate: f64,
     block_size: usize,
-) -> Arc<sonalloy_core::CompiledInstrument> {
+) -> Arc<sonalloy_runtime::ir::CompiledInstrument> {
     compile_instrument(
         definition,
         &CompileContext {
@@ -127,7 +134,7 @@ fn render(
 }
 
 fn process_runtime(
-    runtime: &mut sonalloy_core::InstrumentRuntime,
+    runtime: &mut sonalloy_runtime::InstrumentRuntime,
     frames: usize,
     absolute_frame: u64,
     events: &[ProcessEvent],
@@ -143,8 +150,8 @@ fn process_runtime(
                 tempo_bpm: 120.0,
                 beat_position: 0.0,
                 bar_position: 0.0,
-                time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                transport_state: sonalloy_core::TransportState::Playing,
+                time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                transport_state: sonalloy_runtime::process::TransportState::Playing,
             },
             events,
             input: &[],
@@ -553,8 +560,8 @@ fn parameter_change_and_note_off_keep_both_layers_active() {
                     tempo_bpm: 120.0,
                     beat_position: 0.0,
                     bar_position: 0.0,
-                    time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                    transport_state: sonalloy_core::TransportState::Playing,
+                    time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                    transport_state: sonalloy_runtime::process::TransportState::Playing,
                 },
                 events: &parameter_events,
                 input: &[],
@@ -588,8 +595,8 @@ fn parameter_change_and_note_off_keep_both_layers_active() {
                     tempo_bpm: 120.0,
                     beat_position: 0.0,
                     bar_position: 0.0,
-                    time_signature: sonalloy_core::DEFAULT_TIME_SIGNATURE,
-                    transport_state: sonalloy_core::TransportState::Playing,
+                    time_signature: sonalloy_runtime::process::DEFAULT_TIME_SIGNATURE,
+                    transport_state: sonalloy_runtime::process::TransportState::Playing,
                 },
                 events: &note_off_events,
                 input: &[],
@@ -623,8 +630,8 @@ fn physical_modal_generators_survive_the_existing_processor_chain() {
             id: "voice_edge".to_owned(),
             amount: 0.15,
             mix: 0.2,
-            topology: sonalloy_core::DriveTopologyDefinition::default(),
-            oversampling: sonalloy_core::OversamplingModeDefinition::default(),
+            topology: sonalloy_schema::definition::DriveTopologyDefinition::default(),
+            oversampling: sonalloy_schema::definition::OversamplingModeDefinition::default(),
             pre_high_pass_hz: 20.0,
             post_low_pass_hz: 18_000.0,
         }),
@@ -637,8 +644,8 @@ fn physical_modal_generators_survive_the_existing_processor_chain() {
             knee_db: 6.0,
             makeup_gain_db: 1.0,
             mix: 0.7,
-            detector: sonalloy_core::DynamicsDetectorDefinition::SelfSignal,
-            detection_mode: sonalloy_core::CompressorDetectionMode::Peak,
+            detector: sonalloy_schema::definition::DynamicsDetectorDefinition::SelfSignal,
+            detection_mode: sonalloy_schema::definition::CompressorDetectionMode::Peak,
             rms_window_ms: 10.0,
             sidechain_hpf_hz: 0.0,
             stereo_link: 1.0,
@@ -661,7 +668,7 @@ fn physical_modal_generators_survive_the_existing_processor_chain() {
             decay: 0.42,
             damping: 0.32,
             width: 0.95,
-            topology: sonalloy_core::definition::ReverbTopology::Plate,
+            topology: sonalloy_schema::definition::ReverbTopology::Plate,
             low_cut_hz: 100.0,
             early_reflections_mix: 0.25,
             mix: 0.2,
@@ -707,12 +714,12 @@ fn modulation_routes_reach_physical_modal_parameters() {
             ModulationSourceDefinition::Lfo(LfoDefinition {
                 id: "physical_lfo".to_owned(),
                 waveform: LfoWaveform::Sine,
-                rate: sonalloy_core::ModulationRateDefinition {
+                rate: sonalloy_schema::definition::ModulationRateDefinition {
                     value: 2.0,
-                    unit: sonalloy_core::ModulationRateUnit::PerSecond,
+                    unit: sonalloy_schema::definition::ModulationRateUnit::PerSecond,
                 },
                 phase: 0.0,
-                phase_mode: sonalloy_core::LfoPhaseMode::Reset,
+                phase_mode: sonalloy_schema::definition::LfoPhaseMode::Reset,
             }),
             ModulationSourceDefinition::Envelope(ModEnvelopeDefinition {
                 id: "physical_envelope".to_owned(),
@@ -720,9 +727,9 @@ fn modulation_routes_reach_physical_modal_parameters() {
                 decay_seconds: 0.2,
                 sustain_level: 0.5,
                 release_seconds: 0.2,
-                attack_curve: sonalloy_core::AdsrCurve::Logarithmic,
-                decay_curve: sonalloy_core::AdsrCurve::Exponential,
-                release_curve: sonalloy_core::AdsrCurve::Exponential,
+                attack_curve: sonalloy_schema::definition::AdsrCurve::Logarithmic,
+                decay_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
+                release_curve: sonalloy_schema::definition::AdsrCurve::Exponential,
                 decay_depth_db: 60.0,
                 declick: true,
             }),
@@ -733,7 +740,7 @@ fn modulation_routes_reach_physical_modal_parameters() {
                 target: "layer.string.generator.physical_string_stiffness".to_owned(),
                 depth: ModulationDepthDefinition {
                     value: 0.5,
-                    unit: sonalloy_core::ModulationUnit::Normalized,
+                    unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
                 },
                 curve: ModulationCurve::Linear,
                 depth_control: None,
@@ -743,7 +750,7 @@ fn modulation_routes_reach_physical_modal_parameters() {
                 target: "layer.string.generator.physical_string_brightness".to_owned(),
                 depth: ModulationDepthDefinition {
                     value: 0.4,
-                    unit: sonalloy_core::ModulationUnit::Normalized,
+                    unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
                 },
                 curve: ModulationCurve::Linear,
                 depth_control: None,
@@ -753,7 +760,7 @@ fn modulation_routes_reach_physical_modal_parameters() {
                 target: "layer.modal.generator.modal_structure".to_owned(),
                 depth: ModulationDepthDefinition {
                     value: 0.35,
-                    unit: sonalloy_core::ModulationUnit::Normalized,
+                    unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
                 },
                 curve: ModulationCurve::Linear,
                 depth_control: None,
@@ -763,7 +770,7 @@ fn modulation_routes_reach_physical_modal_parameters() {
                 target: "layer.modal.generator.modal_decay".to_owned(),
                 depth: ModulationDepthDefinition {
                     value: 0.5,
-                    unit: sonalloy_core::ModulationUnit::Normalized,
+                    unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
                 },
                 curve: ModulationCurve::Linear,
                 depth_control: None,
@@ -812,12 +819,12 @@ fn modulation_trace_reports_final_values_for_physical_modal_targets() {
         sources: vec![ModulationSourceDefinition::Lfo(LfoDefinition {
             id: "trace_lfo".to_owned(),
             waveform: LfoWaveform::Sine,
-            rate: sonalloy_core::ModulationRateDefinition {
+            rate: sonalloy_schema::definition::ModulationRateDefinition {
                 value: 2.0,
-                unit: sonalloy_core::ModulationRateUnit::PerSecond,
+                unit: sonalloy_schema::definition::ModulationRateUnit::PerSecond,
             },
             phase: 0.0,
-            phase_mode: sonalloy_core::LfoPhaseMode::Reset,
+            phase_mode: sonalloy_schema::definition::LfoPhaseMode::Reset,
         })],
         routes: vec![
             ModulationRouteDefinition {
@@ -825,7 +832,7 @@ fn modulation_trace_reports_final_values_for_physical_modal_targets() {
                 target: "layer.string.generator.physical_string_stiffness".to_owned(),
                 depth: ModulationDepthDefinition {
                     value: 0.4,
-                    unit: sonalloy_core::ModulationUnit::Normalized,
+                    unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
                 },
                 curve: ModulationCurve::Linear,
                 depth_control: None,
@@ -835,7 +842,7 @@ fn modulation_trace_reports_final_values_for_physical_modal_targets() {
                 target: "layer.modal.generator.modal_decay".to_owned(),
                 depth: ModulationDepthDefinition {
                     value: 0.5,
-                    unit: sonalloy_core::ModulationUnit::Normalized,
+                    unit: sonalloy_schema::parameter::ModulationUnit::Normalized,
                 },
                 curve: ModulationCurve::Linear,
                 depth_control: None,
@@ -903,13 +910,14 @@ fn modulation_trace_reports_final_values_for_physical_modal_targets() {
 #[test]
 fn polyphony_stealing_and_note_off_trigger_keep_physical_layers_finite() {
     let mut definition = physical_modal_definition();
-    definition.performance = sonalloy_core::PerformanceDefinition::Polyphonic {
+    definition.performance = sonalloy_schema::definition::PerformanceDefinition::Polyphonic {
         polyphony: 2,
-        voice_stealing: sonalloy_core::VoiceStealingDefinition::QuietestReleasingThenOldest,
+        voice_stealing:
+            sonalloy_schema::definition::VoiceStealingDefinition::QuietestReleasingThenOldest,
         choke_groups: Vec::new(),
-        headroom: sonalloy_core::PolyphonyHeadroomMode::Auto,
+        headroom: sonalloy_schema::definition::PolyphonyHeadroomMode::Auto,
     };
-    definition.layers[1].trigger.event = sonalloy_core::LayerTriggerEvent::NoteOff;
+    definition.layers[1].trigger.event = sonalloy_schema::definition::LayerTriggerEvent::NoteOff;
     let instrument = compile(&definition, 48_000.0, 257);
     let audio = render_instrument(
         &instrument,

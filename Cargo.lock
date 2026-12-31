@@ -1833,6 +1833,8 @@ version = "2026.12.29"
 dependencies = [
  "serde_json",
  "sonalloy-core",
+ "sonalloy-runtime",
+ "sonalloy-schema",
 ]
 
 [[package]]
@@ -1857,6 +1859,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "sonalloy-core",
+ "sonalloy-runtime",
+ "sonalloy-schema",
  "tar",
  "tempfile",
  "thiserror 2.0.22",
@@ -1875,9 +1879,10 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
- "serde_path_to_error",
  "sha2",
  "sonalloy-dsp-sys",
+ "sonalloy-runtime",
+ "sonalloy-schema",
  "symphonia",
  "tempfile",
  "thiserror 2.0.22",
@@ -1888,6 +1893,31 @@ name = "sonalloy-dsp-sys"
 version = "2026.12.29"
 dependencies = [
  "cmake",
+ "thiserror 2.0.22",
+]
+
+[[package]]
+name = "sonalloy-runtime"
+version = "2026.12.29"
+dependencies = [
+ "approx",
+ "realfft",
+ "serde",
+ "serde_json",
+ "sonalloy-dsp-sys",
+ "sonalloy-schema",
+ "tempfile",
+ "thiserror 2.0.22",
+]
+
+[[package]]
+name = "sonalloy-schema"
+version = "2026.12.29"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2",
  "thiserror 2.0.22",
 ]
 

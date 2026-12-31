@@ -1,6 +1,6 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use sonalloy_core::{ParameterOwner, ParameterScale, ParameterUnit, VectorAxis};
+use sonalloy_schema::parameter::{ParameterOwner, ParameterScale, ParameterUnit, VectorAxis};
 
 use crate::types::{SonalloyParameterDescriptor, SonalloyResult, SonalloyStringView};
 use crate::{SonalloyCompiledInstrument, guard, guard_result};
@@ -68,11 +68,13 @@ fn scale_id(scale: ParameterScale) -> u32 {
 fn parameter_handle(
     compiled: *const SonalloyCompiledInstrument,
     value: u32,
-) -> Result<sonalloy_core::ParameterHandle, SonalloyResult> {
+) -> Result<sonalloy_schema::parameter::ParameterHandle, SonalloyResult> {
     if compiled.is_null() {
         return Err(SonalloyResult::InvalidArgument);
     }
-    Ok(sonalloy_core::ParameterHandle::from_index(value as usize))
+    Ok(sonalloy_schema::parameter::ParameterHandle::new(
+        value as usize,
+    ))
 }
 
 /// Copy one parameter descriptor from a compiled catalog.

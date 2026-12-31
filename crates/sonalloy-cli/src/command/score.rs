@@ -88,8 +88,8 @@ fn failure(path: impl AsRef<Path>, message: impl Into<String>) -> CliFailure {
     CliFailure {
         code: 1,
         diagnostics: vec![
-            sonalloy_core::Diagnostic::error(
-                sonalloy_core::DiagnosticCode::DefinitionError,
+            sonalloy_schema::diagnostics::Diagnostic::error(
+                sonalloy_schema::diagnostics::DiagnosticCode::DefinitionError,
                 message,
             )
             .with_path(path.as_ref().to_string_lossy()),

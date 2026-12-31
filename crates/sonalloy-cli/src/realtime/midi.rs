@@ -4,7 +4,8 @@ use std::sync::Arc;
 use crossbeam_queue::ArrayQueue;
 use midir::MidiInputConnection;
 use midly::{MidiMessage, live::LiveEvent};
-use sonalloy_core::{ParameterCatalogRevision, ParameterHandle, ProcessEventKind};
+use sonalloy_runtime::process::ProcessEventKind;
+use sonalloy_schema::parameter::{ParameterCatalogRevision, ParameterHandle};
 
 use super::audio::{FatalStatus, QueuedEvent, RealtimeStatus};
 use super::device::{DeviceError, SelectedMidiDevice};
@@ -54,8 +55,8 @@ pub(crate) fn connect(
         .input
         .connect(&selected.port, "sonalloy", handle_message, state)
         .map_err(|error| DeviceError {
-            diagnostic: sonalloy_core::Diagnostic::error(
-                sonalloy_core::DiagnosticCode::MidiError,
+            diagnostic: sonalloy_schema::diagnostics::Diagnostic::error(
+                sonalloy_schema::diagnostics::DiagnosticCode::MidiError,
                 "could not connect to the MIDI input",
             )
             .with_detail(error.to_string()),
@@ -199,7 +200,7 @@ mod tests {
     use std::sync::Arc;
 
     use crossbeam_queue::ArrayQueue;
-    use sonalloy_core::ProcessEventKind;
+    use sonalloy_runtime::process::ProcessEventKind;
 
     use super::{FatalStatus, LiveMidiState, QueuedEvent, RealtimeStatus, handle_message};
     use crate::midi::{
@@ -301,18 +302,20 @@ mod tests {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/instruments/basic-poly-synth.json");
         let text = std::fs::read_to_string(&path).expect("fixture reads");
-        let mut definition: sonalloy_core::InstrumentDefinition =
+        let mut definition: sonalloy_schema::definition::InstrumentDefinition =
             serde_json::from_str(&text).expect("fixture parses");
-        definition.macros.push(sonalloy_core::MacroDefinition {
-            id: "motion".to_owned(),
-            name: "Motion".to_owned(),
-            default: 0.0,
-        });
+        definition
+            .macros
+            .push(sonalloy_schema::definition::MacroDefinition {
+                id: "motion".to_owned(),
+                name: "Motion".to_owned(),
+                default: 0.0,
+            });
         let result = sonalloy_core::compile_instrument(
             &definition,
             &sonalloy_core::CompileContext {
                 definition_base_dir: path.parent().expect("fixture directory").to_path_buf(),
-                process_spec: sonalloy_core::ProcessSpec::new(48_000.0, 64, 0, 2)
+                process_spec: sonalloy_runtime::process::ProcessSpec::new(48_000.0, 64, 0, 2)
                     .expect("valid spec"),
             },
         );
