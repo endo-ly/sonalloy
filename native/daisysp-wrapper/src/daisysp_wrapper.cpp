@@ -9,20 +9,31 @@
 #include <new>
 #include <stdexcept>
 
-struct sonalloy_dsp_oscillator {
-    daisysp::Oscillator oscillator;
+struct OscillatorConfig {
     float sample_rate = 0.0f;
     int32_t waveform = SONALLOY_DSP_WAVEFORM_SINE;
+};
+
+struct OscillatorState {
+    daisysp::Oscillator oscillator;
     double triangle_phase = 0.0;
     double triangle_phase_inc = 0.0;
+};
+
+struct sonalloy_dsp_oscillator {
+    OscillatorConfig config;
+    OscillatorState state;
     bool prepared = false;
 #ifdef SONALLOY_DSP_TEST_HOOKS
     bool throw_on_process = false;
 #endif
 };
 
-struct sonalloy_dsp_variable_oscillator {
+struct VariableOscillatorConfig {
     double sample_rate = 0.0;
+};
+
+struct VariableOscillatorState {
     double master_increment = 0.0;
     double slave_increment = 0.0;
     double master_phase = 0.0;
@@ -32,6 +43,11 @@ struct sonalloy_dsp_variable_oscillator {
     double waveshape = 0.0;
     double pulse_width = 0.5;
     bool high = false;
+};
+
+struct sonalloy_dsp_variable_oscillator {
+    VariableOscillatorConfig config;
+    VariableOscillatorState state;
     bool prepared = false;
 #ifdef SONALLOY_DSP_TEST_HOOKS
     bool throw_on_process = false;
@@ -321,8 +337,8 @@ double triangle_blamp(double dt, double distance) {
 }
 
 float process_triangle_sample(sonalloy_dsp_oscillator* handle) {
-    const double phase = handle->triangle_phase;
-    const double increment = handle->triangle_phase_inc;
+    const double phase = handle->state.triangle_phase;
+    const double increment = handle->state.triangle_phase_inc;
     double output = phase < 0.5 ? 4.0 * phase - 1.0 : 3.0 - 4.0 * phase;
 
     if (increment > 0.0) {
@@ -348,19 +364,19 @@ float process_triangle_sample(sonalloy_dsp_oscillator* handle) {
         }
     }
 
-    handle->triangle_phase += increment;
-    if (handle->triangle_phase >= 1.0) {
-        handle->triangle_phase -= 1.0;
+    handle->state.triangle_phase += increment;
+    if (handle->state.triangle_phase >= 1.0) {
+        handle->state.triangle_phase -= 1.0;
     }
     return static_cast<float>(output);
 }
 
 void set_oscillator_frequency(sonalloy_dsp_oscillator* handle, float frequency_hz) {
-    if (handle->waveform == SONALLOY_DSP_WAVEFORM_TRIANGLE) {
-        handle->triangle_phase_inc = static_cast<double>(frequency_hz) /
-            static_cast<double>(handle->sample_rate);
+    if (handle->config.waveform == SONALLOY_DSP_WAVEFORM_TRIANGLE) {
+        handle->state.triangle_phase_inc = static_cast<double>(frequency_hz) /
+            static_cast<double>(handle->config.sample_rate);
     } else {
-        handle->oscillator.SetFreq(frequency_hz);
+        handle->state.oscillator.SetFreq(frequency_hz);
     }
 }
 
@@ -369,18 +385,18 @@ void set_variable_frequencies(
     double master_frequency_hz,
     double slave_frequency_hz
 ) {
-    handle->master_increment = std::fmin(
-        std::fmax(master_frequency_hz / handle->sample_rate, 1e-9),
+    handle->state.master_increment = std::fmin(
+        std::fmax(master_frequency_hz / handle->config.sample_rate, 1e-9),
         0.25
     );
-    handle->slave_increment = std::fmin(
-        std::fmax(slave_frequency_hz / handle->sample_rate, 1e-9),
+    handle->state.slave_increment = std::fmin(
+        std::fmax(slave_frequency_hz / handle->config.sample_rate, 1e-9),
         0.25
     );
 }
 
 double process_variable_sample(sonalloy_dsp_variable_oscillator* handle) {
-    double next_sample = handle->next_sample;
+    double next_sample = handle->state.next_sample;
     bool reset = false;
     bool transition_during_reset = false;
     double reset_time = 0.0;
@@ -388,28 +404,28 @@ double process_variable_sample(sonalloy_dsp_variable_oscillator* handle) {
     double this_sample = next_sample;
     next_sample = 0.0;
 
-    const double square_amount = std::fmax(handle->waveshape - 0.5, 0.0) * 2.0;
-    const double triangle_amount = std::fmax(1.0 - handle->waveshape * 2.0, 0.0);
-    const double slope_up = 1.0 / handle->pulse_width;
-    const double slope_down = 1.0 / (1.0 - handle->pulse_width);
+    const double square_amount = std::fmax(handle->state.waveshape - 0.5, 0.0) * 2.0;
+    const double triangle_amount = std::fmax(1.0 - handle->state.waveshape * 2.0, 0.0);
+    const double slope_up = 1.0 / handle->state.pulse_width;
+    const double slope_down = 1.0 / (1.0 - handle->state.pulse_width);
 
-    handle->master_phase += handle->master_increment;
-    if (handle->master_phase >= 1.0) {
-        handle->master_phase -= 1.0;
-        reset_time = handle->master_phase / handle->master_increment;
-        double slave_phase_at_reset = handle->slave_phase +
-            (1.0 - reset_time) * handle->slave_increment;
+    handle->state.master_phase += handle->state.master_increment;
+    if (handle->state.master_phase >= 1.0) {
+        handle->state.master_phase -= 1.0;
+        reset_time = handle->state.master_phase / handle->state.master_increment;
+        double slave_phase_at_reset = handle->state.slave_phase +
+            (1.0 - reset_time) * handle->state.slave_increment;
         reset = true;
         if (slave_phase_at_reset >= 1.0) {
             slave_phase_at_reset -= 1.0;
             transition_during_reset = true;
         }
-        if (!handle->high && slave_phase_at_reset >= handle->pulse_width) {
+        if (!handle->state.high && slave_phase_at_reset >= handle->state.pulse_width) {
             transition_during_reset = true;
         }
         const double value = naive_variable_sample(
             slave_phase_at_reset,
-            handle->pulse_width,
+            handle->state.pulse_width,
             slope_up,
             slope_down,
             triangle_amount,
@@ -419,70 +435,70 @@ double process_variable_sample(sonalloy_dsp_variable_oscillator* handle) {
         next_sample -= value * next_blep_sample(reset_time);
     }
 
-    handle->slave_phase += handle->slave_increment;
+    handle->state.slave_phase += handle->state.slave_increment;
     while (transition_during_reset || !reset) {
-        if (!handle->high) {
-            if (handle->slave_phase < handle->pulse_width) {
+        if (!handle->state.high) {
+            if (handle->state.slave_phase < handle->state.pulse_width) {
                 break;
             }
-            const double denom =
-                handle->previous_pw - handle->pulse_width + handle->slave_increment;
+            const double denom = handle->state.previous_pw - handle->state.pulse_width +
+                handle->state.slave_increment;
             const double transition = denom > 1e-12
                 ? std::min(
                     std::max(
-                        (handle->slave_phase - handle->pulse_width) / denom,
+                        (handle->state.slave_phase - handle->state.pulse_width) / denom,
                         0.0
                     ),
                     1.0
                 )
                 : 0.0;
             const double triangle_step =
-                (slope_up + slope_down) * handle->slave_increment * triangle_amount;
+                (slope_up + slope_down) * handle->state.slave_increment * triangle_amount;
             this_sample += square_amount * this_blep_sample(transition);
             next_sample += square_amount * next_blep_sample(transition);
             this_sample -= triangle_step * this_integrated_blep_sample(transition);
             next_sample -= triangle_step * next_integrated_blep_sample(transition);
-            handle->high = true;
+            handle->state.high = true;
         }
-        if (handle->high) {
-            if (handle->slave_phase < 1.0) {
+        if (handle->state.high) {
+            if (handle->state.slave_phase < 1.0) {
                 break;
             }
-            handle->slave_phase -= 1.0;
-            const double transition = handle->slave_phase / handle->slave_increment;
+            handle->state.slave_phase -= 1.0;
+            const double transition = handle->state.slave_phase / handle->state.slave_increment;
             const double triangle_step =
-                (slope_up + slope_down) * handle->slave_increment * triangle_amount;
+                (slope_up + slope_down) * handle->state.slave_increment * triangle_amount;
             this_sample -= (1.0 - triangle_amount) * this_blep_sample(transition);
             next_sample -= (1.0 - triangle_amount) * next_blep_sample(transition);
             this_sample += triangle_step * this_integrated_blep_sample(transition);
             next_sample += triangle_step * next_integrated_blep_sample(transition);
-            handle->high = false;
+            handle->state.high = false;
         }
     }
 
     if (reset) {
-        handle->slave_phase = reset_time * handle->slave_increment;
-        handle->high = false;
+        handle->state.slave_phase = reset_time * handle->state.slave_increment;
+        handle->state.high = false;
     }
 
     next_sample += naive_variable_sample(
-        handle->slave_phase,
-        handle->pulse_width,
+        handle->state.slave_phase,
+        handle->state.pulse_width,
         slope_up,
         slope_down,
         triangle_amount,
         square_amount
     );
-    handle->previous_pw = handle->pulse_width;
-    handle->next_sample = next_sample;
+    handle->state.previous_pw = handle->state.pulse_width;
+    handle->state.next_sample = next_sample;
     return 2.0 * this_sample - 1.0;
 }
 
 float process_oscillator_sample(sonalloy_dsp_oscillator* handle) {
-    if (handle->waveform == SONALLOY_DSP_WAVEFORM_TRIANGLE) {
+    if (handle->config.waveform == SONALLOY_DSP_WAVEFORM_TRIANGLE) {
         return process_triangle_sample(handle);
     }
-    return handle->oscillator.Process();
+    return handle->state.oscillator.Process();
 }
 
 double ramp_position(uint32_t index, uint32_t frames) {
@@ -580,13 +596,14 @@ extern "C" int32_t sonalloy_dsp_oscillator_prepare(
             default:
                 return SONALLOY_DSP_UNSUPPORTED_WAVEFORM;
         }
-        handle->sample_rate = static_cast<float>(sample_rate);
-        handle->oscillator.Init(handle->sample_rate);
-        handle->oscillator.SetAmp(1.0f);
-        handle->oscillator.SetWaveform(native_waveform);
-        handle->waveform = waveform;
-        handle->triangle_phase = 0.0;
-        handle->triangle_phase_inc = 100.0 / static_cast<double>(handle->sample_rate);
+        handle->config.sample_rate = static_cast<float>(sample_rate);
+        handle->state.oscillator.Init(handle->config.sample_rate);
+        handle->state.oscillator.SetAmp(1.0f);
+        handle->state.oscillator.SetWaveform(native_waveform);
+        handle->config.waveform = waveform;
+        handle->state.triangle_phase = 0.0;
+        handle->state.triangle_phase_inc =
+            100.0 / static_cast<double>(handle->config.sample_rate);
         handle->prepared = true;
         return SONALLOY_DSP_OK;
     } catch (...) {
@@ -614,9 +631,9 @@ extern "C" int32_t sonalloy_dsp_oscillator_reset_phase(
     }
 
     try {
-        handle->oscillator.Reset(phase);
-        if (handle->waveform == SONALLOY_DSP_WAVEFORM_TRIANGLE) {
-            handle->triangle_phase = static_cast<double>(phase);
+        handle->state.oscillator.Reset(phase);
+        if (handle->config.waveform == SONALLOY_DSP_WAVEFORM_TRIANGLE) {
+            handle->state.triangle_phase = static_cast<double>(phase);
         }
         return SONALLOY_DSP_OK;
     } catch (...) {
@@ -634,14 +651,12 @@ extern "C" int32_t sonalloy_dsp_oscillator_copy_state(
     if (!destination->prepared || !source->prepared) {
         return SONALLOY_DSP_NOT_PREPARED;
     }
-    if (destination->sample_rate != source->sample_rate ||
-        destination->waveform != source->waveform) {
+    if (destination->config.sample_rate != source->config.sample_rate ||
+        destination->config.waveform != source->config.waveform) {
         return SONALLOY_DSP_INVALID_ARGUMENT;
     }
     try {
-        destination->oscillator = source->oscillator;
-        destination->triangle_phase = source->triangle_phase;
-        destination->triangle_phase_inc = source->triangle_phase_inc;
+        destination->state = source->state;
         return SONALLOY_DSP_OK;
     } catch (...) {
         return SONALLOY_DSP_NATIVE_EXCEPTION;
@@ -669,7 +684,7 @@ extern "C" int32_t sonalloy_dsp_oscillator_process_with_pulse_width(
         }
         return SONALLOY_DSP_NOT_PREPARED;
     }
-    if (!valid_frequency(frequency_hz, handle->sample_rate) ||
+    if (!valid_frequency(frequency_hz, handle->config.sample_rate) ||
         !valid_pulse_width(pulse_width)) {
         if (output != nullptr) {
             for (uint32_t index = 0; index < frames; ++index) {
@@ -687,7 +702,7 @@ extern "C" int32_t sonalloy_dsp_oscillator_process_with_pulse_width(
         }
 #endif
         set_oscillator_frequency(handle, frequency_hz);
-        handle->oscillator.SetPw(pulse_width);
+        handle->state.oscillator.SetPw(pulse_width);
         for (uint32_t index = 0; index < frames; ++index) {
             output[index] = process_oscillator_sample(handle);
         }
@@ -722,7 +737,7 @@ extern "C" int32_t sonalloy_dsp_oscillator_process(
         }
         return SONALLOY_DSP_NOT_PREPARED;
     }
-    if (!valid_frequency(frequency_hz, handle->sample_rate)) {
+    if (!valid_frequency(frequency_hz, handle->config.sample_rate)) {
         if (output != nullptr) {
             for (uint32_t index = 0; index < frames; ++index) {
                 output[index] = 0.0f;
@@ -774,8 +789,8 @@ extern "C" int32_t sonalloy_dsp_oscillator_process_ramp(
         }
         return SONALLOY_DSP_NOT_PREPARED;
     }
-    if (!valid_frequency(start_frequency_hz, handle->sample_rate) ||
-        !valid_frequency(end_frequency_hz, handle->sample_rate)) {
+    if (!valid_frequency(start_frequency_hz, handle->config.sample_rate) ||
+        !valid_frequency(end_frequency_hz, handle->config.sample_rate)) {
         if (output != nullptr) {
             for (uint32_t index = 0; index < frames; ++index) {
                 output[index] = 0.0f;
@@ -841,8 +856,8 @@ extern "C" int32_t sonalloy_dsp_oscillator_process_ramp_with_pulse_width(
         }
         return SONALLOY_DSP_NOT_PREPARED;
     }
-    if (!valid_frequency(start_frequency_hz, handle->sample_rate) ||
-        !valid_frequency(end_frequency_hz, handle->sample_rate) ||
+    if (!valid_frequency(start_frequency_hz, handle->config.sample_rate) ||
+        !valid_frequency(end_frequency_hz, handle->config.sample_rate) ||
         !valid_pulse_width(start_pulse_width) ||
         !valid_pulse_width(end_pulse_width)) {
         if (output != nullptr) {
@@ -876,7 +891,7 @@ extern "C" int32_t sonalloy_dsp_oscillator_process_ramp_with_pulse_width(
                 position
             );
             set_oscillator_frequency(handle, frequency_hz);
-            handle->oscillator.SetPw(pulse_width);
+            handle->state.oscillator.SetPw(pulse_width);
             output[index] = process_oscillator_sample(handle);
         }
         return SONALLOY_DSP_OK;
@@ -928,10 +943,10 @@ extern "C" int32_t sonalloy_dsp_variable_oscillator_prepare(
         return SONALLOY_DSP_UNSUPPORTED_WAVEFORM;
     }
     try {
-        handle->sample_rate = sample_rate;
-        handle->waveshape = static_cast<double>(waveshape);
-        handle->pulse_width = 0.5;
-        handle->previous_pw = 0.5;
+        handle->config.sample_rate = sample_rate;
+        handle->state.waveshape = static_cast<double>(waveshape);
+        handle->state.pulse_width = 0.5;
+        handle->state.previous_pw = 0.5;
         set_variable_frequencies(handle, 440.0, 220.0);
         handle->prepared = true;
         sonalloy_dsp_variable_oscillator_reset_phase(handle, 0.0f);
@@ -962,17 +977,17 @@ extern "C" int32_t sonalloy_dsp_variable_oscillator_reset_phase(
         return SONALLOY_DSP_INVALID_ARGUMENT;
     }
     try {
-        handle->master_phase = static_cast<double>(phase);
-        handle->slave_phase = static_cast<double>(phase);
-        handle->previous_pw = handle->pulse_width;
-        handle->high = handle->slave_phase >= handle->pulse_width;
-        const double square_amount = std::fmax(handle->waveshape - 0.5, 0.0) * 2.0;
-        const double triangle_amount = std::fmax(1.0 - handle->waveshape * 2.0, 0.0);
-        const double slope_up = 1.0 / handle->pulse_width;
-        const double slope_down = 1.0 / (1.0 - handle->pulse_width);
-        handle->next_sample = naive_variable_sample(
-            handle->slave_phase,
-            handle->pulse_width,
+        handle->state.master_phase = static_cast<double>(phase);
+        handle->state.slave_phase = static_cast<double>(phase);
+        handle->state.previous_pw = handle->state.pulse_width;
+        handle->state.high = handle->state.slave_phase >= handle->state.pulse_width;
+        const double square_amount = std::fmax(handle->state.waveshape - 0.5, 0.0) * 2.0;
+        const double triangle_amount = std::fmax(1.0 - handle->state.waveshape * 2.0, 0.0);
+        const double slope_up = 1.0 / handle->state.pulse_width;
+        const double slope_down = 1.0 / (1.0 - handle->state.pulse_width);
+        handle->state.next_sample = naive_variable_sample(
+            handle->state.slave_phase,
+            handle->state.pulse_width,
             slope_up,
             slope_down,
             triangle_amount,
@@ -994,19 +1009,11 @@ extern "C" int32_t sonalloy_dsp_variable_oscillator_copy_state(
     if (!destination->prepared || !source->prepared) {
         return SONALLOY_DSP_NOT_PREPARED;
     }
-    if (destination->sample_rate != source->sample_rate) {
+    if (destination->config.sample_rate != source->config.sample_rate) {
         return SONALLOY_DSP_INVALID_ARGUMENT;
     }
     try {
-        destination->master_increment = source->master_increment;
-        destination->slave_increment = source->slave_increment;
-        destination->master_phase = source->master_phase;
-        destination->slave_phase = source->slave_phase;
-        destination->next_sample = source->next_sample;
-        destination->previous_pw = source->previous_pw;
-        destination->pulse_width = source->pulse_width;
-        destination->waveshape = source->waveshape;
-        destination->high = source->high;
+        destination->state = source->state;
         return SONALLOY_DSP_OK;
     } catch (...) {
         return SONALLOY_DSP_NATIVE_EXCEPTION;
@@ -1031,8 +1038,8 @@ extern "C" int32_t sonalloy_dsp_variable_oscillator_process(
         clear_variable_output(output, frames);
         return SONALLOY_DSP_NOT_PREPARED;
     }
-    if (!valid_variable_frequency(master_frequency_hz, handle->sample_rate) ||
-        !valid_variable_frequency(slave_frequency_hz, handle->sample_rate) ||
+    if (!valid_variable_frequency(master_frequency_hz, handle->config.sample_rate) ||
+        !valid_variable_frequency(slave_frequency_hz, handle->config.sample_rate) ||
         !valid_pulse_width(pulse_width)) {
         clear_variable_output(output, frames);
         return SONALLOY_DSP_INVALID_ARGUMENT;
@@ -1045,9 +1052,9 @@ extern "C" int32_t sonalloy_dsp_variable_oscillator_process(
         }
 #endif
         set_variable_frequencies(handle, master_frequency_hz, slave_frequency_hz);
-        handle->pulse_width = clamp_variable_pulse_width(
+        handle->state.pulse_width = clamp_variable_pulse_width(
             static_cast<double>(pulse_width),
-            handle->slave_increment
+            handle->state.slave_increment
         );
         for (uint32_t index = 0; index < frames; ++index) {
             output[index] = static_cast<float>(process_variable_sample(handle));
@@ -1080,10 +1087,10 @@ extern "C" int32_t sonalloy_dsp_variable_oscillator_process_ramp(
         clear_variable_output(output, frames);
         return SONALLOY_DSP_NOT_PREPARED;
     }
-    if (!valid_variable_frequency(start_master_frequency_hz, handle->sample_rate) ||
-        !valid_variable_frequency(end_master_frequency_hz, handle->sample_rate) ||
-        !valid_variable_frequency(start_slave_frequency_hz, handle->sample_rate) ||
-        !valid_variable_frequency(end_slave_frequency_hz, handle->sample_rate) ||
+    if (!valid_variable_frequency(start_master_frequency_hz, handle->config.sample_rate) ||
+        !valid_variable_frequency(end_master_frequency_hz, handle->config.sample_rate) ||
+        !valid_variable_frequency(start_slave_frequency_hz, handle->config.sample_rate) ||
+        !valid_variable_frequency(end_slave_frequency_hz, handle->config.sample_rate) ||
         !valid_pulse_width(start_pulse_width) ||
         !valid_pulse_width(end_pulse_width)) {
         clear_variable_output(output, frames);
@@ -1114,9 +1121,9 @@ extern "C" int32_t sonalloy_dsp_variable_oscillator_process_ramp(
                 geometric_ramp_value(start_master_frequency_hz, master_log_ratio, position),
                 geometric_ramp_value(start_slave_frequency_hz, slave_log_ratio, position)
             );
-            handle->pulse_width = clamp_variable_pulse_width(
+            handle->state.pulse_width = clamp_variable_pulse_width(
                 pulse_width,
-                handle->slave_increment
+                handle->state.slave_increment
             );
             output[index] = static_cast<float>(process_variable_sample(handle));
         }

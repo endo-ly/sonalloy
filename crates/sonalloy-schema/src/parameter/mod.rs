@@ -634,4 +634,283 @@ mod tests {
             assert!(!is_parameter_id(value), "{value} should be invalid");
         }
     }
+
+    #[allow(clippy::too_many_lines)]
+    fn all_processor_definitions() -> Vec<ProcessorDefinition> {
+        use crate::definition::{
+            AssetReference, BitcrusherProcessorDefinition, ChorusProcessorDefinition,
+            CompressorDetectionMode, CompressorProcessorDefinition, ConvolutionProcessorDefinition,
+            DelayFeedbackMode, DelayProcessorDefinition, DelayTimeDefinition, DelayTimeUnit,
+            DriveProcessorDefinition, DriveTopologyDefinition, DynamicsDetectorDefinition,
+            EnvelopeDetectionMode, EnvelopeTransferProcessorDefinition, EqProcessorDefinition,
+            EqSlopeDefinition, FilterModeDefinition, FilterProcessorDefinition,
+            FlangerProcessorDefinition, FormantBandDefinition, FormantProcessorDefinition,
+            FormantProfileDefinition, FormantTopologyDefinition,
+            FrequencyShifterProcessorDefinition, FrequencyShifterStereoMode,
+            GateProcessorDefinition, LadderFilterProcessorDefinition, LimiterProcessorDefinition,
+            OversamplingModeDefinition, PhaserProcessorDefinition, ProcessorDefinition,
+            ResonatorProcessorDefinition, ReverbProcessorDefinition, ReverbTopology,
+            SpectralMorphProcessorDefinition, TransientShaperProcessorDefinition,
+            VocoderProcessorDefinition,
+        };
+        vec![
+            ProcessorDefinition::Filter(FilterProcessorDefinition {
+                id: "filter".to_owned(),
+                mode: FilterModeDefinition::LowPass,
+                cutoff_hz: 1_000.0,
+                resonance: 0.1,
+            }),
+            ProcessorDefinition::LadderFilter(LadderFilterProcessorDefinition {
+                id: "ladder".to_owned(),
+                cutoff_hz: 850.0,
+                resonance: 0.7,
+                drive: 0.3,
+                passband_compensation: 0.5,
+                oversampling: OversamplingModeDefinition::default(),
+            }),
+            ProcessorDefinition::Drive(DriveProcessorDefinition {
+                id: "drive".to_owned(),
+                amount: 0.5,
+                mix: 0.5,
+                topology: DriveTopologyDefinition::default(),
+                oversampling: OversamplingModeDefinition::default(),
+                pre_high_pass_hz: 20.0,
+                post_low_pass_hz: 18_000.0,
+            }),
+            ProcessorDefinition::Eq(EqProcessorDefinition {
+                id: "eq".to_owned(),
+                low_frequency_hz: 200.0,
+                low_gain_db: 0.0,
+                mid_frequency_hz: 1_000.0,
+                mid_gain_db: 0.0,
+                mid_q: 1.0,
+                high_frequency_hz: 4_000.0,
+                high_gain_db: 0.0,
+                low_q: 0.707,
+                high_q: 0.707,
+                high_pass_hz: None,
+                high_pass_slope: EqSlopeDefinition::default(),
+                low_pass_hz: None,
+                low_pass_slope: EqSlopeDefinition::default(),
+            }),
+            ProcessorDefinition::Formant(FormantProcessorDefinition {
+                id: "formant".to_owned(),
+                vowel_position: 0.5,
+                formant_shift_cents: 0.0,
+                throat: 0.5,
+                profiles: vec![FormantProfileDefinition {
+                    id: "a".to_owned(),
+                    formants: vec![FormantBandDefinition {
+                        frequency_hz: 800.0,
+                        bandwidth_hz: 80.0,
+                        gain_db: 0.0,
+                    }],
+                }],
+                mix: 1.0,
+                topology: FormantTopologyDefinition::default(),
+            }),
+            ProcessorDefinition::Resonator(ResonatorProcessorDefinition {
+                id: "resonator".to_owned(),
+                frequency_hz: 440.0,
+                decay_seconds: 1.0,
+                damping: 0.5,
+                mix: 0.5,
+            }),
+            ProcessorDefinition::Bitcrusher(BitcrusherProcessorDefinition {
+                id: "bitcrusher".to_owned(),
+                bit_depth: 8.0,
+                sample_rate_ratio: 0.5,
+                mix: 1.0,
+                dither: true,
+                post_filter_hz: None,
+            }),
+            ProcessorDefinition::Chorus(ChorusProcessorDefinition {
+                id: "chorus".to_owned(),
+                delay_ms: 15.0,
+                rate_hz: 0.5,
+                depth: 0.5,
+                feedback: 0.2,
+                width: 0.8,
+                mix: 0.5,
+            }),
+            ProcessorDefinition::Flanger(FlangerProcessorDefinition {
+                id: "flanger".to_owned(),
+                delay_ms: 2.0,
+                rate_hz: 0.2,
+                depth: 0.5,
+                feedback: 0.1,
+                width: 0.5,
+                through_zero: false,
+                mix: 0.5,
+            }),
+            ProcessorDefinition::Phaser(PhaserProcessorDefinition {
+                id: "phaser".to_owned(),
+                stages: 4,
+                center_hz: 1_000.0,
+                sweep_octaves: 1.0,
+                rate_hz: 0.5,
+                depth: 0.5,
+                feedback: 0.2,
+                width: 0.5,
+                mix: 0.5,
+            }),
+            ProcessorDefinition::FrequencyShifter(FrequencyShifterProcessorDefinition {
+                id: "frequency_shifter".to_owned(),
+                shift_hz: 100.0,
+                stereo_mode: FrequencyShifterStereoMode::default(),
+                mix: 0.5,
+            }),
+            ProcessorDefinition::Delay(DelayProcessorDefinition {
+                id: "delay".to_owned(),
+                time: DelayTimeDefinition {
+                    value: 0.25,
+                    unit: DelayTimeUnit::Seconds,
+                },
+                feedback_mode: DelayFeedbackMode::Stereo,
+                feedback: 0.3,
+                taps: Vec::new(),
+                low_pass_hz: 12_000.0,
+                high_pass_hz: 80.0,
+                drive: 0.0,
+                modulation: 0.0,
+                mix: 0.25,
+            }),
+            ProcessorDefinition::Reverb(ReverbProcessorDefinition {
+                id: "reverb".to_owned(),
+                topology: ReverbTopology::default(),
+                pre_delay_seconds: 0.02,
+                decay: 0.5,
+                damping: 0.2,
+                width: 1.0,
+                low_cut_hz: 100.0,
+                early_reflections_mix: 0.25,
+                mix: 0.5,
+            }),
+            ProcessorDefinition::Convolution(ConvolutionProcessorDefinition {
+                id: "convolution".to_owned(),
+                ir: AssetReference {
+                    path: "ir.wav".to_owned(),
+                    sha256: None,
+                },
+                gain_db: 0.0,
+                mix: 0.5,
+            }),
+            ProcessorDefinition::Gate(GateProcessorDefinition {
+                id: "gate".to_owned(),
+                threshold_db: -40.0,
+                hysteresis_db: 3.0,
+                attack_ms: 2.0,
+                hold_ms: 40.0,
+                release_ms: 120.0,
+                range_db: -24.0,
+                detector: DynamicsDetectorDefinition::SelfSignal,
+                lookahead_ms: 2.0,
+            }),
+            ProcessorDefinition::Vocoder(VocoderProcessorDefinition {
+                id: "vocoder".to_owned(),
+                attack_ms: 10.0,
+                release_ms: 100.0,
+                modulator_gain_db: 0.0,
+                output_gain_db: 0.0,
+                unvoiced_mix: 0.25,
+                mix: 1.0,
+            }),
+            ProcessorDefinition::EnvelopeTransfer(EnvelopeTransferProcessorDefinition {
+                id: "envelope_transfer".to_owned(),
+                attack_ms: 4.0,
+                release_ms: 80.0,
+                input_gain_db: 0.0,
+                floor_db: -48.0,
+                mix: 1.0,
+                detection_mode: EnvelopeDetectionMode::default(),
+                rms_window_ms: 10.0,
+                curve: 1.0,
+            }),
+            ProcessorDefinition::SpectralMorph(SpectralMorphProcessorDefinition {
+                id: "spectral_morph".to_owned(),
+                morph: 0.5,
+                output_gain_db: 0.0,
+            }),
+            ProcessorDefinition::TransientShaper(TransientShaperProcessorDefinition {
+                id: "transient_shaper".to_owned(),
+                attack: 0.5,
+                sustain: -0.3,
+                mix: 1.0,
+            }),
+            ProcessorDefinition::Compressor(CompressorProcessorDefinition {
+                id: "compressor".to_owned(),
+                threshold_db: -24.0,
+                ratio: 4.0,
+                attack_ms: 10.0,
+                release_ms: 120.0,
+                knee_db: 6.0,
+                makeup_gain_db: 0.0,
+                mix: 1.0,
+                detector: DynamicsDetectorDefinition::SelfSignal,
+                detection_mode: CompressorDetectionMode::default(),
+                rms_window_ms: 10.0,
+                sidechain_hpf_hz: 0.0,
+                stereo_link: 1.0,
+                auto_release: true,
+            }),
+            ProcessorDefinition::Limiter(LimiterProcessorDefinition {
+                id: "limiter".to_owned(),
+                ceiling_db: -1.0,
+                release_ms: 80.0,
+                input_gain_db: 0.0,
+                lookahead_ms: 2.5,
+                true_peak: true,
+                hold_ms: 2.0,
+            }),
+        ]
+    }
+
+    fn processor_variant_name(processor: &ProcessorDefinition) -> &'static str {
+        match processor {
+            ProcessorDefinition::Filter(_) => "filter",
+            ProcessorDefinition::LadderFilter(_) => "ladder_filter",
+            ProcessorDefinition::Drive(_) => "drive",
+            ProcessorDefinition::Eq(_) => "eq",
+            ProcessorDefinition::Formant(_) => "formant",
+            ProcessorDefinition::Resonator(_) => "resonator",
+            ProcessorDefinition::Bitcrusher(_) => "bitcrusher",
+            ProcessorDefinition::Chorus(_) => "chorus",
+            ProcessorDefinition::Flanger(_) => "flanger",
+            ProcessorDefinition::Phaser(_) => "phaser",
+            ProcessorDefinition::FrequencyShifter(_) => "frequency_shifter",
+            ProcessorDefinition::Delay(_) => "delay",
+            ProcessorDefinition::Reverb(_) => "reverb",
+            ProcessorDefinition::Convolution(_) => "convolution",
+            ProcessorDefinition::Gate(_) => "gate",
+            ProcessorDefinition::Vocoder(_) => "vocoder",
+            ProcessorDefinition::EnvelopeTransfer(_) => "envelope_transfer",
+            ProcessorDefinition::SpectralMorph(_) => "spectral_morph",
+            ProcessorDefinition::TransientShaper(_) => "transient_shaper",
+            ProcessorDefinition::Compressor(_) => "compressor",
+            ProcessorDefinition::Limiter(_) => "limiter",
+        }
+    }
+
+    #[test]
+    fn every_processor_catalog_parameter_is_a_valid_target() {
+        let mut source = definition();
+        source.layers[0].processors = all_processor_definitions();
+        let variant_names = source.layers[0]
+            .processors
+            .iter()
+            .map(processor_variant_name)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(variant_names.len(), source.layers[0].processors.len());
+
+        let catalog = ParameterCatalog::from_definition(&source);
+
+        assert_ne!(catalog.parameters(), []);
+        for descriptor in catalog.parameters() {
+            assert!(
+                is_parameter_id(&descriptor.id),
+                "{} should be a valid parameter id",
+                descriptor.id
+            );
+        }
+    }
 }

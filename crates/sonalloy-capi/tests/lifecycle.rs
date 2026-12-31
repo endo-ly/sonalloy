@@ -1,5 +1,5 @@
 use std::ptr;
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 
 use sonalloy_capi::{
@@ -450,6 +450,133 @@ fn c_api_lifecycle_process_update_and_reclaim() {
         ),
         SonalloyResult::InvalidState
     );
+    sonalloy_runtime_destroy(runtime);
+    sonalloy_compiled_destroy(compiled);
+    sonalloy_compiled_destroy(compiled_b);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn reclaimable_slots_are_destroyed_concurrently_with_process_and_take() {
+    const UPDATE_COUNT: usize = 8;
+    let json_a = include_str!("../../../testdata/instruments/basic-poly-synth.json");
+    let mut compiled = ptr::null_mut::<SonalloyCompiledInstrument>();
+    let mut diagnostics = ptr::null_mut();
+    assert_eq!(
+        sonalloy_compile_json(
+            view(json_a),
+            view("../../../testdata/instruments"),
+            spec(),
+            &raw mut compiled,
+            &raw mut diagnostics,
+        ),
+        SonalloyResult::Ok
+    );
+    sonalloy_capi::sonalloy_diagnostics_destroy(diagnostics);
+    let json_b = json_a.replace("\"gain_db\": -14.0", "\"gain_db\": -8.0");
+    let mut compiled_b = ptr::null_mut::<SonalloyCompiledInstrument>();
+    let mut diagnostics_b = ptr::null_mut();
+    assert_eq!(
+        sonalloy_compile_json(
+            view(&json_b),
+            view("../../../testdata/instruments"),
+            spec(),
+            &raw mut compiled_b,
+            &raw mut diagnostics_b,
+        ),
+        SonalloyResult::Ok
+    );
+    sonalloy_capi::sonalloy_diagnostics_destroy(diagnostics_b);
+
+    let mut runtime = ptr::null_mut();
+    assert_eq!(
+        sonalloy_runtime_create(compiled, &raw mut runtime),
+        SonalloyResult::Ok
+    );
+    assert_eq!(
+        sonalloy_capi::sonalloy_runtime_prepare(runtime, spec()),
+        SonalloyResult::Ok
+    );
+    assert_eq!(sonalloy_runtime_activate(runtime), SonalloyResult::Ok);
+
+    let mut updates = Vec::with_capacity(UPDATE_COUNT);
+    for _ in 0..UPDATE_COUNT {
+        let mut update = ptr::null_mut();
+        assert_eq!(
+            sonalloy_update_prepare(compiled_b, spec(), &raw mut update),
+            SonalloyResult::Ok
+        );
+        updates.push(update as usize);
+    }
+
+    let (sender, receiver) = mpsc::channel::<usize>();
+    let start = Arc::new(Barrier::new(2));
+    let audio_start = Arc::clone(&start);
+    let audio_runtime = runtime as usize;
+    let audio_thread = thread::spawn(move || {
+        audio_start.wait();
+        let runtime = audio_runtime as *mut _;
+        let mut left = [0.0_f32; 64];
+        let mut right = [0.0_f32; 64];
+        let mut output = [left.as_mut_ptr(), right.as_mut_ptr()];
+        let mut frame = 0_u64;
+        let mut consumed_updates = Vec::with_capacity(UPDATE_COUNT);
+        for update in updates {
+            let mut outcome = SonalloyPublishOutcome {
+                generation_id: 0,
+                parameter_catalog_revision: 0,
+                reported_latency_frames: 0,
+                required_input_channels: 0,
+            };
+            assert_eq!(
+                sonalloy_runtime_publish(runtime, update as *mut _, &raw mut outcome),
+                SonalloyResult::Ok
+            );
+            consumed_updates.push(update);
+            for _ in 0..4 {
+                let context = context(frame);
+                assert_eq!(
+                    sonalloy_runtime_process(
+                        runtime,
+                        &raw const context,
+                        ptr::null(),
+                        0,
+                        ptr::null(),
+                        0,
+                        output.as_mut_ptr(),
+                        2,
+                        64,
+                    ),
+                    SonalloyResult::Ok
+                );
+                frame += 64;
+                let mut reclaimable = ptr::null_mut();
+                assert_eq!(
+                    sonalloy_runtime_take_reclaimable(runtime, &raw mut reclaimable),
+                    SonalloyResult::Ok
+                );
+                if !reclaimable.is_null() {
+                    sender
+                        .send(reclaimable as usize)
+                        .expect("control thread receives reclaimable");
+                }
+            }
+        }
+        consumed_updates
+    });
+
+    start.wait();
+    let mut destroyed = 0_usize;
+    for reclaimable in receiver {
+        sonalloy_reclaimable_destroy(reclaimable as *mut _);
+        destroyed += 1;
+    }
+    let consumed_updates = audio_thread.join().expect("audio thread completes");
+    assert_eq!(destroyed, UPDATE_COUNT);
+    for update in consumed_updates {
+        sonalloy_update_destroy(update as *mut _);
+    }
+    assert_eq!(sonalloy_runtime_deactivate(runtime), SonalloyResult::Ok);
     sonalloy_runtime_destroy(runtime);
     sonalloy_compiled_destroy(compiled);
     sonalloy_compiled_destroy(compiled_b);

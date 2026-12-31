@@ -408,8 +408,7 @@ pub(crate) fn load_mono_audio(
     channel_mode: MonoChannelMode,
 ) -> Result<MonoAudioAsset, AssetError> {
     let decoded = load_audio(reference, definition_base_dir)?;
-    let (samples, phase_warning) = downmix(&decoded.samples, decoded.channels, channel_mode)
-        .ok_or_else(|| AssetError::Decode("decoded WAV contains no frames".to_owned()))?;
+    let (samples, phase_warning) = downmix(&decoded.samples, decoded.channels, channel_mode)?;
 
     Ok(MonoAudioAsset {
         sample_rate: decoded.sample_rate,
@@ -698,18 +697,27 @@ fn downmix(
     samples: &[f32],
     channels: usize,
     mode: MonoChannelMode,
-) -> Option<(Vec<f32>, Option<DownmixPhaseWarning>)> {
-    if channels == 0 || samples.len() < channels || !samples.len().is_multiple_of(channels) {
-        return None;
+) -> Result<(Vec<f32>, Option<DownmixPhaseWarning>), AssetError> {
+    if channels == 0 || samples.len() < channels {
+        return Err(AssetError::Decode(
+            "decoded WAV contains no frames".to_owned(),
+        ));
+    }
+    if !samples.len().is_multiple_of(channels) {
+        return Err(AssetError::Decode(
+            "decoded WAV has an incomplete final frame".to_owned(),
+        ));
     }
     if channels == 1 {
-        return Some((samples.to_vec(), None));
+        return Ok((samples.to_vec(), None));
     }
     if channels != 2 {
-        return None;
+        return Err(AssetError::Decode(
+            "mono downmix supports only mono or stereo WAV assets".to_owned(),
+        ));
     }
     match mode {
-        MonoChannelMode::Left => Some((
+        MonoChannelMode::Left => Ok((
             samples
                 .as_chunks::<2>()
                 .0
@@ -718,7 +726,7 @@ fn downmix(
                 .collect::<Vec<_>>(),
             None,
         )),
-        MonoChannelMode::Right => Some((
+        MonoChannelMode::Right => Ok((
             samples
                 .as_chunks::<2>()
                 .0
@@ -740,7 +748,7 @@ fn downmix(
             })
             .filter(|&correlation| correlation < DOWNMIX_PHASE_CORRELATION_WARNING_THRESHOLD)
             .map(|correlation| DownmixPhaseWarning { correlation });
-            Some((mono, phase_warning))
+            Ok((mono, phase_warning))
         }
     }
 }
@@ -1197,6 +1205,11 @@ mod tests {
             downmix(&silent_right, 2, MonoChannelMode::Mid).expect("silent side channel downmixes");
         assert_eq!(mid, [0.25, -0.125]);
         assert_eq!(warning, None);
+
+        assert!(matches!(
+            downmix(&[], 2, MonoChannelMode::Mid),
+            Err(AssetError::Decode(_))
+        ));
     }
 
     #[test]

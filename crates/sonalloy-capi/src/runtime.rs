@@ -176,20 +176,21 @@ pub extern "C" fn sonalloy_runtime_create(
             *out_runtime = ptr::null_mut();
         }
         let compiled = unsafe { &*compiled };
-        let reclaimable_slots = Box::into_raw(Box::new(
-            [const { SonalloyReclaimable::new() }; MAX_RECLAIMABLE_SLOTS],
-        ));
+        let inner = sonalloy_runtime::InstrumentRuntime::new(Arc::clone(&compiled.inner));
+        let event_scratch = Vec::with_capacity(MAX_EVENTS_PER_BLOCK);
         let runtime = Box::new(SonalloyRuntime {
-            inner: sonalloy_runtime::InstrumentRuntime::new(Arc::clone(&compiled.inner)),
-            event_scratch: Vec::with_capacity(MAX_EVENTS_PER_BLOCK),
+            inner,
+            event_scratch,
             last_error: SonalloyRuntimeErrorInfo {
                 code: 0,
                 detail_kind: 0,
                 value_a: 0,
                 value_b: 0,
             },
-            reclaimable_slots,
             max_block_size: 0,
+            reclaimable_slots: Box::into_raw(Box::new(
+                [const { SonalloyReclaimable::new() }; MAX_RECLAIMABLE_SLOTS],
+            )),
         });
         unsafe {
             *out_runtime = Box::into_raw(runtime);
