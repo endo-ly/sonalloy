@@ -3,8 +3,8 @@ name = "sonalloy-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Instrument compiler, offline renderer, asset pipeline, and audio analysis for Sonalloy"
 license.workspace = true
-description.workspace = true
 repository.workspace = true
 publish.workspace = true
 
@@ -24,6 +24,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 approx = { workspace = true, features = ["array_impl"] }
+# Enable runtime internals only for core integration tests.
 sonalloy-runtime = { path = "../sonalloy-runtime", features = ["internal-tests"] }
 tempfile.workspace = true
 

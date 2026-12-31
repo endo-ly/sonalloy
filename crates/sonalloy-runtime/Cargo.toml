@@ -3,10 +3,10 @@ name = "sonalloy-runtime"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Realtime DSP runtime and compiled IR for Sonalloy"
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Realtime DSP runtime and compiled IR for Sonalloy"
 
 [features]
 internal-tests = []

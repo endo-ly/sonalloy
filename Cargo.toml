@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/sonalloy-core",
     "crates/sonalloy-dsp-sys",
     "crates/sonalloy-schema",
     "crates/sonalloy-runtime",
-    "crates/sonalloy-cli",
+    "crates/sonalloy-core",
     "crates/sonalloy-capi",
+    "crates/sonalloy-cli",
 ]
 
 [workspace.package]
@@ -14,7 +14,6 @@ version = "2026.12.29"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-description = "JSON-defined hybrid instrument engine for realtime performance and offline rendering"
 repository = "https://github.com/endo-ly/sonalloy"
 publish = false
 

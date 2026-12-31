@@ -3,10 +3,10 @@ name = "sonalloy-schema"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Instrument definition schema, parameter catalog, and diagnostics for Sonalloy"
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Instrument definition schema, parameter catalog, and diagnostics for Sonalloy"
 
 [dependencies]
 serde.workspace = true

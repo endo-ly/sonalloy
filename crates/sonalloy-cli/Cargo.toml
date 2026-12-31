@@ -3,8 +3,8 @@ name = "sonalloy-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Command-line interface for rendering, inspecting, and performing Sonalloy instruments"
 license.workspace = true
-description.workspace = true
 repository.workspace = true
 publish.workspace = true
 
