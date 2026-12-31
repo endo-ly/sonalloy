@@ -221,13 +221,7 @@ impl RuntimeGeneration {
             });
         }
         let connected = !self.held_notes.is_empty();
-        self.held_notes.push(HeldNote {
-            note_id: request.note_id,
-            note_number: request.note_number,
-            velocity: request.velocity,
-        });
         if !self.note_has_triggerable_layer(request) {
-            self.held_notes.pop();
             return Ok(());
         }
         let CompiledPerformanceMode::Monophonic {
@@ -236,6 +230,11 @@ impl RuntimeGeneration {
         } = self.compiled.performance.mode
         else {
             return Err(ProcessError::invalid_state());
+        };
+        let held_note = HeldNote {
+            note_id: request.note_id,
+            note_number: request.note_number,
+            velocity: request.velocity,
         };
         if connected
             && legato
@@ -248,6 +247,7 @@ impl RuntimeGeneration {
                 .get_mut(0)
                 .ok_or_else(ProcessError::invalid_state)?
                 .transition_legato(&self.compiled, request, portamento_frames)?;
+            self.held_notes.push(held_note);
             return Ok(());
         }
         if !self.prepare_note_request(request)? {
@@ -271,6 +271,7 @@ impl RuntimeGeneration {
         } else {
             self.activate_or_steal(0, request, fade_frames)?;
         }
+        self.held_notes.push(held_note);
         Ok(())
     }
 

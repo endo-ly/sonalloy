@@ -500,10 +500,18 @@ pub(crate) fn slice_range(
                     .normalize(*from_value)
                     .map_err(|e| e.to_string())?;
                 let to = descriptor.normalize(*to_value).map_err(|e| e.to_string())?;
+                let event_from = *from_value;
+                let event_to = *to_value;
                 let value_at = |position: u64| -> Result<f32, String> {
-                    let fraction = ((seconds(position)? - seconds(at)?)
-                        / (seconds(ramp_end)? - seconds(at)?))
-                    .clamp(0.0, 1.0);
+                    let span = seconds(ramp_end)? - seconds(at)?;
+                    if span <= 0.0 {
+                        return Ok(if position >= ramp_end {
+                            event_to
+                        } else {
+                            event_from
+                        });
+                    }
+                    let fraction = ((seconds(position)? - seconds(at)?) / span).clamp(0.0, 1.0);
                     #[allow(clippy::cast_possible_truncation)]
                     let fraction = fraction as f32;
                     descriptor
@@ -713,6 +721,42 @@ mod tests {
             }
         )));
         assert!(events.events.iter().any(|e|matches!(e,super::MusicalEvent::ParameterRamp{tick:0,duration_ticks:960,from_value,..} if (*from_value+16.0).abs()<1e-4)));
+    }
+
+    #[test]
+    fn slicing_extreme_ticks_keeps_ramp_endpoints_finite() {
+        let anchor = 1_u64 << 60;
+        let mut pattern = default_pattern();
+        pattern.length_ticks = anchor + 960;
+        pattern.events = vec![super::MusicalEvent::ParameterRamp {
+            tick: anchor,
+            duration_ticks: 1,
+            parameter: "layer.body.gain".to_owned(),
+            from_value: -12.0,
+            to_value: 0.0,
+        }];
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/instruments/basic-poly-synth.json");
+        let (instrument, _) =
+            crate::command::load_and_compile(&path, 48000, 257).expect("instrument");
+
+        super::slice_range(&mut pattern, anchor, anchor + 960, &instrument)
+            .expect("extreme ticks still slice the ramp");
+
+        let [
+            super::MusicalEvent::ParameterRamp {
+                tick,
+                duration_ticks,
+                from_value,
+                to_value,
+                ..
+            },
+        ] = pattern.events.as_slice()
+        else {
+            panic!("sliced event must remain a ramp");
+        };
+        assert_eq!((*tick, *duration_ticks), (0, 1));
+        assert_eq!((*from_value, *to_value), (-12.0, 0.0));
     }
 
     #[test]

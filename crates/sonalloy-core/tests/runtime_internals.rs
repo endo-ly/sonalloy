@@ -2125,6 +2125,74 @@ mod instrument_tests {
             _ => panic!("second global processor must be reverb"),
         }
     }
+
+    #[test]
+    fn monophonic_note_outside_sample_zones_is_not_left_held() {
+        let (_directory, path) = write_pcm_fixture();
+        let mut definition = sample_stretch_definition(&path);
+        definition.performance = sonalloy_schema::definition::PerformanceDefinition::Monophonic {
+            legato: false,
+            portamento: None,
+        };
+        let sonalloy_schema::definition::GeneratorDefinition::Sample(sample) =
+            &mut definition.layers[0].generator
+        else {
+            panic!("fixture must use a sample generator");
+        };
+        sample.zones[0].key_max = 60;
+        let mut runtime = runtime_with(&definition);
+        prepare(&mut runtime);
+
+        process(
+            &mut runtime,
+            64,
+            0,
+            &[ProcessEvent {
+                sample_offset: 0,
+                kind: ProcessEventKind::NoteOn {
+                    note_id: 1,
+                    note_number: 72,
+                    velocity: 100,
+                },
+            }],
+        );
+        assert_eq!(
+            runtime.voices[0].state(),
+            sonalloy_runtime::VoiceState::Idle
+        );
+
+        process(
+            &mut runtime,
+            64,
+            64,
+            &[ProcessEvent {
+                sample_offset: 0,
+                kind: ProcessEventKind::NoteOn {
+                    note_id: 2,
+                    note_number: 60,
+                    velocity: 100,
+                },
+            }],
+        );
+        assert_eq!(
+            runtime.voices[0].state(),
+            sonalloy_runtime::VoiceState::Active
+        );
+
+        process(
+            &mut runtime,
+            64,
+            128,
+            &[ProcessEvent {
+                sample_offset: 0,
+                kind: ProcessEventKind::NoteOff { note_id: 2 },
+            }],
+        );
+        assert_eq!(
+            runtime.voices[0].state(),
+            sonalloy_runtime::VoiceState::Releasing
+        );
+    }
 }
 
 mod event_tests {

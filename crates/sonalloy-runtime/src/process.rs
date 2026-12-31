@@ -621,6 +621,11 @@ impl ProcessError {
             sonalloy_dsp_sys::DspError::InvalidArgument
             | sonalloy_dsp_sys::DspError::UnsupportedWaveform => DspFailureKind::InvalidInput,
             sonalloy_dsp_sys::DspError::NotPrepared => DspFailureKind::InvalidState,
+            sonalloy_dsp_sys::DspError::NonFinite => {
+                return Self::ProcessorFailure {
+                    kind: ProcessorFailureKind::NonFinite,
+                };
+            }
             sonalloy_dsp_sys::DspError::NullHandle
             | sonalloy_dsp_sys::DspError::NativeException
             | sonalloy_dsp_sys::DspError::Unknown(_) => DspFailureKind::BackendFailure,

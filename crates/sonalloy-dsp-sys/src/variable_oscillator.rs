@@ -83,7 +83,8 @@ impl DspVariableOscillator {
     ///
     /// # Errors
     ///
-    /// Returns [`DspError::NotPrepared`] when either oscillator is unprepared, or a native error.
+    /// Returns [`DspError::NotPrepared`] when either oscillator is unprepared,
+    /// [`DspError::InvalidArgument`] when the prepared sample rates differ, or a native error.
     pub fn copy_state(&mut self, source: &Self) -> Result<(), DspError> {
         if !self.prepared || !source.prepared {
             return Err(DspError::NotPrepared);
