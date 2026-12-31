@@ -384,8 +384,10 @@ fn is_processor_parameter(value: &str) -> bool {
             | "damping"
             | "width"
             | "low_gain_db"
+            | "low_q"
             | "mid_gain_db"
             | "high_gain_db"
+            | "high_q"
             | "frequency_hz"
             | "shift_hz"
             | "gain_db"
@@ -608,7 +610,9 @@ mod tests {
             "layer.body.tuning",
             "layer.body.processor.tone.cutoff",
             "layer.body.processor.tone.resonance",
+            "layer.body.processor.eq.low_q",
             "voice.processor.tone.cutoff",
+            "voice.processor.eq.high_q",
             "global.processor.space.mix",
         ] {
             assert!(is_parameter_id(value), "{value} should be valid");

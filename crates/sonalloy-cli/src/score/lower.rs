@@ -1264,7 +1264,9 @@ impl Builder<'_> {
                     && matches!(event.kind, EventKind::Ready(MusicalEvent::Note { .. }))
                 {
                     let delta = q(*from, 1) + (&event.at - start) / (end - start) * q(to - from, 1);
-                    event.velocity += delta.round().to_i64().expect("bounded dynamics");
+                    event.velocity = event
+                        .velocity
+                        .saturating_add(delta.round().to_i64().expect("bounded dynamics"));
                 }
             }
         }
@@ -1315,14 +1317,15 @@ impl Builder<'_> {
             if end > section_end {
                 return Err(Error::new(path, "dynamics exceeds section"));
             }
-            self.dynamics.push((
-                id,
-                begin,
-                end,
-                integer(required(v, "from", path)?, path)?,
-                integer(required(v, "to", path)?, path)?,
-                path.into(),
-            ));
+            let from = integer(required(v, "from", path)?, path)?;
+            let to = integer(required(v, "to", path)?, path)?;
+            if !(-127..=127).contains(&from) || !(-127..=127).contains(&to) {
+                return Err(Error::new(
+                    path,
+                    "dynamics delta must be between -127 and 127",
+                ));
+            }
+            self.dynamics.push((id, begin, end, from, to, path.into()));
             return Ok(());
         }
         let begin = &s.start + Self::position(s, required(v, "at", path)?, path, false)?;
@@ -2083,4 +2086,54 @@ fn expand_tempos(
     }
     tempos.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Builder, Section, q};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn dynamics_transform_rejects_deltas_outside_supported_range() {
+        let doc = json!({"instruments": {}});
+        for (from, to) in [(128, 0), (0, -128)] {
+            let mut builder = Builder {
+                doc: &doc,
+                events: Vec::new(),
+                harmony: Vec::new(),
+                gate: q(1, 1),
+                octave: 4,
+                transforms: Vec::new(),
+                dynamics: Vec::new(),
+                warnings: Vec::new(),
+                pedal_instruments: std::collections::BTreeSet::new(),
+            };
+            let section = Section {
+                name: "a".to_owned(),
+                occurrence: 1,
+                value: json!({}),
+                start: q(0, 1),
+                length: q(4, 1),
+                bars: vec![q(4, 1)],
+                meter: (4, 4),
+                tonic: 0,
+                scale: None,
+                tonic_name: "C".to_owned(),
+                swing: None,
+            };
+            let event: Value = json!({
+                "kind": "dynamics",
+                "instrument": "lead",
+                "at": {"bar": 1, "step": 1},
+                "duration_quarters": 1,
+                "from": from,
+                "to": to,
+            });
+            let error = builder
+                .transform(&section, &event, "sections.a.events[0]")
+                .expect_err("out-of-range dynamics must fail");
+            assert_eq!(error.path, "sections.a.events[0]");
+            assert_eq!(error.message, "dynamics delta must be between -127 and 127");
+        }
+    }
 }

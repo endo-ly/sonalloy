@@ -1391,7 +1391,7 @@ fn validate_processor_values(
             );
             if value.low_pass_hz.is_finite()
                 && value.high_pass_hz.is_finite()
-                && value.low_pass_hz < value.high_pass_hz
+                && value.low_pass_hz <= value.high_pass_hz
             {
                 diagnostics.push(
                     Diagnostic::error(
@@ -2088,6 +2088,24 @@ mod tests {
         assert!(diagnostics.iter().any(|diagnostic| {
             diagnostic.code == DiagnosticCode::ProcessorIdDuplicated
                 && diagnostic.path.as_deref() == Some("voice_processors[1].id")
+        }));
+    }
+
+    #[test]
+    fn delay_rejects_equal_low_and_high_pass_cutoffs() {
+        let mut value = definition();
+        let ProcessorDefinition::Delay(mut delay) = seconds_delay("echo") else {
+            unreachable!("test helper returns a delay");
+        };
+        delay.low_pass_hz = 1_000.0;
+        delay.high_pass_hz = 1_000.0;
+        value.global_processors = vec![ProcessorDefinition::Delay(delay)];
+
+        let diagnostics = value.validate();
+
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::ValueOutOfRange
+                && diagnostic.path.as_deref() == Some("global_processors[0].low_pass_hz")
         }));
     }
 

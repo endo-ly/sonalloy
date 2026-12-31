@@ -14,7 +14,7 @@ use symphonia::core::codecs::audio::well_known::{
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType, probe::Hint};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use thiserror::Error;
 
@@ -318,21 +318,21 @@ fn load_wav_with_channels(
     let resolved_path = resolve_path(definition_base_dir, &reference.path);
     let bytes =
         std::fs::read(&resolved_path).map_err(|error| AssetError::NotFound(error.to_string()))?;
-    let digest = Sha256::digest(&bytes);
-    let mut actual_hash = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(actual_hash, "{byte:02x}");
-    }
-    if let Some(expected) = &reference.sha256
-        && !expected.eq_ignore_ascii_case(&actual_hash)
-    {
-        return Err(AssetError::HashMismatch {
-            expected: expected.clone(),
-            actual: actual_hash,
-        });
+    if let Some(expected) = &reference.sha256 {
+        let digest = Sha256::digest(&bytes);
+        let mut actual_hash = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            let _ = write!(actual_hash, "{byte:02x}");
+        }
+        if !expected.eq_ignore_ascii_case(&actual_hash) {
+            return Err(AssetError::HashMismatch {
+                expected: expected.clone(),
+                actual: actual_hash,
+            });
+        }
     }
 
-    let decoded = decode_wav(&resolved_path)?;
+    let decoded = decode_wav_bytes(&bytes, &resolved_path)?;
     if !allowed_channels.contains(&decoded.channels) {
         return Err(AssetError::Decode(format!(
             "WAV asset has {} channels; supported channel counts are {allowed_channels:?}",
@@ -520,19 +520,27 @@ struct DecodedAudio {
     samples: Vec<f32>,
 }
 
-struct WavSource {
-    format: Box<dyn FormatReader>,
+struct WavSource<'a> {
+    format: Box<dyn FormatReader + 'a>,
     track_id: u32,
     parameters: AudioCodecParameters,
     metadata: AudioFileMetadata,
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn open_wav(path: &Path) -> Result<WavSource, AssetError> {
+fn open_wav(path: &Path) -> Result<WavSource<'static>, AssetError> {
     let source =
         std::fs::File::open(path).map_err(|error| AssetError::NotFound(error.to_string()))?;
+    open_wav_stream(Box::new(source), path)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn open_wav_stream<'a>(
+    source: Box<dyn MediaSource + 'a>,
+    path: &Path,
+) -> Result<WavSource<'a>, AssetError> {
     let stream = MediaSourceStream::new(
-        Box::new(source),
+        source,
         symphonia::core::io::MediaSourceStreamOptions::default(),
     );
     let mut hint = Hint::new();
@@ -624,12 +632,17 @@ fn open_wav(path: &Path) -> Result<WavSource, AssetError> {
 }
 
 fn decode_wav(path: &Path) -> Result<DecodedAudio, AssetError> {
+    let bytes = std::fs::read(path).map_err(|error| AssetError::NotFound(error.to_string()))?;
+    decode_wav_bytes(&bytes, path)
+}
+
+fn decode_wav_bytes(bytes: &[u8], path: &Path) -> Result<DecodedAudio, AssetError> {
     let WavSource {
         mut format,
         track_id,
         parameters,
         metadata,
-    } = open_wav(path)?;
+    } = open_wav_stream(Box::new(std::io::Cursor::new(bytes)), path)?;
     let audio_params = &parameters;
     let sample_rate = metadata.sample_rate;
     let channels = metadata.channels;
@@ -686,7 +699,7 @@ fn downmix(
     channels: usize,
     mode: MonoChannelMode,
 ) -> Option<(Vec<f32>, Option<DownmixPhaseWarning>)> {
-    if channels == 0 || samples.is_empty() || !samples.len().is_multiple_of(channels) {
+    if channels == 0 || samples.len() < channels || !samples.len().is_multiple_of(channels) {
         return None;
     }
     if channels == 1 {
@@ -721,12 +734,12 @@ fn downmix(
                 .iter()
                 .map(|frame| f32::midpoint(frame[0], frame[1]))
                 .collect::<Vec<_>>();
-            let correlation = zero_mean_correlation(samples.len() / 2, |index| {
+            let phase_warning = zero_mean_correlation(samples.len() / 2, |index| {
                 let frame = index * 2;
                 (samples[frame], samples[frame + 1])
-            })?;
-            let phase_warning = (correlation < DOWNMIX_PHASE_CORRELATION_WARNING_THRESHOLD)
-                .then_some(DownmixPhaseWarning { correlation });
+            })
+            .filter(|&correlation| correlation < DOWNMIX_PHASE_CORRELATION_WARNING_THRESHOLD)
+            .map(|correlation| DownmixPhaseWarning { correlation });
             Some((mono, phase_warning))
         }
     }
@@ -1178,6 +1191,12 @@ mod tests {
         assert!(mid.iter().all(|sample| *sample == 0.0));
         let warning = mid_warning.expect("negative correlation warns");
         assert!(warning.correlation < -0.99);
+
+        let silent_right = [0.5_f32, 0.0, -0.25, 0.0];
+        let (mid, warning) =
+            downmix(&silent_right, 2, MonoChannelMode::Mid).expect("silent side channel downmixes");
+        assert_eq!(mid, [0.25, -0.125]);
+        assert_eq!(warning, None);
     }
 
     #[test]

@@ -86,8 +86,16 @@ pub struct SonalloyRuntime {
     pub(crate) inner: sonalloy_runtime::InstrumentRuntime,
     pub(crate) event_scratch: Vec<sonalloy_runtime::process::ProcessEvent>,
     pub(crate) last_error: SonalloyRuntimeErrorInfo,
-    pub(crate) reclaimable_slots: [SonalloyReclaimable; MAX_RECLAIMABLE_SLOTS],
+    pub(crate) reclaimable_slots: *mut [SonalloyReclaimable; MAX_RECLAIMABLE_SLOTS],
     pub(crate) max_block_size: usize,
+}
+
+impl Drop for SonalloyRuntime {
+    fn drop(&mut self) {
+        unsafe {
+            drop(Box::from_raw(self.reclaimable_slots));
+        }
+    }
 }
 
 /// Opaque prepared update handle.

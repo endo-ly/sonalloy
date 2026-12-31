@@ -1,4 +1,6 @@
-use sonalloy_dsp_sys::{DspError, DspOscillator, DspOscillatorWaveform, capabilities};
+use sonalloy_dsp_sys::{
+    DspError, DspOscillator, DspOscillatorWaveform, DspVariableOscillator, capabilities,
+};
 
 fn render_blocks(block_size: usize, waveform: DspOscillatorWaveform) -> Vec<f32> {
     let mut oscillator = DspOscillator::new().expect("oscillator allocation");
@@ -355,6 +357,110 @@ fn oscillator_frequency_ramp_rejects_invalid_input_and_clears_output() {
         Err(DspError::InvalidArgument)
     );
     assert!(output.iter().all(|sample| sample.abs() < f32::EPSILON));
+}
+
+#[test]
+fn copy_state_requires_matching_preparation() {
+    let mut sine = DspOscillator::new().expect("oscillator allocation");
+    sine.prepare(48_000.0, DspOscillatorWaveform::Sine)
+        .expect("sine preparation");
+    let mut saw = DspOscillator::new().expect("oscillator allocation");
+    saw.prepare(48_000.0, DspOscillatorWaveform::Saw)
+        .expect("saw preparation");
+    assert_eq!(saw.copy_state(&sine), Err(DspError::InvalidArgument));
+
+    let mut other_rate = DspOscillator::new().expect("oscillator allocation");
+    other_rate
+        .prepare(44_100.0, DspOscillatorWaveform::Sine)
+        .expect("other rate preparation");
+    assert_eq!(sine.copy_state(&other_rate), Err(DspError::InvalidArgument));
+
+    let mut variable = DspVariableOscillator::new().expect("oscillator allocation");
+    variable
+        .prepare(48_000.0, DspOscillatorWaveform::Saw)
+        .expect("variable saw preparation");
+    let mut variable_other_rate = DspVariableOscillator::new().expect("oscillator allocation");
+    variable_other_rate
+        .prepare(44_100.0, DspOscillatorWaveform::Saw)
+        .expect("variable other rate preparation");
+    assert_eq!(
+        variable.copy_state(&variable_other_rate),
+        Err(DspError::InvalidArgument)
+    );
+}
+
+#[test]
+fn variable_oscillator_copy_state_copies_waveshape() {
+    let mut source = DspVariableOscillator::new().expect("oscillator allocation");
+    source
+        .prepare(48_000.0, DspOscillatorWaveform::Triangle)
+        .expect("triangle preparation");
+    let mut destination = DspVariableOscillator::new().expect("oscillator allocation");
+    destination
+        .prepare(48_000.0, DspOscillatorWaveform::Saw)
+        .expect("saw preparation");
+
+    let mut warmup = [0.0_f32; 64];
+    source
+        .process(220.0, 660.0, 0.4, &mut warmup)
+        .expect("source warmup");
+    destination.copy_state(&source).expect("compatible copy");
+
+    let mut source_output = [0.0_f32; 128];
+    let mut destination_output = [0.0_f32; 128];
+    source
+        .process(220.0, 660.0, 0.5, &mut source_output)
+        .expect("source process");
+    destination
+        .process(220.0, 660.0, 0.5, &mut destination_output)
+        .expect("destination process");
+    assert_eq!(
+        source_output
+            .iter()
+            .map(|sample| sample.to_bits())
+            .collect::<Vec<_>>(),
+        destination_output
+            .iter()
+            .map(|sample| sample.to_bits())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn variable_oscillator_extreme_frequencies_and_pulse_widths_stay_finite() {
+    for waveform in [
+        DspOscillatorWaveform::Saw,
+        DspOscillatorWaveform::Triangle,
+        DspOscillatorWaveform::Square,
+        DspOscillatorWaveform::Pulse,
+    ] {
+        let mut oscillator = DspVariableOscillator::new().expect("oscillator allocation");
+        oscillator
+            .prepare(48_000.0, waveform)
+            .expect("hard sync preparation");
+        let mut output = [0.0_f32; 256];
+        for pulse_width in [0.0, 1.0] {
+            oscillator
+                .process(
+                    f32::from_bits(1),
+                    f32::from_bits(1),
+                    pulse_width,
+                    &mut output,
+                )
+                .expect("extreme frequency process");
+            assert!(
+                output.iter().all(|sample| sample.is_finite()),
+                "{waveform:?} with pulse width {pulse_width} generated a non-finite sample"
+            );
+        }
+        oscillator
+            .process_ramp(220.0, 220.0, 660.0, 660.0, 0.0, 1.0, &mut output)
+            .expect("fast pulse width ramp");
+        assert!(
+            output.iter().all(|sample| sample.is_finite()),
+            "{waveform:?} fast pulse width ramp generated a non-finite sample"
+        );
+    }
 }
 
 #[test]

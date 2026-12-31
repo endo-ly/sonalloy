@@ -292,7 +292,7 @@ impl FormantProcessorRuntime {
                     SvfMode::Peak,
                     frequency,
                     q,
-                    CASCADE_GAIN * amplitude,
+                    CASCADE_GAIN + gain_db,
                 ),
             };
             settings.gains[index] = amplitude * *polarity;
@@ -364,12 +364,13 @@ fn mix_sample(dry: f32, wet: f32, mix: f32) -> Result<f32, ProcessError> {
 #[cfg(test)]
 mod tests {
     use super::FormantProcessorRuntime;
+    use crate::dsp::{SvfFilter, db_to_linear};
     use crate::ir::{CompiledFormantBand, CompiledFormantProfile};
     use crate::modulation::ValueSpan;
     use sonalloy_schema::definition::FormantTopologyDefinition;
 
     use super::super::test_support::{
-        assert_block_size_and_reset_determinism, sine, span, subspan,
+        assert_block_size_and_reset_determinism, rms, sine, span, subspan,
     };
 
     fn profile(id: &str, base: f32, gain_db: f32) -> CompiledFormantProfile {
@@ -439,6 +440,51 @@ mod tests {
             .map(|(left, right)| (left - right).abs())
             .fold(0.0_f32, f32::max);
         assert!(difference > 1.0e-2, "topologies matched: {difference}");
+    }
+
+    #[test]
+    fn cascade_gain_tracks_profile_band_gain_in_decibels() {
+        let sample_rate = 48_000.0_f32;
+        for gain_db in [6.0_f32, -12.0, -24.0] {
+            let profile = CompiledFormantProfile {
+                id: "gain".to_owned(),
+                formants: [
+                    (1_000.0, 1_000.0, gain_db),
+                    (3_000.0, 1_000.0, 0.0),
+                    (5_000.0, 1_000.0, 0.0),
+                    (7_000.0, 1_000.0, 0.0),
+                    (9_000.0, 1_000.0, 0.0),
+                ]
+                .map(|(frequency_hz, bandwidth_hz, band_gain_db)| {
+                    CompiledFormantBand {
+                        frequency_hz,
+                        bandwidth_hz,
+                        gain_db: band_gain_db,
+                    }
+                }),
+            };
+            let mut runtime = FormantProcessorRuntime::new(
+                std::slice::from_ref(&profile),
+                sample_rate,
+                FormantTopologyDefinition::Cascade,
+            )
+            .expect("cascade prepares");
+            let settings = runtime
+                .resolve_settings(0.0, 0.0, 0.5, None, None)
+                .expect("settings resolve");
+            let input = sine(1_000.0, 48_000, f64::from(sample_rate), 1.0, 0.0);
+            let mut filter = SvfFilter::default();
+            let output = input
+                .iter()
+                .map(|sample| filter.process_with_coeffs(*sample, &settings.coefficients[0]))
+                .collect::<Vec<_>>();
+            let measured_gain = rms(&output[4_800..]) / rms(&input[4_800..]) * settings.output_gain;
+            let target = db_to_linear(gain_db);
+            assert!(
+                (measured_gain / target - 1.0).abs() < 0.01,
+                "gain_db {gain_db}: measured {measured_gain}, target {target}"
+            );
+        }
     }
 
     #[test]

@@ -115,9 +115,15 @@ fn compile_processor(
             sample_rate,
             diagnostics,
         ),
-        ProcessorDefinition::LadderFilter(value) => {
-            compile_ladder_filter_processor(value, placement, layer_id, catalog, sample_rate)
-        }
+        ProcessorDefinition::LadderFilter(value) => compile_ladder_filter_processor(
+            value,
+            placement,
+            layer_id,
+            path,
+            catalog,
+            sample_rate,
+            diagnostics,
+        ),
         ProcessorDefinition::Drive(value) => {
             compile_drive_processor(value, placement, layer_id, catalog)
         }
@@ -275,7 +281,21 @@ fn compile_filter_processor(
     let resonance =
         processor_parameter_handle(catalog, placement, layer_id, &value.id, "resonance");
     let effective_max_cutoff_hz = effective_max_cutoff(sample_rate);
-    if value.cutoff_hz > effective_max_cutoff_hz {
+    warn_if_filter_cutoff_clamped(value.cutoff_hz, effective_max_cutoff_hz, path, diagnostics);
+    CompiledProcessorKind::Filter(CompiledFilterProcessor {
+        mode: value.mode,
+        parameters: CompiledFilterParameters { cutoff, resonance },
+        effective_max_cutoff_hz,
+    })
+}
+
+fn warn_if_filter_cutoff_clamped(
+    cutoff_hz: f32,
+    effective_max_cutoff_hz: f32,
+    path: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if cutoff_hz > effective_max_cutoff_hz {
         diagnostics.push(
             Diagnostic::warning(
                 DiagnosticCode::FilterCutoffClamped,
@@ -286,20 +306,19 @@ fn compile_filter_processor(
             .with_path(format!("{path}.cutoff_hz")),
         );
     }
-    CompiledProcessorKind::Filter(CompiledFilterProcessor {
-        mode: value.mode,
-        parameters: CompiledFilterParameters { cutoff, resonance },
-        effective_max_cutoff_hz,
-    })
 }
 
 fn compile_ladder_filter_processor(
     value: &LadderFilterProcessorDefinition,
     placement: ProcessorPlacement,
     layer_id: Option<&str>,
+    path: &str,
     catalog: &ParameterCatalog,
     sample_rate: f64,
+    diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledProcessorKind {
+    let effective_max_cutoff_hz = effective_max_cutoff(sample_rate);
+    warn_if_filter_cutoff_clamped(value.cutoff_hz, effective_max_cutoff_hz, path, diagnostics);
     CompiledProcessorKind::LadderFilter(CompiledLadderFilterProcessor {
         parameters: CompiledLadderFilterParameters {
             cutoff: processor_parameter_handle(catalog, placement, layer_id, &value.id, "cutoff"),
@@ -312,7 +331,7 @@ fn compile_ladder_filter_processor(
             ),
             drive: processor_parameter_handle(catalog, placement, layer_id, &value.id, "drive"),
         },
-        effective_max_cutoff_hz: effective_max_cutoff(sample_rate),
+        effective_max_cutoff_hz,
         passband_compensation: value.passband_compensation,
         oversampling: value.oversampling,
     })

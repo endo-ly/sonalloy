@@ -895,6 +895,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ladder_cutoff_is_clamped_with_a_warning() {
+        let mut source = definition();
+        source
+            .voice_processors
+            .push(ProcessorDefinition::LadderFilter(
+                sonalloy_schema::definition::LadderFilterProcessorDefinition {
+                    id: "ladder".to_owned(),
+                    cutoff_hz: 20_000.0,
+                    resonance: 0.1,
+                    drive: 0.0,
+                    passband_compensation: 0.0,
+                    oversampling: sonalloy_schema::definition::OversamplingModeDefinition::default(
+                    ),
+                },
+            ));
+        let low_rate = CompileContext {
+            process_spec: ProcessSpec::new(22_050.0, 257, 0, 2).expect("valid spec"),
+            ..context()
+        };
+        let result = compile_instrument(&source, &low_rate);
+        let compiled = result.instrument.expect("compiled");
+        let warnings = result
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.severity == DiagnosticSeverity::Warning
+                    && diagnostic.code == DiagnosticCode::FilterCutoffClamped
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].message,
+            "cutoff exceeds the process-safe maximum and will be clamped to 9922.500 Hz during DSP processing"
+        );
+        assert_eq!(
+            warnings[0].path.as_deref(),
+            Some("voice_processors[0].cutoff_hz")
+        );
+        assert!(
+            (match &compiled.voice_processors[0].processor {
+                CompiledProcessorKind::LadderFilter(filter) => filter.effective_max_cutoff_hz,
+                _ => panic!("voice processor must be a ladder filter"),
+            } - 9_922.5)
+                .abs()
+                < 0.1
+        );
+    }
+
+    #[test]
     #[allow(clippy::too_many_lines)]
     fn invalid_definition_does_not_produce_compiled_state() {
         let mut source = definition();

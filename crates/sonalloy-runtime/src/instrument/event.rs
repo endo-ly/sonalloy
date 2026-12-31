@@ -250,8 +250,16 @@ impl RuntimeGeneration {
                 .transition_legato(&self.compiled, request, portamento_frames)?;
             return Ok(());
         }
-        if !self.prepare_note_request(request)? {
-            return Ok(());
+        match self.prepare_note_request(request) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.held_notes.pop();
+                return Ok(());
+            }
+            Err(error) => {
+                self.held_notes.pop();
+                return Err(error);
+            }
         }
         let fade_frames = rounded_frame_count(
             self.spec.ok_or(ProcessError::NotPrepared)?.sample_rate * STEAL_FADE_OUT_SECONDS,

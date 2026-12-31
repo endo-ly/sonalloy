@@ -138,12 +138,7 @@ impl DspModalResonator {
             output_right.fill(0.0);
             return Err(DspModalResonatorError::InvalidArgument);
         }
-        if input
-            .iter()
-            .chain(output_left.iter())
-            .chain(output_right.iter())
-            .any(|sample| !sample.is_finite())
-        {
+        if input.iter().any(|sample| !sample.is_finite()) {
             output_left.fill(0.0);
             output_right.fill(0.0);
             return Err(DspModalResonatorError::NonFinite);
@@ -317,6 +312,25 @@ mod tests {
         );
         assert!(left.iter().all(|sample| *sample == 0.0));
         assert!(right.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn stale_non_finite_outputs_are_overwritten_by_processing() {
+        let mut resonator = DspModalResonator::new().expect("modal resonator allocation");
+        resonator
+            .prepare(48_000.0, 4)
+            .expect("modal resonator preparation");
+        let input = impulse(4);
+        let mut left = [f32::NAN; 4];
+        let mut right = [f32::INFINITY; 4];
+        resonator
+            .process_ramp(
+                440.0, 440.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.15, 0.15, 0.6, 0.6, &input,
+                &mut left, &mut right,
+            )
+            .expect("non-finite outputs are writable buffers");
+        assert!(left.iter().all(|sample| sample.is_finite()));
+        assert!(right.iter().all(|sample| sample.is_finite()));
     }
 
     #[test]

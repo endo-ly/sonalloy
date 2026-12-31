@@ -87,7 +87,15 @@ pub(super) fn rational(value: &Value, path: &str) -> Result<Quarter> {
     if exponent.abs_diff(0) > 100 {
         return Err(Error::new(path, "decimal exponent exceeds 100"));
     }
-    let decimals = mantissa.split_once('.').map_or(0, |(_, d)| d.len());
+    let decimals = match mantissa.split_once('.') {
+        Some((_, fraction)) => {
+            if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(Error::new(path, "invalid rational number"));
+            }
+            fraction.len()
+        }
+        None => 0,
+    };
     let n = parse(&mantissa.replace('.', ""))?;
     let power = i32::try_from(decimals).unwrap_or(128) - exponent;
     let ten = BigInt::from(10);
@@ -127,4 +135,24 @@ pub(super) fn tick(time: &Quarter, ppq: u16) -> Result<u64> {
         .numer()
         .to_u64()
         .ok_or_else(|| Error::new("form", "time is outside the supported tick range"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{q, rational};
+    use serde_json::Value;
+
+    #[test]
+    fn rational_rejects_malformed_decimal_fractions() {
+        for text in ["1.2.3", "1..2", "1.", "1.2x"] {
+            let error = rational(&Value::String(text.to_owned()), "meta.gate")
+                .expect_err("malformed decimal must fail");
+            assert_eq!(error.path, "meta.gate");
+            assert_eq!(error.message, "invalid rational number");
+        }
+        assert_eq!(
+            rational(&Value::String("1.25".to_owned()), "meta.gate").expect("valid decimal"),
+            q(5, 4)
+        );
+    }
 }

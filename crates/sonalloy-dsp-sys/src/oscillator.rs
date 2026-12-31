@@ -53,6 +53,9 @@ pub enum DspError {
     /// The native implementation raised an exception.
     #[error("native exception")]
     NativeException,
+    /// The native implementation produced a non-finite sample.
+    #[error("non-finite output")]
+    NonFinite,
     /// The native result code was not recognized.
     #[error("unknown native error code {0}")]
     Unknown(i32),
@@ -66,6 +69,7 @@ pub(crate) fn result_from_code(code: i32) -> Result<(), DspError> {
         ffi::NOT_PREPARED => Err(DspError::NotPrepared),
         ffi::UNSUPPORTED_WAVEFORM => Err(DspError::UnsupportedWaveform),
         ffi::NATIVE_EXCEPTION => Err(DspError::NativeException),
+        ffi::NON_FINITE => Err(DspError::NonFinite),
         other => Err(DspError::Unknown(other)),
     }
 }
@@ -184,7 +188,9 @@ impl DspOscillator {
     ///
     /// # Errors
     ///
-    /// Returns [`DspError::NotPrepared`] when either oscillator is unprepared, or a native error.
+    /// Returns [`DspError::NotPrepared`] when either oscillator is unprepared,
+    /// [`DspError::InvalidArgument`] when the prepared sample rate or waveform differs, or a native
+    /// error.
     pub fn copy_state(&mut self, source: &Self) -> Result<(), DspError> {
         if !self.prepared || !source.prepared {
             return Err(DspError::NotPrepared);
@@ -434,6 +440,7 @@ mod tests {
             result_from_code(ffi::NOT_PREPARED),
             Err(DspError::NotPrepared)
         );
+        assert_eq!(result_from_code(ffi::NON_FINITE), Err(DspError::NonFinite));
         assert_eq!(result_from_code(ffi::OK), Ok(()));
     }
 

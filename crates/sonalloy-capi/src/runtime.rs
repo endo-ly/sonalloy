@@ -12,8 +12,8 @@ use crate::types::{
     SonalloyPublishOutcome, SonalloyResult, SonalloyRuntimeErrorInfo, runtime_error_info,
 };
 use crate::{
-    SonalloyCompiledInstrument, SonalloyPreparedUpdate, SonalloyReclaimable, SonalloyRuntime,
-    guard, guard_result,
+    MAX_RECLAIMABLE_SLOTS, SonalloyCompiledInstrument, SonalloyPreparedUpdate, SonalloyReclaimable,
+    SonalloyRuntime, guard, guard_result,
 };
 
 fn process_error(runtime: &mut SonalloyRuntime, error: &ProcessError) -> SonalloyResult {
@@ -176,6 +176,9 @@ pub extern "C" fn sonalloy_runtime_create(
             *out_runtime = ptr::null_mut();
         }
         let compiled = unsafe { &*compiled };
+        let reclaimable_slots = Box::into_raw(Box::new(
+            [const { SonalloyReclaimable::new() }; MAX_RECLAIMABLE_SLOTS],
+        ));
         let runtime = Box::new(SonalloyRuntime {
             inner: sonalloy_runtime::InstrumentRuntime::new(Arc::clone(&compiled.inner)),
             event_scratch: Vec::with_capacity(MAX_EVENTS_PER_BLOCK),
@@ -185,7 +188,7 @@ pub extern "C" fn sonalloy_runtime_create(
                 value_a: 0,
                 value_b: 0,
             },
-            reclaimable_slots: std::array::from_fn(|_| SonalloyReclaimable::new()),
+            reclaimable_slots,
             max_block_size: 0,
         });
         unsafe {
@@ -432,11 +435,8 @@ pub extern "C" fn sonalloy_runtime_take_reclaimable(
             *out_reclaimable = ptr::null_mut();
         }
         let runtime = unsafe { &mut *runtime };
-        let Some(slot) = runtime
-            .reclaimable_slots
-            .iter()
-            .find(|slot| slot.try_claim_for_audio())
-        else {
+        let slots = unsafe { &*runtime.reclaimable_slots };
+        let Some(slot) = slots.iter().find(|slot| slot.try_claim_for_audio()) else {
             return SonalloyResult::Ok;
         };
         let Some(resource) = runtime.inner.take_reclaimable() else {
