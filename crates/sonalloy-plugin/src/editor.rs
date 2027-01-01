@@ -83,7 +83,7 @@ struct SentMacro {
 }
 
 /// Lets the user choose a sound, adjust its macros, and read diagnostics.
-pub struct InstrumentEditor {
+pub(crate) struct InstrumentEditor {
     params: Arc<PluginParams>,
     loader: Arc<InstrumentLoader>,
     executor: AsyncExecutor<SonalloyPlugin>,
@@ -336,6 +336,10 @@ impl InstrumentEditor {
                 let params = Arc::clone(&self.params);
                 let defaults = macro_defaults(&definition);
                 for (index, (slot, default)) in params.macros.iter().zip(defaults).enumerate() {
+                    // Each gesture becomes a host undo step, so unchanged slots are left alone.
+                    if self.macro_value(index).to_bits() == default.to_bits() {
+                        continue;
+                    }
                     setter.begin_set_parameter(&slot.value);
                     self.send_macro(index, default, setter);
                     setter.end_set_parameter(&slot.value);

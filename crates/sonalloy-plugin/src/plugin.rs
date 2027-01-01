@@ -12,7 +12,7 @@ const STEREO: NonZeroU32 = new_nonzero_u32(2);
 
 /// Work deferred from the audio or GUI thread.
 #[derive(Debug, Clone, Copy)]
-pub enum BackgroundTask {
+pub(crate) enum BackgroundTask {
     /// Prepare the selected instrument.
     LoadInstrument,
     /// Destroy the instrument replaced by the last load.
@@ -20,7 +20,7 @@ pub enum BackgroundTask {
 }
 
 /// The Sonalloy instrument as seen by a plugin host.
-pub struct SonalloyPlugin {
+pub(crate) struct SonalloyPlugin {
     params: Arc<PluginParams>,
     loader: Arc<InstrumentLoader>,
     engine: Engine,
@@ -156,7 +156,10 @@ impl ClapPlugin for SonalloyPlugin {
     // Projects find the plugin by this ID, so it must never change.
     const CLAP_ID: &'static str = "io.github.endo-ly.sonalloy";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Hybrid synthesizer defined in JSON");
-    const CLAP_MANUAL_URL: Option<&'static str> = Some(Self::URL);
+    const CLAP_MANUAL_URL: Option<&'static str> = Some(concat!(
+        env!("CARGO_PKG_REPOSITORY"),
+        "/blob/main/docs/plugin.md"
+    ));
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
     const CLAP_FEATURES: &'static [ClapFeature] = &[
         ClapFeature::Instrument,

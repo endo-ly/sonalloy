@@ -2,7 +2,8 @@ use nice_plug::midi::{Channel, Key, VoiceID};
 use nice_plug::prelude::{NoteEvent, control_change};
 use sonalloy_runtime::process::{NoteId, ProcessEventKind};
 
-/// Number of simultaneously held keys. This matches the held-note capacity of the runtime.
+/// Number of simultaneously held keys. Held keys are tracked without allocating on the audio
+/// thread, so further note-ons are ignored until a key is released.
 const HELD_NOTE_CAPACITY: usize = 128;
 
 /// Translates host note events into runtime events.

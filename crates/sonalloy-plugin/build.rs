@@ -12,10 +12,11 @@ fn main() {
         .join("../../presets")
         .canonicalize()
         .expect("preset directory exists");
+    // A directory is scanned recursively, so this covers every preset file.
+    println!("cargo:rerun-if-changed={}", presets.display());
 
     let mut source = String::from("&[\n");
     for category in directories(&presets) {
-        println!("cargo:rerun-if-changed={}", category.display());
         for preset in directories(&category) {
             let path = preset.join("definition.json");
             if path.is_file() {
@@ -41,7 +42,6 @@ fn directories(parent: &Path) -> Vec<PathBuf> {
 }
 
 fn append_preset(source: &mut String, path: &Path) {
-    println!("cargo:rerun-if-changed={}", path.display());
     let text = fs::read_to_string(path).expect("preset definition is readable");
     let mut definition = InstrumentDefinition::from_json(&text).unwrap_or_else(|error| {
         panic!("{} is not a definition: {}", path.display(), error.message)
