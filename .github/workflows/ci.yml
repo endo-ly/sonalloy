@@ -149,6 +149,10 @@ jobs:
               unzip -q "$archive" -d validators
             fi
           done
+          # The Unix builds of clap-validator are tarballs inside the zip archive.
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            tar -xzf validators/clap-validator-*.tar.gz -C validators
+          fi
       - name: Validate CLAP
         shell: bash
         run: |
