@@ -21,7 +21,8 @@ pub(crate) struct Engine {
     events: Vec<ProcessEvent>,
     /// Macro values already applied to the runtime.
     macros: [Option<f32>; MAX_MACROS],
-    external: [Vec<f32>; 2],
+    /// External input for instruments that declare one.
+    silence: Vec<f32>,
 }
 
 impl Engine {
@@ -31,16 +32,14 @@ impl Engine {
             translator: EventTranslator::new(),
             events: Vec::with_capacity(EVENT_CAPACITY),
             macros: [None; MAX_MACROS],
-            external: [Vec::new(), Vec::new()],
+            silence: Vec::new(),
         }
     }
 
     /// Allocate buffers for a new stream and drop the instrument prepared for the previous one.
     pub(crate) fn prepare(&mut self, format: StreamFormat) {
         self.instrument = None;
-        for channel in &mut self.external {
-            channel.resize(format.max_block_size, 0.0);
-        }
+        self.silence.resize(format.max_block_size, 0.0);
     }
 
     /// Switch to the latest instrument prepared by `loader`. Returns whether it changed.
@@ -113,7 +112,6 @@ impl Engine {
     pub(crate) fn render(
         &mut self,
         transport: &Transport,
-        external: Option<&[&mut [f32]]>,
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<(), ProcessError> {
@@ -129,41 +127,15 @@ impl Engine {
             return Ok(());
         };
         let input_channels = runtime.compiled().required_input_channels();
-        let [external_left, external_right] = &mut self.external;
-        let external_left = &mut external_left[..frames];
-        let external_right = &mut external_right[..frames];
-        if input_channels > 0 {
-            copy_external_input(external, external_left, external_right);
-            if input_channels == 1 {
-                for (left, right) in external_left.iter_mut().zip(&*external_right) {
-                    *left = f32::midpoint(*left, *right);
-                }
-            }
-        }
-
+        let silence = &self.silence[..frames];
         let context = process_context(transport, runtime.absolute_frame());
         runtime.process(ProcessBlock {
             frames,
             context,
             events: &self.events,
-            input: &[&*external_left, &*external_right][..input_channels],
+            input: &[silence, silence][..input_channels],
             output: &mut [left, right],
         })
-    }
-}
-
-/// Copy the stereo sidechain bus. An unconnected bus is silent, and non-finite host samples are
-/// muted because the runtime treats them as a fatal error.
-fn copy_external_input(source: Option<&[&mut [f32]]>, left: &mut [f32], right: &mut [f32]) {
-    let Some([source_left, source_right]) = source else {
-        left.fill(0.0);
-        right.fill(0.0);
-        return;
-    };
-    for (source, target) in [(source_left, left), (source_right, right)] {
-        for (source, target) in source.iter().zip(target) {
-            *target = if source.is_finite() { *source } else { 0.0 };
-        }
     }
 }
 

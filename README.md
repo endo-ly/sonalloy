@@ -88,14 +88,7 @@ sonalloy render note kick.json --output kick-preview.wav
 
 ## DAWで演奏する
 
-CLAP / VST3プラグインを使うと、DAWのトラックでSonalloyの音源を演奏できます。画面から音源定義を開くと、定義したMacroをDAWのオートメーションで操作できます。
-
-```bash
-cargo install cargo-nice-plug --version 0.1.1 --locked
-cargo nice-plug bundle sonalloy-plugin --release
-```
-
-`target/bundled/`に`Sonalloy.clap`と`Sonalloy.vst3`が生成されます。配置先と使い方は[docs/plugin.md](docs/plugin.md)を参照してください。
+CLAP / VST3プラグインとして、DAWのトラックでSonalloyの音源を演奏できます。内蔵の音を一覧から選ぶか、自作の音源定義を開いて使います。詳細は[docs/plugin.md](docs/plugin.md)を参照してください。
 
 ## アプリケーションへの組込み
 
@@ -105,13 +98,14 @@ cargo nice-plug bundle sonalloy-plugin --release
 
 音源の作成・検証・試聴に必要な手順と仕様は`.agents/skills/create-instrument/`に、設計・実行時仕様は`docs/`にまとめています。
 
-### 音源を作成・試聴する
+### 音源を作成・演奏する
 
 | 文書 | 内容 |
 |---|---|
 | [`.agents/skills/create-instrument/SKILL.md`](.agents/skills/create-instrument/SKILL.md) | 音源を作成・検証・試聴する手順と仕様への入口 |
 | [`.agents/skills/create-instrument/references/cli.md`](.agents/skills/create-instrument/references/cli.md) | CLIのJSON Report、解析、診断Code |
 | [`.agents/skills/create-instrument/references/score_spec.md`](.agents/skills/create-instrument/references/score_spec.md) | 楽曲・試奏・プレビューのScore YAML仕様 |
+| [`docs/plugin.md`](docs/plugin.md) | CLAP / VST3プラグイン：音の選び方・オートメーション・プロジェクトの保存 |
 
 ### 設計・実装を理解する
 
@@ -119,7 +113,6 @@ cargo nice-plug bundle sonalloy-plugin --release
 |---|---|
 | [`docs/runtime-processing.md`](docs/runtime-processing.md) | 実行時の動作：Block処理・Noteの一生・実行上の約束事 |
 | [`docs/c-api.md`](docs/c-api.md) | 公開C ABI：Handle所有権・Compile・Process・Runtime Update |
-| [`docs/plugin.md`](docs/plugin.md) | CLAP / VST3プラグイン：DAWでの使い方・ホストとの対応・ビルド・互換性 |
 | [`docs/architecture.md`](docs/architecture.md) | 静的構造：Crate・依存方向・Native境界 |
 | [`docs/CONCEPT.md`](docs/CONCEPT.md) | 要件定義・基本設計 |
 | [`presets/README.md`](presets/README.md) | プリセットのカテゴリ、ID、ディレクトリ、メタデータの整理ルール |
@@ -143,6 +136,13 @@ cargo build --workspace --release
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
+```
+
+CLAP / VST3プラグインは専用のバンドラでビルドし、`target/bundled/`へ出力します。
+
+```bash
+cargo install cargo-nice-plug --version 0.1.1 --locked
+cargo nice-plug bundle sonalloy-plugin --release
 ```
 
 | 項目 | 内容 |

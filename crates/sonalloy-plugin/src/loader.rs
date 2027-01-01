@@ -37,8 +37,8 @@ pub(crate) struct InstrumentLoader {
     params: Arc<PluginParams>,
     control: Mutex<ControlState>,
     report: Mutex<LoadReport>,
-    /// Latest prepared instrument, or `None` when the instrument was removed.
-    ready: ArrayQueue<Option<Box<PreparedInstrument>>>,
+    /// Latest prepared instrument.
+    ready: ArrayQueue<Box<PreparedInstrument>>,
     retired: ArrayQueue<Box<PreparedInstrument>>,
     faults: ArrayQueue<ProcessError>,
 }
@@ -62,8 +62,6 @@ struct CompiledSource {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LoadReport {
     pub(crate) loading: bool,
-    /// Instrument that is currently playable.
-    pub(crate) instrument: Option<Arc<CompiledInstrument>>,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
@@ -103,28 +101,26 @@ impl InstrumentLoader {
         control.handled_revision = Some(revision);
         self.report.lock().loading = true;
 
-        let report = match source
-            .map(|source| control.prepare(revision, &source, format))
-            .transpose()
-        {
+        let report = match control.prepare(revision, &source, format) {
             Ok(prepared) => {
-                let instrument = prepared
-                    .as_ref()
-                    .map(|prepared| Arc::clone(prepared.runtime.compiled()));
+                let compiled = prepared.runtime.compiled();
+                let mut diagnostics = compiled.diagnostics.to_vec();
+                if compiled.required_input_channels() > 0 {
+                    diagnostics.push(Diagnostic::warning(
+                        DiagnosticCode::AudioInputRequired,
+                        "this sound uses external audio, which is silent in the plugin",
+                    ));
+                }
                 self.ready.force_push(prepared);
                 // A failure of the replaced instrument does not apply to the new one.
                 self.faults.pop();
                 LoadReport {
                     loading: false,
-                    diagnostics: instrument
-                        .as_ref()
-                        .map_or_else(Vec::new, |instrument| instrument.diagnostics.to_vec()),
-                    instrument,
+                    diagnostics,
                 }
             }
             Err(diagnostics) => LoadReport {
                 loading: false,
-                instrument: self.report.lock().instrument.clone(),
                 diagnostics,
             },
         };
@@ -146,7 +142,7 @@ impl InstrumentLoader {
         let Some(ready) = self.ready.pop() else {
             return false;
         };
-        if let Some(old) = std::mem::replace(active, ready) {
+        if let Some(old) = active.replace(ready) {
             // The audio thread is the only producer, so the slot checked above is still free.
             let _ = self.retired.push(old);
         }
@@ -165,7 +161,7 @@ impl InstrumentLoader {
             report.diagnostics.push(
                 Diagnostic::error(
                     DiagnosticCode::ProcessError,
-                    "playback stopped; reload the instrument to continue",
+                    "playback stopped; select the sound again to continue",
                 )
                 .with_detail(error.to_string()),
             );

@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 use sonalloy_schema::definition::{InstrumentDefinition, MAX_MACROS};
 use sonalloy_schema::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticSeverity};
 
+use crate::presets::{Preset, default_preset};
+
 /// State saved by the DAW. Parameter and field identifiers are a compatibility contract with
-/// existing projects.
+/// existing projects: renaming one disconnects saved sounds or automation.
 #[derive(Params)]
 pub(crate) struct PluginParams {
     #[persist = "instrument"]
@@ -28,12 +30,15 @@ pub(crate) struct MacroParam {
 
 impl Default for PluginParams {
     fn default() -> Self {
+        let (source, definition) = InstrumentSource::from_preset(default_preset())
+            .expect("the default preset is a valid definition");
+        let defaults = macro_defaults(&definition);
         Self {
-            instrument: InstrumentSlot::default(),
+            instrument: InstrumentSlot::new(source),
             macros: std::array::from_fn(|index| MacroParam {
                 value: FloatParam::new(
                     format!("Macro {}", index + 1),
-                    0.0,
+                    defaults[index],
                     FloatRange::Linear { min: 0.0, max: 1.0 },
                 )
                 .with_value_to_string(v2s_f32_rounded(3)),
@@ -42,14 +47,30 @@ impl Default for PluginParams {
     }
 }
 
-/// An instrument definition embedded in the project, with the path used to resolve its assets.
+/// Initial value of every macro slot. Slots the instrument does not use are zero.
+pub(crate) fn macro_defaults(definition: &InstrumentDefinition) -> [f32; MAX_MACROS] {
+    let mut defaults = [0.0; MAX_MACROS];
+    for (default, definition) in defaults.iter_mut().zip(&definition.macros) {
+        *default = definition.default;
+    }
+    defaults
+}
+
+/// An instrument definition embedded in the project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct InstrumentSource {
-    pub(crate) path: PathBuf,
+    /// File the definition was read from, used to resolve its assets. Built-in sounds have none.
+    pub(crate) path: Option<PathBuf>,
     pub(crate) definition: String,
 }
 
 impl InstrumentSource {
+    pub(crate) fn from_preset(
+        preset: &Preset,
+    ) -> Result<(Self, InstrumentDefinition), Vec<Diagnostic>> {
+        Self::parse(None, preset.definition.to_owned())
+    }
+
     /// Read and validate a definition file.
     pub(crate) fn read(path: &Path) -> Result<(Self, InstrumentDefinition), Vec<Diagnostic>> {
         let text = std::fs::read_to_string(path).map_err(|error| {
@@ -62,6 +83,13 @@ impl InstrumentSource {
                 .with_detail(error.to_string()),
             ]
         })?;
+        Self::parse(Some(path.to_path_buf()), text)
+    }
+
+    fn parse(
+        path: Option<PathBuf>,
+        text: String,
+    ) -> Result<(Self, InstrumentDefinition), Vec<Diagnostic>> {
         let definition =
             InstrumentDefinition::from_json(&text).map_err(|diagnostic| vec![diagnostic])?;
         let diagnostics = definition.validate();
@@ -72,7 +100,7 @@ impl InstrumentSource {
             return Err(diagnostics);
         }
         let source = Self {
-            path: path.to_path_buf(),
+            path,
             definition: text,
         };
         Ok((source, definition))
@@ -81,23 +109,30 @@ impl InstrumentSource {
     /// Directory used to resolve relative asset paths.
     pub(crate) fn base_dir(&self) -> PathBuf {
         self.path
-            .parent()
+            .as_deref()
+            .and_then(Path::parent)
             .map_or_else(PathBuf::new, Path::to_path_buf)
     }
 }
 
 /// The selected instrument and a revision that lets the audio thread detect replacements without
 /// locking.
-#[derive(Default)]
 pub(crate) struct InstrumentSlot {
-    source: RwLock<Option<InstrumentSource>>,
+    source: RwLock<InstrumentSource>,
     revision: AtomicU64,
 }
 
 impl InstrumentSlot {
+    fn new(source: InstrumentSource) -> Self {
+        Self {
+            source: RwLock::new(source),
+            revision: AtomicU64::new(0),
+        }
+    }
+
     /// Select an instrument. Selecting identical text still advances the revision, because the
     /// assets it references may have changed.
-    pub(crate) fn select(&self, source: Option<InstrumentSource>) {
+    pub(crate) fn select(&self, source: InstrumentSource) {
         let mut current = self.source.write();
         *current = source;
         self.revision.fetch_add(1, Ordering::Release);
@@ -108,23 +143,16 @@ impl InstrumentSlot {
     }
 
     /// Return the source together with the revision it belongs to.
-    pub(crate) fn snapshot(&self) -> (u64, Option<InstrumentSource>) {
+    pub(crate) fn snapshot(&self) -> (u64, InstrumentSource) {
         let source = self.source.read();
         (self.revision(), source.clone())
     }
-
-    pub(crate) fn path(&self) -> Option<PathBuf> {
-        self.source
-            .read()
-            .as_ref()
-            .map(|source| source.path.clone())
-    }
 }
 
-impl PersistentField<'_, Option<InstrumentSource>> for InstrumentSlot {
+impl PersistentField<'_, InstrumentSource> for InstrumentSlot {
     /// Restore the source from a project. Hosts restore unchanged state while editing undo history,
     /// so identical sources keep the playing instrument.
-    fn set(&self, source: Option<InstrumentSource>) {
+    fn set(&self, source: InstrumentSource) {
         if *self.source.read() != source {
             self.select(source);
         }
@@ -132,7 +160,7 @@ impl PersistentField<'_, Option<InstrumentSource>> for InstrumentSlot {
 
     fn map<F, R>(&self, function: F) -> R
     where
-        F: Fn(&Option<InstrumentSource>) -> R,
+        F: Fn(&InstrumentSource) -> R,
     {
         function(&self.source.read())
     }
@@ -159,17 +187,17 @@ mod tests {
     #[test]
     fn saved_instrument_restores_and_advances_the_revision_only_when_it_differs() {
         let source = InstrumentSource {
-            path: PathBuf::from("/instruments/lead.json"),
+            path: Some(PathBuf::from("/instruments/lead.json")),
             definition: "{}".to_owned(),
         };
         let saved = PluginParams::default();
-        saved.instrument.select(Some(source.clone()));
+        saved.instrument.select(source.clone());
         let fields = saved.serialize_fields();
         let restored = PluginParams::default();
 
         restored.deserialize_fields(&fields);
         restored.deserialize_fields(&fields);
 
-        assert_eq!(restored.instrument.snapshot(), (1, Some(source)));
+        assert_eq!(restored.instrument.snapshot(), (1, source));
     }
 }

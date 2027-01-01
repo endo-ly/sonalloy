@@ -63,15 +63,12 @@ impl Plugin for SonalloyPlugin {
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
+    // No audio inputs: nice-plug 0.4.2 reads past the end of the bus list when a VST3 host disables
+    // an auxiliary input.
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
         main_input_channels: None,
         main_output_channels: Some(STEREO),
-        aux_input_ports: &[STEREO],
-        aux_output_ports: &[],
-        names: PortNames {
-            aux_inputs: &["External Audio"],
-            ..PortNames::const_default()
-        },
+        ..AudioIOLayout::const_default()
     }];
     const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
@@ -126,7 +123,7 @@ impl Plugin for SonalloyPlugin {
     fn process(
         &mut self,
         buffer: &mut Buffer,
-        aux: &mut AuxiliaryBuffers,
+        _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         self.update_instrument(context);
@@ -141,11 +138,7 @@ impl Plugin for SonalloyPlugin {
             while let Some(event) = context.next_event() {
                 self.engine.push_event(&event, frames);
             }
-            let external = aux.inputs.first_mut().map(|input| &*input.as_slice());
-            if let Err(error) = self
-                .engine
-                .render(context.transport(), external, left, right)
-            {
+            if let Err(error) = self.engine.render(context.transport(), left, right) {
                 self.loader.record_fault(error);
             }
         }
@@ -160,6 +153,7 @@ fn latency_samples(engine: &Engine) -> u32 {
 }
 
 impl ClapPlugin for SonalloyPlugin {
+    // Projects find the plugin by this ID, so it must never change.
     const CLAP_ID: &'static str = "io.github.endo-ly.sonalloy";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("Hybrid synthesizer defined in JSON");
     const CLAP_MANUAL_URL: Option<&'static str> = Some(Self::URL);
@@ -172,6 +166,7 @@ impl ClapPlugin for SonalloyPlugin {
 }
 
 impl Vst3Plugin for SonalloyPlugin {
+    // Projects find the plugin by this ID, so it must never change.
     const VST3_CLASS_ID: [u8; 16] = *b"SonalloyInstrum1";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[
         Vst3SubCategory::Instrument,
@@ -189,7 +184,7 @@ mod tests {
     use nice_plug::context::process::SendEventError;
     use nice_plug::midi::{Channel, Key, VoiceID};
     use serde_json::{Value, json};
-    use sonalloy_schema::diagnostics::DiagnosticCode;
+    use sonalloy_schema::diagnostics::{DiagnosticCode, DiagnosticSeverity};
 
     use super::*;
     use crate::params::InstrumentSource;
@@ -291,10 +286,10 @@ mod tests {
         }
 
         fn select(&self, definition: &Value) {
-            self.plugin.params.instrument.select(Some(InstrumentSource {
-                path: PathBuf::from("instrument.json"),
+            self.plugin.params.instrument.select(InstrumentSource {
+                path: None,
                 definition: definition.to_string(),
-            }));
+            });
         }
 
         fn press_key(&mut self) {
@@ -313,29 +308,24 @@ mod tests {
             }
         }
 
-        /// Process several blocks with a constant sidechain level and return the output energy.
-        fn render_energy(&mut self, sidechain: f32) -> f32 {
-            (0..16).map(|_| self.process_block(sidechain)).sum()
+        /// Process several blocks and return the output energy.
+        fn render_energy(&mut self) -> f32 {
+            (0..16).map(|_| self.process_block()).sum()
         }
 
-        fn process_block(&mut self, sidechain: f32) -> f32 {
+        fn process_block(&mut self) -> f32 {
             let mut output = [[1.0_f32; BLOCK_SIZE]; 2];
-            let mut input = [[sidechain; BLOCK_SIZE]; 2];
             {
                 let mut main = Buffer::default();
-                let mut aux_input = Buffer::default();
-                // SAFETY: Both buffers only live inside this scope, and every slice has
+                // SAFETY: The buffer only lives inside this scope, and every slice has
                 // `BLOCK_SIZE` samples.
                 unsafe {
                     main.set_slices(BLOCK_SIZE, |slices| {
                         slices.extend(output.iter_mut().map(<[f32; BLOCK_SIZE]>::as_mut_slice));
                     });
-                    aux_input.set_slices(BLOCK_SIZE, |slices| {
-                        slices.extend(input.iter_mut().map(<[f32; BLOCK_SIZE]>::as_mut_slice));
-                    });
                 }
                 let mut aux = AuxiliaryBuffers {
-                    inputs: &mut [aux_input],
+                    inputs: &mut [],
                     outputs: &mut [],
                 };
                 let status = self.plugin.process(&mut main, &mut aux, &mut self.context);
@@ -354,14 +344,13 @@ mod tests {
     }
 
     #[test]
-    fn instrument_restored_before_activation_plays_notes() {
+    fn new_instance_plays_notes_with_the_default_sound() {
         let mut host = TestHost::new();
-        host.select(&fixture("basic-poly-synth.json"));
         host.activate();
 
-        let idle = host.render_energy(0.0);
+        let idle = host.render_energy();
         host.press_key();
-        let playing = host.render_energy(0.0);
+        let playing = host.render_energy();
 
         assert!(idle.abs() < f32::EPSILON);
         assert!(playing > 1.0);
@@ -371,7 +360,7 @@ mod tests {
     fn instrument_restored_during_processing_loads_in_the_background() {
         let mut host = TestHost::new();
         host.activate();
-        assert!(host.render_energy(0.0).abs() < f32::EPSILON);
+        assert!(host.render_energy().abs() < f32::EPSILON);
 
         let mut definition = fixture("basic-poly-synth.json");
         definition["global_processors"] = json!([{
@@ -384,11 +373,11 @@ mod tests {
             "lookahead_ms": 5.0,
         }]);
         host.select(&definition);
-        host.process_block(0.0);
+        host.process_block();
         host.run_background_tasks();
         host.press_key();
 
-        assert!(host.render_energy(0.0) > 1.0);
+        assert!(host.render_energy() > 1.0);
         assert_eq!(host.context.latency.get(), 240);
     }
 
@@ -399,17 +388,16 @@ mod tests {
         host.activate();
 
         host.select(&json!({ "schema_version": 7 }));
-        host.process_block(0.0);
+        host.process_block();
         host.run_background_tasks();
         host.press_key();
 
-        assert!(host.render_energy(0.0) > 1.0);
+        assert!(host.render_energy() > 1.0);
         let report = host.plugin.loader.report();
         assert_eq!(
             report.diagnostics[0].code,
             DiagnosticCode::RequiredFieldMissing
         );
-        assert!(report.instrument.is_some());
     }
 
     #[test]
@@ -433,7 +421,7 @@ mod tests {
             unsafe { parameter.as_ptr()._internal_set_normalized_value(1.0) };
             host.activate();
             host.press_key();
-            host.render_energy(0.0)
+            host.render_energy()
         };
 
         let unrelated = energy(0);
@@ -443,19 +431,14 @@ mod tests {
     }
 
     #[test]
-    fn sidechain_bus_feeds_instruments_that_use_external_audio() {
-        let energy = |sidechain: f32| {
-            let mut host = TestHost::new();
-            host.select(&fixture("sidechain-ducking.json"));
-            host.activate();
-            host.press_key();
-            host.render_energy(sidechain)
-        };
+    fn instrument_using_external_audio_plays_with_a_warning() {
+        let mut host = TestHost::new();
+        host.select(&fixture("sidechain-ducking.json"));
+        host.activate();
+        host.press_key();
 
-        let open = energy(0.0);
-        let ducked = energy(0.9);
-
-        assert!(ducked < open * 0.5);
-        assert!(energy(f32::NAN) > open * 0.99);
+        assert!(host.render_energy() > 1.0);
+        let report = host.plugin.loader.report();
+        assert_eq!(report.diagnostics[0].severity, DiagnosticSeverity::Warning);
     }
 }

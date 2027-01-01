@@ -75,7 +75,7 @@ RuntimeはDevice名、Port ID、CPAL / Midir型を参照しません。
 
 `sonalloy-plugin`は、DAWが所有するAudio・MIDI・Transport・状態保存を、CoreとRuntimeの契約へ接続するAdapterです。CLAPとVST3の差異はnice-plugが吸収し、プラグイン規格の型はこのクレートの外へ出ません。
 
-CompileとRuntimeの生成・破棄はBackground Threadが担い、Audio Threadは準備済みRuntimeを排他的に所有して処理だけを行います。ホストとの対応、Threadごとの責務、維持すべき識別子は[`plugin.md`](plugin.md)を参照してください。
+CompileとRuntimeの生成・破棄はBackground Threadが担い、Audio Threadは準備済みRuntimeを排他的に所有して処理だけを行います。ホストは再起動せずに状態を復元することがあるため、Audio ThreadがBlockごとに音源の変更を検知します。利用者から見た動作は[`plugin.md`](plugin.md)を参照してください。
 
 ## 公開C ABI
 
