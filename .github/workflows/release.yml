@@ -112,9 +112,11 @@ jobs:
             target_triple: aarch64-apple-darwin
             asset_triple: aarch64-apple-darwin
 
+          # Linking the C runtime statically spares users from installing the Visual C++ runtime.
           - label: windows-x86_64
             os: windows-latest
             bin: sonalloy.exe
+            rustflags: -C target-feature=+crt-static
             target_triple: x86_64-pc-windows-msvc
             asset_triple: x86_64-pc-windows-msvc
 
@@ -139,6 +141,8 @@ jobs:
 
       - name: Build release binary
         shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.target.rustflags }}
         run: cargo build --release -p sonalloy-cli
 
       - name: Smoke-test release binary (Linux)
@@ -164,10 +168,80 @@ jobs:
           path: ${{ env.ASSET_NAME }}
           if-no-files-found: error
 
+  build-plugin:
+    name: Build plugin ${{ matrix.target.label }}
+    runs-on: ${{ matrix.target.os }}
+    needs: [compute-version]
+    if: ${{ needs.compute-version.outputs.skip != 'true' && needs.compute-version.outputs.tag != '' }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - label: linux-x86_64
+            os: ubuntu-latest
+            asset_triple: x86_64-unknown-linux-gnu
+
+          - label: windows-x86_64
+            os: windows-latest
+            asset_triple: x86_64-pc-windows-msvc
+            rustflags: -C target-feature=+crt-static
+
+    steps:
+      - name: Checkout CI SHA
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.compute-version.outputs.head_sha }}
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: plugin-${{ matrix.target.label }}
+
+      - name: Install native tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes cmake g++ xvfb
+
+      - name: Install the bundler
+        run: cargo install cargo-nice-plug --version 0.1.1 --locked
+
+      - name: Bundle CLAP and VST3
+        env:
+          RUSTFLAGS: ${{ matrix.target.rustflags }}
+        run: cargo nice-plug bundle sonalloy-plugin --release
+
+      - name: Validate bundles
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify/plugin.sh target/bundled
+
+      - name: Package archive
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.compute-version.outputs.version }}
+        run: |
+          ASSET_NAME="sonalloy-plugin-${RELEASE_VERSION}-${{ matrix.target.asset_triple }}.zip"
+          python -m zipfile -c "${ASSET_NAME}" \
+            target/bundled/Sonalloy.vst3 target/bundled/Sonalloy.clap \
+            LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md
+          echo "ASSET_NAME=${ASSET_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: plugin-${{ matrix.target.label }}
+          path: ${{ env.ASSET_NAME }}
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [compute-version, build-assets]
+    needs: [compute-version, build-assets, build-plugin]
     if: ${{ needs.compute-version.outputs.skip != 'true' && needs.compute-version.outputs.tag != '' }}
 
     permissions:
@@ -188,7 +262,7 @@ jobs:
         shell: bash
         run: |
           cd dist
-          sha256sum *.tar.gz > SHA256SUMS.txt
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
 
       - name: Create GitHub Release
         env:
@@ -208,5 +282,6 @@ jobs:
           gh release upload "${RELEASE_TAG}" \
             --repo "${GITHUB_REPOSITORY}" \
             dist/*.tar.gz \
+            dist/*.zip \
             dist/SHA256SUMS.txt \
             --clobber

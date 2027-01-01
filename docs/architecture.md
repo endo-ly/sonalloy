@@ -12,7 +12,7 @@
 
 ## クレート構成
 
-6つのRustクレートと、C/C++のネイティブDSPライブラリから成ります。参照は上から下への一方向で、循環はありません。
+7つのRustクレートと、C/C++のネイティブDSPライブラリから成ります。参照は上から下への一方向で、循環はありません。
 
 ```mermaid
 flowchart TD
@@ -25,6 +25,10 @@ flowchart TD
     CAPI[sonalloy-capi] --> Core[sonalloy-core]
     CAPI --> Runtime[sonalloy-runtime]
     CAPI --> Schema[sonalloy-schema]
+    Plugin[sonalloy-plugin] --> Core[sonalloy-core]
+    Plugin --> Runtime[sonalloy-runtime]
+    Plugin --> Schema[sonalloy-schema]
+    Plugin --> Host[nice-plug CLAP / VST3 Adapter]
     Core --> Runtime[sonalloy-runtime]
     Core --> Schema[sonalloy-schema]
     Core --> Sys[sonalloy-dsp-sys]
@@ -39,6 +43,7 @@ flowchart TD
 |---|---|---|
 | `sonalloy-cli` | 引数解釈、Offline MIDI→Event変換、WAV出力、Realtime Session、Audio Input Queue、診断表示、終了コード | DaisySPのFFIを直接呼ぶこと |
 | `sonalloy-capi` | C / C++ Application向けの公開C ABI、Opaque Handle、Diagnostics、Runtime Lifecycle | CLI、CPAL / Midir、JUCE、Plugin SDK |
+| `sonalloy-plugin` | DAW向けのCLAP / VST3 Instrument、ホストEventの変換、音源のバックグラウンドロード、プロジェクトへの状態保存、最小限のプラグイン画面 | CPAL / Midir、`sonalloy-cli`、`sonalloy-capi` |
 | `sonalloy-core` | Assetの読込・デコード・リサンプル、DefinitionからIRへのCompile、オフラインレンダリング、音質分析、ErrorからDiagnosticへの変換 | CLIフレームワーク（clap）、WAV / MIDI入出力（hound / midly）、オーディオAPI（cpal / midir / crossbeam-queue）、C++ヘッダー |
 | `sonalloy-runtime` | 処理契約、IR型、Prepared Audio、Voice / Generator / Processor Runtime、共通DSP、Trace | `sonalloy-core`、音声デコード（symphonia / rubato）、ラウドネス計測（ebur128）、FFT（rustfft） |
 | `sonalloy-schema` | 音源定義Schema、正規パラメータCatalog、Diagnosticデータ型 | 音声・FFI・FFT・`sonalloy-dsp-sys` |
@@ -66,6 +71,12 @@ Realtime Sessionは、次の要素で構成されます。
 
 RuntimeはDevice名、Port ID、CPAL / Midir型を参照しません。
 
+## `sonalloy-plugin`
+
+`sonalloy-plugin`は、DAWが所有するAudio・MIDI・Transport・状態保存を、CoreとRuntimeの契約へ接続するAdapterです。CLAPとVST3の差異はnice-plugが吸収し、プラグイン規格の型はこのクレートの外へ出ません。
+
+CompileとRuntimeの生成・破棄はBackground Threadが担い、Audio Threadは準備済みRuntimeを排他的に所有して処理だけを行います。ホストは再起動せずに状態を復元することがあるため、Audio ThreadがBlockごとに音源の変更を検知します。利用者から見た動作は[`plugin.md`](plugin.md)を参照してください。
+
 ## 公開C ABI
 
 `sonalloy-capi`は、Rustの所有権や内部DSP型をC / C++側へ公開せずに、DefinitionのCompile、Parameter Catalogの参照、RuntimeのLifecycle、Planar AudioのProcessを提供します。外部Applicationは[`sonalloy.h`](../crates/sonalloy-capi/include/sonalloy.h)に定義されたOpaque Handleだけを保持します。
@@ -77,6 +88,7 @@ CLI ─────────────→ Core ─────→ Runtime �
  │                   │           │
  │                   └────→ Schema └────→ DSP Sys ─→ Internal C ABI ─→ DSP
  └──────────────────────────────────────→ Runtime / Schema
+Plugin ──────────────────────────────────→ Core / Runtime / Schema
 C / C++ Application ────────→ Public C ABI ─→ Core / Runtime / Schema
 ```
 

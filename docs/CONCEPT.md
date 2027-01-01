@@ -607,7 +607,7 @@ Compiled Instrumentの公開はAudio Block境界で行います。Audio側でJSO
 | Time Stretch | 専用Engineまたは評価済みLibrary | Resamplingとは分離 |
 | Realtime MIDI | midir | Standalone Adapter |
 | MIDI File | midly | MIDI Fileを共通Eventへ変換 |
-| CLAP | clack ecosystem | Plugin Adapter |
+| CLAP / VST3 | nice-plug | Plugin Adapter |
 | Riffra統合 | C ABI/FFI | 安定境界 |
 | Neural Optional | Backendを選択可能 | Core必須依存にしない |
 

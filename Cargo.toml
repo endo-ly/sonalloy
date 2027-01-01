@@ -7,6 +7,7 @@ members = [
     "crates/sonalloy-core",
     "crates/sonalloy-capi",
     "crates/sonalloy-cli",
+    "crates/sonalloy-plugin",
 ]
 
 [workspace.package]
@@ -24,16 +25,23 @@ clap = { version = "4.6.4", features = ["derive"] }
 cpal = { version = "=0.18.2", features = ["realtime"] }
 crossbeam-queue = "0.3.13"
 ebur128 = "0.1.10"
+# Must match the version used by nice-plug-egui.
+egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
 flate2 = "1.1.10"
 glob = "0.3.4"
 hound = "3.5.1"
 midly = "0.5.3"
 midir = "0.11.0"
+nice-plug = "0.4.2"
+nice-plug-egui = "0.6.0"
 num-bigint = "0.4"
 num-rational = "0.4.2"
 num-traits = "0.2.19"
+parking_lot = "0.12.5"
 predicates = "3.1.4"
 realfft = "3.5.0"
+# The editor window is X11 on Linux, so Wayland dialog parenting is not needed.
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 rubato = "5.1.1"
 rustfft = "6.4.1"
 serde = { version = "1.0.229", features = ["derive"] }

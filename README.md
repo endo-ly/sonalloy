@@ -86,6 +86,10 @@ sonalloy render note kick.json --output kick-preview.wav
 
 生成した音源は元のWAVを参照します。
 
+## DAWで演奏する
+
+CLAP / VST3プラグイン（Windows / Linux）で、DAWのトラックからSonalloyの音源を演奏できます。[最新のRelease](https://github.com/endo-ly/sonalloy/releases/latest)から`sonalloy-plugin-…zip`をダウンロードし、プラグインフォルダへ置いてください。配置先と使い方は[docs/plugin.md](docs/plugin.md)を参照してください。
+
 ## アプリケーションへの組込み
 
 `sonalloy-capi`と公開ヘッダ`sonalloy.h`により、C / C++ Applicationから同じCompile・Process・Runtime Lifecycleを利用できます。詳細は[docs/c-api.md](docs/c-api.md)を参照してください。
@@ -94,13 +98,14 @@ sonalloy render note kick.json --output kick-preview.wav
 
 音源の作成・検証・試聴に必要な手順と仕様は`.agents/skills/create-instrument/`に、設計・実行時仕様は`docs/`にまとめています。
 
-### 音源を作成・試聴する
+### 音源を作成・演奏する
 
 | 文書 | 内容 |
 |---|---|
 | [`.agents/skills/create-instrument/SKILL.md`](.agents/skills/create-instrument/SKILL.md) | 音源を作成・検証・試聴する手順と仕様への入口 |
 | [`.agents/skills/create-instrument/references/cli.md`](.agents/skills/create-instrument/references/cli.md) | CLIのJSON Report、解析、診断Code |
 | [`.agents/skills/create-instrument/references/score_spec.md`](.agents/skills/create-instrument/references/score_spec.md) | 楽曲・試奏・プレビューのScore YAML仕様 |
+| [`docs/plugin.md`](docs/plugin.md) | CLAP / VST3プラグイン：インストール・音の選び方・オートメーション・プロジェクトの保存 |
 
 ### 設計・実装を理解する
 
@@ -133,18 +138,25 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
+CLAP / VST3プラグインは専用のバンドラでビルドし、`target/bundled/`へ出力します。
+
+```bash
+cargo install cargo-nice-plug --version 0.1.1 --locked
+cargo nice-plug bundle sonalloy-plugin --release
+```
+
 | 項目 | 内容 |
 |---|---|
 | 言語 | Rust（Edition 2024） |
 | 音源定義 | JSON（テキストだけで完結する定義形式） |
 | DSP | DaisySP、Signalsmith Stretch / Linear |
-| Realtime I/O | CPAL、Midir、Crossbeam Queue（CLIのみ） |
+| Realtime I/O | CPAL、Midir（CLIのみ） |
+| プラグイン | nice-plug、egui（CLAP / VST3） |
 
 ## ロードマップ
 
 Sonalloyの先は、**AIと人間の共同作業**です。AIがJSONで設計と検証のループを回し、人間は耳とGUIで方向性を決める。
 
-- **CLAP / VST3対応**: DAWの音源として使える
 - **音源機能の整備**: 細部まで仕上げる
 - **音作りのGUI**: 人間が耳と手で確かめられる編集画面
 - **AIとの音作り体験**: 人間とAIで音を反復編集する

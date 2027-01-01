@@ -93,6 +93,38 @@ jobs:
           cmake --build cmake-build --parallel
           ctest --test-dir cmake-build --build-config Release --output-on-failure
 
+  plugin:
+    name: plugin (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes cmake g++ xvfb
+      - name: Install the bundler
+        run: cargo install cargo-nice-plug --version 0.1.1 --locked
+      # The linux job already runs the workspace tests.
+      - name: Plugin tests
+        if: runner.os != 'Linux'
+        run: cargo test -p sonalloy-plugin
+      # This feature aborts the plugin when it allocates while processing audio. It only takes
+      # effect in debug builds.
+      - name: Bundle with realtime allocation checks
+        run: cargo nice-plug bundle sonalloy-plugin --features nice-plug/assert_process_allocs
+      - name: Validate bundles
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify/plugin.sh target/bundled
+
   audit:
     runs-on: ubuntu-latest
     steps:

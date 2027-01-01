@@ -2,7 +2,7 @@
 
 ## 概要
 
-`main` で `CI` が成功すると、GitHub Actions の Release ワークフローが `Cargo.toml` の workspace version と最新 Release のタグを比較します。バージョンが変わっていれば `vX.Y.Z` タグを作成し、4 プラットフォームのバイナリをビルドして GitHub Release（アセット付き）を公開します。利用者は `scripts/install.sh` を実行するだけで最新版をインストールできます。
+`main` で `CI` が成功すると、GitHub Actions の Release ワークフローが `Cargo.toml` の workspace version と最新 Release のタグを比較します。バージョンが変わっていれば `vX.Y.Z` タグを作成し、4 プラットフォームの CLI と、Windows / Linux の CLAP / VST3 プラグインをビルドして GitHub Release（アセット付き）を公開します。CLI の利用者は `scripts/install.sh` を実行するだけで最新版をインストールでき、プラグインの利用者は zip をダウンロードして配置します。
 
 ## バージョン規則
 
@@ -27,14 +27,17 @@
 
 | ファイル | 内容 |
 |---|---|
-| `sonalloy-{version}-{triple}.tar.gz` | バイナリ単体のアーカイブ。Native ライブラリはすべて静的リンク済み |
+| `sonalloy-{version}-{triple}.tar.gz` | CLI バイナリ単体のアーカイブ |
+| `sonalloy-plugin-{version}-{triple}.zip` | `Sonalloy.vst3` と `Sonalloy.clap`、ライセンス文書 |
 | `SHA256SUMS.txt` | 各アーカイブの SHA-256 チェックサム |
+
+Native ライブラリはすべて静的リンク済みです。Windows 版は C ランタイムも静的リンクしているため、Visual C++ ランタイムを必要としません。プラグインは公開前に clap-validator と pluginval で検証します。
 
 対応プラットフォームとアーカイブの `{triple}`:
 
-| プラットフォーム | triple |
-|---|---|
-| Linux x86_64 | `x86_64-unknown-linux-gnu` |
-| Linux arm64 | `aarch64-unknown-linux-gnu` |
-| macOS arm64 | `aarch64-apple-darwin` |
-| Windows x86_64 | `x86_64-pc-windows-msvc` |
+| プラットフォーム | triple | CLI | プラグイン |
+|---|---|---|---|
+| Linux x86_64 | `x86_64-unknown-linux-gnu` | ✓ | ✓ |
+| Linux arm64 | `aarch64-unknown-linux-gnu` | ✓ | |
+| macOS arm64 | `aarch64-apple-darwin` | ✓ | |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | ✓ | ✓ |

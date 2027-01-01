@@ -220,6 +220,9 @@ pub struct SmoothRandomDefinition {
     pub rate: ModulationRateDefinition,
 }
 
+/// Maximum number of macros in one instrument.
+pub const MAX_MACROS: usize = 16;
+
 /// A named normalized instrument control.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -685,11 +688,11 @@ fn validate_mseg(diagnostics: &mut Vec<Diagnostic>, index: usize, mseg: &MsegDef
 }
 
 pub(super) fn validate_macros(diagnostics: &mut Vec<Diagnostic>, macros: &[MacroDefinition]) {
-    if macros.len() > 16 {
+    if macros.len() > MAX_MACROS {
         diagnostics.push(
             Diagnostic::error(
                 DiagnosticCode::ValueOutOfRange,
-                "macros must contain at most 16 entries",
+                format!("macros must contain at most {MAX_MACROS} entries"),
             )
             .with_path("macros"),
         );

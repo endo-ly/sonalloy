@@ -95,13 +95,24 @@ fn configure_native(config: &mut cmake::Config) {
             }
         };
         let (runtime_library, iterator_debug_level) = match runtime_option.as_str() {
-            "debug" => ("MultiThreaded$<$<CONFIG:Debug>:Debug>DLL", "2"),
-            "release" => ("MultiThreadedDLL", "0"),
+            "debug" => ("MultiThreaded$<$<CONFIG:Debug>:Debug>", "2"),
+            "release" => ("MultiThreaded", "0"),
             other => {
                 panic!("SONALLOY_DSP_MSVC_RUNTIME must be 'debug' or 'release', got '{other}'")
             }
         };
-        config.define("CMAKE_MSVC_RUNTIME_LIBRARY", runtime_library);
+        // Mixing static and dynamic C runtimes fails to link, so follow the choice made for Rust.
+        let linkage = if env::var("CARGO_CFG_TARGET_FEATURE")
+            .is_ok_and(|features| features.split(',').any(|feature| feature == "crt-static"))
+        {
+            ""
+        } else {
+            "DLL"
+        };
+        config.define(
+            "CMAKE_MSVC_RUNTIME_LIBRARY",
+            format!("{runtime_library}{linkage}"),
+        );
         config.define("SONALLOY_MSVC_ITERATOR_DEBUG_LEVEL", iterator_debug_level);
     }
 
