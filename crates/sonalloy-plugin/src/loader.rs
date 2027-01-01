@@ -78,11 +78,13 @@ impl InstrumentLoader {
     }
 
     /// Set the audio configuration. The next [`load`](Self::load) prepares the selected instrument
-    /// for it, even if the same instrument was already loaded.
+    /// for it, even if the same instrument was already loaded. An instrument prepared for the
+    /// previous configuration is discarded.
     pub(crate) fn set_format(&self, format: StreamFormat) {
         let mut control = self.control.lock();
         control.format = Some(format);
         control.handled_revision = None;
+        drop(self.ready.pop());
         *self.report.lock() = LoadReport::default();
     }
 

@@ -274,10 +274,14 @@ mod tests {
         }
 
         fn activate(&mut self) {
+            self.activate_with_block_size(BLOCK_SIZE);
+        }
+
+        fn activate_with_block_size(&mut self, block_size: usize) {
             let config = BufferConfig {
                 sample_rate: SAMPLE_RATE,
                 min_buffer_size: None,
-                max_buffer_size: u32::try_from(BLOCK_SIZE).expect("block size fits"),
+                max_buffer_size: u32::try_from(block_size).expect("block size fits"),
                 process_mode: ProcessMode::Realtime,
             };
             let layout = SonalloyPlugin::AUDIO_IO_LAYOUTS[0];
@@ -343,6 +347,21 @@ mod tests {
         serde_json::from_str(&text).expect("fixture parses")
     }
 
+    /// A synth whose limiter reports 240 frames of latency at `SAMPLE_RATE`.
+    fn lookahead_synth() -> Value {
+        let mut definition = fixture("basic-poly-synth.json");
+        definition["global_processors"] = json!([{
+            "type": "limiter",
+            "id": "limit",
+            "ceiling_db": -1.0,
+            "release_ms": 50.0,
+            "input_gain_db": 0.0,
+            "true_peak": false,
+            "lookahead_ms": 5.0,
+        }]);
+        definition
+    }
+
     #[test]
     fn new_instance_plays_notes_with_the_default_sound() {
         let mut host = TestHost::new();
@@ -362,23 +381,26 @@ mod tests {
         host.activate();
         assert!(host.render_energy().abs() < f32::EPSILON);
 
-        let mut definition = fixture("basic-poly-synth.json");
-        definition["global_processors"] = json!([{
-            "type": "limiter",
-            "id": "limit",
-            "ceiling_db": -1.0,
-            "release_ms": 50.0,
-            "input_gain_db": 0.0,
-            "true_peak": false,
-            "lookahead_ms": 5.0,
-        }]);
-        host.select(&definition);
+        host.select(&lookahead_synth());
         host.process_block();
         host.run_background_tasks();
         host.press_key();
 
         assert!(host.render_energy() > 1.0);
         assert_eq!(host.context.latency.get(), 240);
+    }
+
+    #[test]
+    fn reactivation_does_not_play_an_instrument_prepared_for_the_previous_stream() {
+        let mut host = TestHost::new();
+        host.activate();
+        host.select(&lookahead_synth());
+        host.process_block();
+        host.run_background_tasks();
+
+        host.activate_with_block_size(0);
+
+        assert_eq!(host.context.latency.get(), 0);
     }
 
     #[test]
