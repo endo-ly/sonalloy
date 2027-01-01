@@ -112,9 +112,11 @@ jobs:
             target_triple: aarch64-apple-darwin
             asset_triple: aarch64-apple-darwin
 
+          # Linking the C runtime statically spares users from installing the Visual C++ runtime.
           - label: windows-x86_64
             os: windows-latest
             bin: sonalloy.exe
+            rustflags: -C target-feature=+crt-static
             target_triple: x86_64-pc-windows-msvc
             asset_triple: x86_64-pc-windows-msvc
 
@@ -139,6 +141,8 @@ jobs:
 
       - name: Build release binary
         shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.target.rustflags }}
         run: cargo build --release -p sonalloy-cli
 
       - name: Smoke-test release binary (Linux)
@@ -176,11 +180,11 @@ jobs:
         target:
           - label: linux-x86_64
             os: ubuntu-latest
-            rustflags: ""
+            asset_triple: x86_64-unknown-linux-gnu
 
-          # Linking the C runtime statically spares users from installing the Visual C++ runtime.
           - label: windows-x86_64
             os: windows-latest
+            asset_triple: x86_64-pc-windows-msvc
             rustflags: -C target-feature=+crt-static
 
     steps:
@@ -200,9 +204,7 @@ jobs:
 
       - name: Install native tools (Linux)
         if: runner.os == 'Linux'
-        run: >
-          sudo apt-get update && sudo apt-get install --yes cmake g++ pkg-config
-          libx11-xcb-dev libxcb-icccm4-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev libgl-dev libwayland-dev
+        run: sudo apt-get update && sudo apt-get install --yes cmake g++ xvfb
 
       - name: Install the bundler
         run: cargo install cargo-nice-plug --version 0.1.1 --locked
@@ -212,13 +214,18 @@ jobs:
           RUSTFLAGS: ${{ matrix.target.rustflags }}
         run: cargo nice-plug bundle sonalloy-plugin --release
 
-      # `sonalloy update` takes any .tar.gz asset of its platform as the CLI, so this must be a zip.
+      - name: Validate bundles
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify/plugin.sh target/bundled
+
       - name: Package archive
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.compute-version.outputs.version }}
         run: |
-          ASSET_NAME="sonalloy-plugin-${RELEASE_VERSION}-${{ matrix.target.label }}.zip"
+          ASSET_NAME="sonalloy-plugin-${RELEASE_VERSION}-${{ matrix.target.asset_triple }}.zip"
           python -m zipfile -c "${ASSET_NAME}" \
             target/bundled/Sonalloy.vst3 target/bundled/Sonalloy.clap \
             LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md

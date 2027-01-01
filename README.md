@@ -126,7 +126,7 @@ CLAP / VST3プラグイン（Windows / Linux）で、DAWのトラックからSon
 - CMake 3.20以上
 - FFmpeg（オフラインLoudness分析・Scoreのラウドネス目標との比較・MP3出力と関連テスト）
 - Windows: Visual Studio C++ Build Tools
-- Linux: `g++`または`clang++`、`git`、`pkg-config`、`libasound2-dev`、プラグイン画面用の`libx11-xcb-dev` `libxcb-icccm4-dev` `libxcursor-dev` `libxkbcommon-dev` `libxkbcommon-x11-dev` `libgl-dev` `libwayland-dev`
+- Linux: `g++`または`clang++`、`git`、`pkg-config`、`libasound2-dev`
 - macOS: Xcode Command Line Tools
 
 初回ビルドではCMakeがDaisySP V1.0.0の固定Commitを取得するため、ネットワーク接続が必要です。Signalsmith StretchとSignalsmith Linearは固定Revisionをリポジトリへ同梱しているため、これらのビルドではネットワーク接続を必要としません。

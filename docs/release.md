@@ -27,15 +27,17 @@
 
 | ファイル | 内容 |
 |---|---|
-| `sonalloy-{version}-{triple}.tar.gz` | バイナリ単体のアーカイブ。Native ライブラリはすべて静的リンク済み |
-| `sonalloy-plugin-{version}-{platform}.zip` | `Sonalloy.vst3` と `Sonalloy.clap`、ライセンス文書。`{platform}` は `windows-x86_64` と `linux-x86_64` |
+| `sonalloy-{version}-{triple}.tar.gz` | CLI バイナリ単体のアーカイブ |
+| `sonalloy-plugin-{version}-{triple}.zip` | `Sonalloy.vst3` と `Sonalloy.clap`、ライセンス文書 |
 | `SHA256SUMS.txt` | 各アーカイブの SHA-256 チェックサム |
 
-CLI の対応プラットフォームとアーカイブの `{triple}`:
+Native ライブラリはすべて静的リンク済みです。Windows 版は C ランタイムも静的リンクしているため、Visual C++ ランタイムを必要としません。プラグインは公開前に clap-validator と pluginval で検証します。
 
-| プラットフォーム | triple |
-|---|---|
-| Linux x86_64 | `x86_64-unknown-linux-gnu` |
-| Linux arm64 | `aarch64-unknown-linux-gnu` |
-| macOS arm64 | `aarch64-apple-darwin` |
-| Windows x86_64 | `x86_64-pc-windows-msvc` |
+対応プラットフォームとアーカイブの `{triple}`:
+
+| プラットフォーム | triple | CLI | プラグイン |
+|---|---|---|---|
+| Linux x86_64 | `x86_64-unknown-linux-gnu` | ✓ | ✓ |
+| Linux arm64 | `aarch64-unknown-linux-gnu` | ✓ | |
+| macOS arm64 | `aarch64-apple-darwin` | ✓ | |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | ✓ | ✓ |

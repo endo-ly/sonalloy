@@ -40,7 +40,8 @@ num-traits = "0.2.19"
 parking_lot = "0.12.5"
 predicates = "3.1.4"
 realfft = "3.5.0"
-rfd = "0.18.0"
+# The editor window is X11 on Linux, so Wayland dialog parenting is not needed.
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 rubato = "5.1.1"
 rustfft = "6.4.1"
 serde = { version = "1.0.229", features = ["derive"] }

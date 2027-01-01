@@ -6,7 +6,7 @@ Sonalloyの音源をDAWのトラックで演奏するための音源プラグイ
 
 Windows（x86_64）とLinux（x86_64）に対応しています。
 
-1. [最新のRelease](https://github.com/endo-ly/sonalloy/releases/latest)から`sonalloy-plugin-…-windows-x86_64.zip`または`sonalloy-plugin-…-linux-x86_64.zip`をダウンロードして展開する
+1. [最新のRelease](https://github.com/endo-ly/sonalloy/releases/latest)から`sonalloy-plugin-…-x86_64-pc-windows-msvc.zip`または`sonalloy-plugin-…-x86_64-unknown-linux-gnu.zip`をダウンロードして展開する
 2. DAWが対応する形式を、次のフォルダへ置く
 3. DAWでプラグインを再スキャンし、音源トラックへ`Sonalloy`を追加する
 
