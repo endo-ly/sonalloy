@@ -25,7 +25,7 @@ sonalloy-runtime = { path = "../sonalloy-runtime" }
 sonalloy-schema = { path = "../sonalloy-schema" }
 
 [build-dependencies]
-serde_json.workspace = true
+sonalloy-schema = { path = "../sonalloy-schema" }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -3,10 +3,7 @@ use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
-/// Presets with this prefix in an asset path depend on files that are not embedded.
-const ASSET_PREFIX: &str = "../../assets/";
+use sonalloy_schema::definition::InstrumentDefinition;
 
 /// Embed every self-contained preset definition, ordered by category and number.
 fn main() {
@@ -46,20 +43,22 @@ fn directories(parent: &Path) -> Vec<PathBuf> {
 fn append_preset(source: &mut String, path: &Path) {
     println!("cargo:rerun-if-changed={}", path.display());
     let text = fs::read_to_string(path).expect("preset definition is readable");
-    if text.contains(ASSET_PREFIX) {
+    let mut definition = InstrumentDefinition::from_json(&text).unwrap_or_else(|error| {
+        panic!("{} is not a definition: {}", path.display(), error.message)
+    });
+    // The plugin embeds only the definition, so presets that reference assets cannot play.
+    if definition.try_for_each_asset_mut(|_, _| Err(())).is_err() {
         return;
     }
-    let definition: Value = serde_json::from_str(&text).expect("preset definition is valid JSON");
-    let field = |name: &str| {
-        definition["metadata"][name]
-            .as_str()
-            .unwrap_or_else(|| panic!("{} has no metadata.{name}", path.display()))
-    };
+    let metadata = &definition.metadata;
+    let category = metadata
+        .category
+        .as_deref()
+        .unwrap_or_else(|| panic!("{} has no metadata.category", path.display()));
     writeln!(
         source,
-        "Preset {{ category: {:?}, name: {:?}, definition: include_str!({:?}) }},",
-        field("category"),
-        field("name"),
+        "Preset {{ category: {category:?}, name: {:?}, definition: include_str!({:?}) }},",
+        metadata.name,
         path.display().to_string(),
     )
     .expect("writing to a string succeeds");
