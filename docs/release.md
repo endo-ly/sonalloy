@@ -2,7 +2,7 @@
 
 ## 概要
 
-`main` で `CI` が成功すると、GitHub Actions の Release ワークフローが `Cargo.toml` の workspace version と最新 Release のタグを比較します。バージョンが変わっていれば `vX.Y.Z` タグを作成し、4 プラットフォームのバイナリをビルドして GitHub Release（アセット付き）を公開します。利用者は `scripts/install.sh` を実行するだけで最新版をインストールできます。
+`main` で `CI` が成功すると、GitHub Actions の Release ワークフローが `Cargo.toml` の workspace version と最新 Release のタグを比較します。バージョンが変わっていれば `vX.Y.Z` タグを作成し、4 プラットフォームの CLI と、Windows / Linux の CLAP / VST3 プラグインをビルドして GitHub Release（アセット付き）を公開します。CLI の利用者は `scripts/install.sh` を実行するだけで最新版をインストールでき、プラグインの利用者は zip をダウンロードして配置します。
 
 ## バージョン規則
 
@@ -28,9 +28,10 @@
 | ファイル | 内容 |
 |---|---|
 | `sonalloy-{version}-{triple}.tar.gz` | バイナリ単体のアーカイブ。Native ライブラリはすべて静的リンク済み |
+| `sonalloy-plugin-{version}-{platform}.zip` | `Sonalloy.vst3` と `Sonalloy.clap`、ライセンス文書。`{platform}` は `windows-x86_64` と `linux-x86_64` |
 | `SHA256SUMS.txt` | 各アーカイブの SHA-256 チェックサム |
 
-対応プラットフォームとアーカイブの `{triple}`:
+CLI の対応プラットフォームとアーカイブの `{triple}`:
 
 | プラットフォーム | triple |
 |---|---|

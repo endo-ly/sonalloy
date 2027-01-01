@@ -88,7 +88,7 @@ sonalloy render note kick.json --output kick-preview.wav
 
 ## DAWで演奏する
 
-CLAP / VST3プラグインとして、DAWのトラックでSonalloyの音源を演奏できます。内蔵の音を一覧から選ぶか、自作の音源定義を開いて使います。詳細は[docs/plugin.md](docs/plugin.md)を参照してください。
+CLAP / VST3プラグイン（Windows / Linux）で、DAWのトラックからSonalloyの音源を演奏できます。[最新のRelease](https://github.com/endo-ly/sonalloy/releases/latest)から`sonalloy-plugin-…zip`をダウンロードし、プラグインフォルダへ置いてください。配置先と使い方は[docs/plugin.md](docs/plugin.md)を参照してください。
 
 ## アプリケーションへの組込み
 
@@ -105,7 +105,7 @@ CLAP / VST3プラグインとして、DAWのトラックでSonalloyの音源を�
 | [`.agents/skills/create-instrument/SKILL.md`](.agents/skills/create-instrument/SKILL.md) | 音源を作成・検証・試聴する手順と仕様への入口 |
 | [`.agents/skills/create-instrument/references/cli.md`](.agents/skills/create-instrument/references/cli.md) | CLIのJSON Report、解析、診断Code |
 | [`.agents/skills/create-instrument/references/score_spec.md`](.agents/skills/create-instrument/references/score_spec.md) | 楽曲・試奏・プレビューのScore YAML仕様 |
-| [`docs/plugin.md`](docs/plugin.md) | CLAP / VST3プラグイン：音の選び方・オートメーション・プロジェクトの保存 |
+| [`docs/plugin.md`](docs/plugin.md) | CLAP / VST3プラグイン：インストール・音の選び方・オートメーション・プロジェクトの保存 |
 
 ### 設計・実装を理解する
 

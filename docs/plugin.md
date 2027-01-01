@@ -2,6 +2,21 @@
 
 Sonalloyの音源をDAWのトラックで演奏するための音源プラグインです。トラックへ追加した時点で音が鳴り、画面の一覧から音を選んで使います。
 
+## インストール
+
+Windows（x86_64）とLinux（x86_64）に対応しています。
+
+1. [最新のRelease](https://github.com/endo-ly/sonalloy/releases/latest)から`sonalloy-plugin-…-windows-x86_64.zip`または`sonalloy-plugin-…-linux-x86_64.zip`をダウンロードして展開する
+2. DAWが対応する形式を、次のフォルダへ置く
+3. DAWでプラグインを再スキャンし、音源トラックへ`Sonalloy`を追加する
+
+| 形式 | Windows | Linux |
+|---|---|---|
+| `Sonalloy.vst3`（フォルダごと） | `C:\Program Files\Common Files\VST3` | `~/.vst3` |
+| `Sonalloy.clap` | `C:\Program Files\Common Files\CLAP` | `~/.clap` |
+
+更新するときは、同じ場所へ上書きします。
+
 ## 音を選ぶ
 
 画面の左側に、内蔵の音がカテゴリ別に並びます。名前をクリックすると、その音へ切り替わります。
