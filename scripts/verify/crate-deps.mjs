@@ -4,13 +4,15 @@
 //   sonalloy-schema, sonalloy-dsp-sys       domain schema and native DSP boundary
 //   sonalloy-runtime                       -> schema, dsp-sys
 //   sonalloy-core                          -> runtime, schema, dsp-sys
-//   sonalloy-capi, sonalloy-cli             -> core, runtime, schema
+//   sonalloy-capi, sonalloy-cli, sonalloy-plugin
+//                                          -> core, runtime, schema
 //
 // Every dependency edge, including dev and build dependencies, must point to
 // an allowed crate. External dependencies must respect the boundaries documented
 // in docs/architecture.md: schema has no audio/FFI/FFT dependencies, runtime has
 // no audio decoding, loudness metering, or FFT dependencies, core has no CLI or
-// platform audio I/O dependencies, and capi has no CLI or audio-device dependencies.
+// platform audio I/O dependencies, capi has no CLI or audio-device dependencies, and the plugin
+// leaves audio devices to the host. The plugin framework is confined to sonalloy-plugin.
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -24,6 +26,7 @@ const ALLOWED_INTERNAL = new Map([
   ['sonalloy-core', ['sonalloy-runtime', 'sonalloy-schema', 'sonalloy-dsp-sys']],
   ['sonalloy-capi', ['sonalloy-core', 'sonalloy-runtime', 'sonalloy-schema']],
   ['sonalloy-cli', ['sonalloy-core', 'sonalloy-runtime', 'sonalloy-schema']],
+  ['sonalloy-plugin', ['sonalloy-core', 'sonalloy-runtime', 'sonalloy-schema']],
 ]);
 
 const FORBIDDEN_EXTERNAL = new Map([
@@ -38,16 +41,18 @@ const FORBIDDEN_EXTERNAL = new Map([
       'cpal',
       'midir',
       'hound',
+      'nice-plug',
     ],
   ],
-  ['sonalloy-runtime', ['symphonia', 'rubato', 'ebur128', 'rustfft']],
+  ['sonalloy-runtime', ['symphonia', 'rubato', 'ebur128', 'rustfft', 'nice-plug']],
   [
     'sonalloy-core',
-    ['clap', 'hound', 'midly', 'cpal', 'midir', 'crossbeam-queue'],
+    ['clap', 'hound', 'midly', 'cpal', 'midir', 'crossbeam-queue', 'nice-plug'],
   ],
-  ['sonalloy-capi', ['cpal', 'midir', 'clap']],
-  ['sonalloy-dsp-sys', []],
-  ['sonalloy-cli', []],
+  ['sonalloy-capi', ['cpal', 'midir', 'clap', 'nice-plug']],
+  ['sonalloy-dsp-sys', ['nice-plug']],
+  ['sonalloy-cli', ['nice-plug']],
+  ['sonalloy-plugin', ['cpal', 'midir', 'clap']],
 ]);
 
 function dependencyKind(dep) {

@@ -86,6 +86,17 @@ sonalloy render note kick.json --output kick-preview.wav
 
 生成した音源は元のWAVを参照します。
 
+## DAWで演奏する
+
+CLAP / VST3プラグインを使うと、DAWのトラックでSonalloyの音源を演奏できます。画面から音源定義を開くと、定義したMacroをDAWのオートメーションで操作できます。
+
+```bash
+cargo install cargo-nice-plug --version 0.1.1 --locked
+cargo nice-plug bundle sonalloy-plugin --release
+```
+
+`target/bundled/`に`Sonalloy.clap`と`Sonalloy.vst3`が生成されます。配置先と使い方は[docs/plugin.md](docs/plugin.md)を参照してください。
+
 ## アプリケーションへの組込み
 
 `sonalloy-capi`と公開ヘッダ`sonalloy.h`により、C / C++ Applicationから同じCompile・Process・Runtime Lifecycleを利用できます。詳細は[docs/c-api.md](docs/c-api.md)を参照してください。
@@ -108,6 +119,7 @@ sonalloy render note kick.json --output kick-preview.wav
 |---|---|
 | [`docs/runtime-processing.md`](docs/runtime-processing.md) | 実行時の動作：Block処理・Noteの一生・実行上の約束事 |
 | [`docs/c-api.md`](docs/c-api.md) | 公開C ABI：Handle所有権・Compile・Process・Runtime Update |
+| [`docs/plugin.md`](docs/plugin.md) | CLAP / VST3プラグイン：DAWでの使い方・ホストとの対応・ビルド・互換性 |
 | [`docs/architecture.md`](docs/architecture.md) | 静的構造：Crate・依存方向・Native境界 |
 | [`docs/CONCEPT.md`](docs/CONCEPT.md) | 要件定義・基本設計 |
 | [`presets/README.md`](presets/README.md) | プリセットのカテゴリ、ID、ディレクトリ、メタデータの整理ルール |
@@ -121,7 +133,7 @@ sonalloy render note kick.json --output kick-preview.wav
 - CMake 3.20以上
 - FFmpeg（オフラインLoudness分析・Scoreのラウドネス目標との比較・MP3出力と関連テスト）
 - Windows: Visual Studio C++ Build Tools
-- Linux: `g++`または`clang++`、`git`、`pkg-config`、`libasound2-dev`
+- Linux: `g++`または`clang++`、`git`、`pkg-config`、`libasound2-dev`、プラグイン画面用の`libx11-xcb-dev` `libxcb-icccm4-dev` `libxcursor-dev` `libxkbcommon-dev` `libxkbcommon-x11-dev` `libgl-dev` `libwayland-dev`
 - macOS: Xcode Command Line Tools
 
 初回ビルドではCMakeがDaisySP V1.0.0の固定Commitを取得するため、ネットワーク接続が必要です。Signalsmith StretchとSignalsmith Linearは固定Revisionをリポジトリへ同梱しているため、これらのビルドではネットワーク接続を必要としません。
@@ -138,13 +150,13 @@ cargo fmt --all -- --check
 | 言語 | Rust（Edition 2024） |
 | 音源定義 | JSON（テキストだけで完結する定義形式） |
 | DSP | DaisySP、Signalsmith Stretch / Linear |
-| Realtime I/O | CPAL、Midir、Crossbeam Queue（CLIのみ） |
+| Realtime I/O | CPAL、Midir（CLIのみ） |
+| プラグイン | nice-plug、egui（CLAP / VST3） |
 
 ## ロードマップ
 
 Sonalloyの先は、**AIと人間の共同作業**です。AIがJSONで設計と検証のループを回し、人間は耳とGUIで方向性を決める。
 
-- **CLAP / VST3対応**: DAWの音源として使える
 - **音源機能の整備**: 細部まで仕上げる
 - **音作りのGUI**: 人間が耳と手で確かめられる編集画面
 - **AIとの音作り体験**: 人間とAIで音を反復編集する

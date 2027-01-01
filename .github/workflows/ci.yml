@@ -57,7 +57,7 @@ jobs:
         with:
           node-version: 22
       - name: Install native tools
-        run: sudo apt-get update && sudo apt-get install --yes cmake g++ pkg-config libasound2-dev ffmpeg
+        run: sudo apt-get update && sudo apt-get install --yes cmake g++ pkg-config libasound2-dev ffmpeg libx11-xcb-dev libxcb-icccm4-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev libgl-dev libwayland-dev
       - name: Format
         run: cargo fmt --all -- --check
       - name: Check crate dependencies
@@ -92,6 +92,80 @@ jobs:
           cmake -S . -B cmake-build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build cmake-build --parallel
           ctest --test-dir cmake-build --build-config Release --output-on-failure
+
+  plugin:
+    name: plugin (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            clap_validator: ubuntu-22.04
+            pluginval: Linux
+          - os: macos-15
+            clap_validator: macos-universal
+            pluginval: macOS
+          - os: windows-latest
+            clap_validator: windows
+            pluginval: Windows
+    env:
+      CARGO_NICE_PLUG_VERSION: 0.1.1
+      CLAP_VALIDATOR_VERSION: 0.4.1
+      CLAP_VALIDATOR_BUILD: 0.4.1-127-g152b982
+      PLUGINVAL_VERSION: v1.0.4
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native tools
+        if: runner.os == 'Linux'
+        run: >
+          sudo apt-get update && sudo apt-get install --yes cmake g++ pkg-config xvfb
+          libx11-xcb-dev libxcb-icccm4-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev libgl-dev libwayland-dev
+      - name: Install the bundler
+        run: cargo install cargo-nice-plug --version ${{ env.CARGO_NICE_PLUG_VERSION }} --locked
+      - name: Plugin tests
+        run: cargo test -p sonalloy-plugin
+      # The validators abort the plugin if it allocates while processing audio.
+      - name: Bundle with realtime allocation checks
+        run: cargo nice-plug bundle sonalloy-plugin --features nice-plug/assert_process_allocs
+      - name: Download validators
+        shell: bash
+        run: |
+          mkdir validators
+          gh release download "$CLAP_VALIDATOR_VERSION" --repo free-audio/clap-validator \
+            --pattern "clap-validator-${CLAP_VALIDATOR_BUILD}-${{ matrix.clap_validator }}.zip" \
+            --output validators/clap-validator.zip
+          gh release download "$PLUGINVAL_VERSION" --repo Tracktion/pluginval \
+            --pattern "pluginval_${{ matrix.pluginval }}.zip" --output validators/pluginval.zip
+          for archive in validators/*.zip; do
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              7z x "$archive" -ovalidators
+            else
+              unzip -q "$archive" -d validators
+            fi
+          done
+      - name: Validate CLAP
+        shell: bash
+        run: |
+          validator="$(find validators -type f \( -name clap-validator -o -name clap-validator.exe \) | head -n1)"
+          chmod +x "$validator"
+          "$validator" validate --only-failed target/bundled/Sonalloy.clap
+      - name: Validate VST3
+        shell: bash
+        run: |
+          validator="$(find validators -type f \( -name pluginval -o -name pluginval.exe \) | head -n1)"
+          chmod +x "$validator"
+          launcher=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            launcher=(xvfb-run --auto-servernum)
+          fi
+          "${launcher[@]}" "$validator" --strictness-level 10 --validate-in-process \
+            --validate "$PWD/target/bundled/Sonalloy.vst3"
 
   audit:
     runs-on: ubuntu-latest

@@ -47,6 +47,11 @@ SonalloyではDaisySPのSourceを変更せず、Sonalloy固有のOpaque Handle�
 | `cpal` | 0.18.1 | Realtime Audio Device I/O | Apache-2.0 |
 | `midir` | 0.11.0 | Realtime MIDI Input | MIT |
 | `crossbeam-queue` | 0.3.13 | Fixed-capacity Realtime Event Queue | MIT OR Apache-2.0 |
+| `nice-plug` | 0.4.2 | CLAP / VST3 Plugin Framework | ISC |
+| `nice-plug-egui` | 0.6.0 | Plugin EditorのWindow統合 | ISC |
+| `egui` | 0.37.0 | Plugin EditorのGUIと同梱Font | MIT OR Apache-2.0（同梱Font: OFL-1.1、Ubuntu-font-1.0） |
+| `rfd` | 0.18.0 | Native File Dialog | MIT |
+| `parking_lot` | 0.12.5 | Plugin Control側のLock | MIT OR Apache-2.0 |
 
 ## Test-only direct dependencies
 
